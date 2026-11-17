@@ -205,6 +205,40 @@ func (s *Store) listDelegations(ctx context.Context, tenantID, contextID string)
 	return out, rows.Err()
 }
 
+// DelegatedCardIDs returns the taskboard cards this stream has delegated, so a
+// capability scoped to one desktop can answer "is this card mine?" without
+// loading every delegation's full row.
+//
+// Scope-checked like every other read: the caller's owner must own the stream, so
+// a desktop id from elsewhere cannot enumerate another user's cards.
+func (s *Store) DelegatedCardIDs(ctx context.Context, scope Scope, contextID string) (map[string]bool, error) {
+	tenantID, ownerID := scopeArgs(scope)
+	contextID = strings.TrimSpace(contextID)
+	if contextID == "" {
+		return map[string]bool{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT d.card_id
+		FROM wc_context_tasks d
+		JOIN wc_contexts c ON c.tenant_id = d.tenant_id AND c.id = d.context_id
+		WHERE d.tenant_id = ? AND c.owner_id = ? AND d.context_id = ? AND d.card_id <> ''`, tenantID, ownerID, contextID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var cardID string
+		if err := rows.Scan(&cardID); err != nil {
+			return nil, err
+		}
+		if cardID = strings.TrimSpace(cardID); cardID != "" {
+			out[cardID] = true
+		}
+	}
+	return out, rows.Err()
+}
+
 // scanDelegationRow scans the standard delegation column set.
 func scanDelegationRow(scanner interface{ Scan(...any) error }) (Delegation, error) {
 	var item Delegation

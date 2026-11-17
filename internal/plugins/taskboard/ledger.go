@@ -923,8 +923,14 @@ func (l *Ledger) ChecklistCheck(id string, ifVersion int, actor string, index in
 		if index < 0 || index >= len(card.Checklist) {
 			return fmt.Errorf("taskboard: checklist index %d out of range (%d items)", index, len(card.Checklist))
 		}
-		card.Checklist[index].Done = true
-		card.Checklist[index].Evidence = strings.TrimSpace(evidence)
+		item := &card.Checklist[index]
+		item.Done = true
+		item.Evidence = strings.TrimSpace(evidence)
+		// Attribute the tick. Agents may check items (the lead does, by design),
+		// so this records rather than refuses — the reviewer needs to know which
+		// items were self-reported and therefore worth re-verifying by hand.
+		item.CheckedBy = strings.TrimSpace(actor)
+		item.CheckedAt = l.now().UTC().Format(time.RFC3339)
 		return nil
 	})
 }
@@ -937,8 +943,13 @@ func (l *Ledger) ChecklistUncheck(id string, ifVersion int, actor string, index 
 		if index < 0 || index >= len(card.Checklist) {
 			return fmt.Errorf("taskboard: checklist index %d out of range (%d items)", index, len(card.Checklist))
 		}
-		card.Checklist[index].Done = false
-		card.Checklist[index].Evidence = ""
+		item := &card.Checklist[index]
+		item.Done = false
+		item.Evidence = ""
+		// Clearing the verdict must also clear who gave it, or the card would keep
+		// claiming an attribution for a check that no longer exists.
+		item.CheckedBy = ""
+		item.CheckedAt = ""
 		return nil
 	})
 }

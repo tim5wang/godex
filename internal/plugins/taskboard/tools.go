@@ -99,7 +99,7 @@ const (
 // compact. Protocol gates live in the ledger (done human-only, held cards
 // unstealable, no delete during execution).
 func NewTaskboardTool(ledger toolLedger) tools.Tool {
-	return newTaskboardTool(ledger, nil)
+	return newTaskboardTool(ledger, nil, nil)
 }
 
 // NewTaskboardToolWithExecutor is NewTaskboardTool plus the card executor for
@@ -107,10 +107,21 @@ func NewTaskboardTool(ledger toolLedger) tools.Tool {
 // execution session. executor may be nil in tool-only tests; dispatch then
 // returns a clear "unavailable" error.
 func NewTaskboardToolWithExecutor(ledger toolLedger, executor Executor) tools.Tool {
-	return newTaskboardTool(ledger, executor)
+	return newTaskboardTool(ledger, executor, nil)
 }
 
-func newTaskboardTool(ledger toolLedger, executor Executor) tools.Tool {
+// NewScopedTaskboardTool is NewTaskboardToolWithExecutor narrowed to ONE work
+// desktop's delegated cards.
+//
+// The tool name stays "taskboard" on purpose: this is the same capability with a
+// smaller window, so an agent's learned usage still applies and the catalog does
+// not grow a near-duplicate. A lead conversation mounts this form; a PJM mounts
+// the unscoped one.
+func NewScopedTaskboardTool(ledger toolLedger, executor Executor, scope *CardScope) tools.Tool {
+	return newTaskboardTool(ledger, executor, scope)
+}
+
+func newTaskboardTool(ledger toolLedger, executor Executor, scope *CardScope) tools.Tool {
 	return tools.NewTypedTool(tools.NewToolSpec("taskboard", "Cross-session project task board. Actions: list (query board), get (read one card in full — read comments before acting), create, update, move (backlog→todo→in_progress→in_review; done is human-only), comment_add, delete (soft; refused while an execution is running), checklist (add / check with evidence / uncheck), dispatch (start or reuse the card's execution session).", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -146,7 +157,7 @@ func newTaskboardTool(ledger toolLedger, executor Executor) tools.Tool {
 		},
 		"required": []string{"action"},
 	}, nil), func(ctx context.Context, args taskboardArgs) (tools.ToolResult, error) {
-		return dispatchTaskboard(ctx, ledger, executor, args)
+		return dispatchTaskboard(ctx, ledger, executor, args, scope)
 	})
 }
 
@@ -195,11 +206,40 @@ func requireCardID(args taskboardArgs) (string, error) {
 
 // dispatchTaskboard routes one action to the corresponding ledger call.
 // executor is optional; only the dispatch action requires it.
-func dispatchTaskboard(ctx context.Context, ledger toolLedger, executor Executor, args taskboardArgs) (tools.ToolResult, error) {
+//
+// scope, when non-nil, narrows the whole call to ONE work desktop's delegated
+// cards: board-wide actions are refused, list is filtered, and any action naming
+// a card outside it is refused. A PJM passes no scope and keeps the whole board.
+func dispatchTaskboard(ctx context.Context, ledger toolLedger, executor Executor, args taskboardArgs, scope ...*CardScope) (tools.ToolResult, error) {
 	actor := actorName(ctx)
-	switch strings.TrimSpace(args.Action) {
+	var guard *CardScope
+	if len(scope) > 0 {
+		guard = scope[0]
+	}
+	action := strings.TrimSpace(args.Action)
+	// Checked before dispatch so an out-of-scope action never reaches the ledger,
+	// including actions that would mutate before returning.
+	if err := guard.scopeAllowsAction(action); err != nil {
+		return tools.ToolResult{}, err
+	}
+	// Every action that NAMES an existing card is gated here, in one place. Doing
+	// it per handler is how one handler ends up unscoped — and the ones that
+	// mutate (move/checklist/delete) are exactly the ones that must not leak.
+	switch action {
+	case actionGet, actionUpdate, actionMove, actionCommentAdd, actionDelete,
+		actionChecklist, actionDispatch, actionObserve, actionRecover, actionRetry,
+		actionReportTouched, actionMergePrecheck:
+		if err := guardCard(guard, action, args.CardID); err != nil {
+			return tools.ToolResult{}, err
+		}
+	}
+	switch action {
 	case actionList:
-		return listTaskboardCards(ledger, args)
+		result, err := listTaskboardCards(ledger, args)
+		if err != nil || guard == nil {
+			return result, err
+		}
+		return filterTaskboardList(result, guard), nil
 	case actionGet:
 		return getTaskboardCard(ledger, args)
 	case actionCreate:

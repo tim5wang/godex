@@ -973,6 +973,12 @@ func (s *Service) sweepScope(ctx context.Context, store *workcontext.Store, scop
 					AttentionKindDelegationReview, card.ID,
 					card.Title+" 等待验收", "委派任务已完成，等待你验收（"+link.ContextTitle+"）", actions)
 			}
+			// A worker that failed, hung, or never produced a turn is invisible on the
+			// board unless someone opens it. Wake the LEAD conversation instead, so the
+			// delegation loop actually closes: it is the lead's job to retry, re-brief or
+			// escalate. Deduplicated per execution+reason inside the helper, so a hung
+			// run does not re-wake on every sweep.
+			s.wakeLeadOnExecutionTrouble(ctx, store, scope, link, card, now)
 		}
 	}
 

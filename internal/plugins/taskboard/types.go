@@ -97,6 +97,15 @@ type ChecklistItem struct {
 	Text     string `json:"text"`
 	Done     bool   `json:"done"`
 	Evidence string `json:"evidence,omitempty"`
+	// CheckedBy / CheckedAt record WHO ticked this and WHEN.
+	//
+	// Without them a delegate could tick its own acceptance criteria and the card
+	// would read "5/5 done" with no way to tell agent-ticked items from
+	// human-verified ones, which makes the acceptance gate look stronger than it is.
+	// An agent is still allowed to tick (the lead does, deliberately) — this is
+	// attribution, not prohibition, so the human reviewer can see what to re-check.
+	CheckedBy string `json:"checked_by,omitempty"`
+	CheckedAt string `json:"checked_at,omitempty"`
 }
 
 // Comment is one discussion entry; agents treat comments as the latest

@@ -148,6 +148,11 @@ func (s *Service) loadSession(sessionID string, locator SessionLocator, owners .
 			}
 		}
 	}
+	// The board is one global ledger with no owner dimension, so a work-desk session
+	// must never hold the UNSCOPED taskboard tool. Called after ApplyTemplate because
+	// that step rewrites the active tool set, and before RestoreStateForSession so a
+	// resumed session's persisted set still wins.
+	s.scopeTaskboardForSession(a, sessionID, session.locator.Metadata["template"])
 	if session.modelProfileID != "" {
 		if profile, ok := s.cfg.ModelProfileByID(session.modelProfileID); ok {
 			if effort := normalizeSessionReasoningEffort(session.reasoningEffort); effort != "" {

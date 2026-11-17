@@ -69,6 +69,11 @@ persona: |-
   When the user references another stream, use action=list_streams to find it by
   keyword (it searches title and checkpoint text) rather than guessing an id.
 bundles: ["always_on"]
-tools: ["work_context", "read_file", "godex_docs"]
+# taskboard is mounted SCOPED at session load (see backend mountScopedTaskboard): a
+# lead gets it narrowed to the cards THIS desktop delegated, because the ledger is
+# one global file with no owner dimension. Listed here so the lead has the capability
+# at all — without it a lead can only describe a delegation, never read, retry or
+# annotate the card it created.
+tools: ["work_context", "read_file", "godex_docs", "taskboard"]
 write_enabled: false
 profile: general

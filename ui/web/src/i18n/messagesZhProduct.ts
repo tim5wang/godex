@@ -252,6 +252,8 @@ export const zhProductMessages = {
         newChat: "新建",
         expandSidebar: "展开侧栏",
         collapseSidebar: "收起侧栏",
+        collapseAll: "折叠全部对话目录",
+        expandAll: "展开全部对话目录",
         expandPanel: "展开面板",
         collapsePanel: "收起面板",
         groupDirectory: "目录",

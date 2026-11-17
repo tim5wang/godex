@@ -252,6 +252,8 @@ export const enProductMessages = {
         newChat: "New chat",
         expandSidebar: "Expand sidebar",
         collapseSidebar: "Collapse sidebar",
+        collapseAll: "Collapse all conversation folders",
+        expandAll: "Expand all conversation folders",
         expandPanel: "Expand panel",
         collapsePanel: "Collapse panel",
         groupDirectory: "Directory",

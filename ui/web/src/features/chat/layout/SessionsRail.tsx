@@ -7,6 +7,8 @@ import {
   FolderOpenOutlined,
   FolderOutlined,
   MessageOutlined,
+  NodeCollapseOutlined,
+  NodeExpandOutlined,
   PlusOutlined,
   QuestionCircleOutlined,
   ReloadOutlined,
@@ -20,6 +22,14 @@ import type { AgentTemplate } from "../../../lib/api";
 import { useI18n } from "../../../i18n";
 import { filterSessions, groupSessionsByWorkspace, isTempDir } from "./sessionGroups";
 import type { WorkspaceGroup, WorkspaceGroupType } from "./sessionGroups";
+import {
+  INITIAL_COLLAPSE_STATE,
+  isGroupCollapsed,
+  isSearching,
+  toggleAllCollapsed,
+  toggleGroupCollapsed,
+  type CollapseState,
+} from "./sessionCollapse";
 
 interface SessionsRailProps {
   collapsed: boolean;
@@ -448,6 +458,19 @@ export function SessionsRail(props: SessionsRailProps) {
     [props.searchQuery, props.sessions],
   );
 
+  // Collapse-all. A long history is navigated by scanning directories, but each
+  // group used to be folded one at a time, which made finding an old chat a
+  // click-per-directory hunt. One control now folds every group at once.
+  //
+  // The rules live in sessionCollapse.ts as pure functions so the interaction
+  // (search vs. hand-fold, global vs. per-group) can be tested without a DOM.
+  const [collapse, setCollapse] = useState<CollapseState>(INITIAL_COLLAPSE_STATE);
+  const searching = isSearching(props.searchQuery);
+  const isCollapsed = (key: string) => isGroupCollapsed(collapse, key, searching);
+  const toggleGroup = (key: string) => setCollapse((prev) => toggleGroupCollapsed(prev, key, searching));
+  const toggleAll = () => setCollapse(toggleAllCollapsed);
+  const allCollapsed = collapse.allCollapsed;
+
   if (props.collapsed) {
     return (
       <div className="chat-v2-rail chat-v2-rail-collapsed" data-testid="chat-v2-sessions-collapsed">
@@ -475,11 +498,33 @@ export function SessionsRail(props: SessionsRailProps) {
     <div className="chat-v2-rail" data-testid="chat-v2-sessions">
       <div className="chat-v2-rail-top">
         {props.viewSwitcher}
-        <NewChatWorkspacePopover sessions={props.sessions} skillsCatalog={props.skillsCatalog} skillsLoading={props.skillsLoading} templates={props.templates} templatesLoading={props.templatesLoading} nodes={props.nodes} nodesLoading={props.nodesLoading} onCreate={props.onCreate}>
-          <Button size="small" type="primary" icon={<PlusOutlined />} className="chat-v2-new-chat" aria-label={t("chat.chatV2Rail.newChat")}>
-            {t("chat.chatV2Rail.newChat")}
-          </Button>
-        </NewChatWorkspacePopover>
+        <div className="chat-v2-rail-actions">
+          {/* Icon-only, matching the work-desktop "+": the rail header is shared
+              by both views, so the two create buttons read as one control. The
+              full label lives in aria-label/title instead of taking a whole row
+              of the 48px-wide rail. */}
+          <NewChatWorkspacePopover sessions={props.sessions} skillsCatalog={props.skillsCatalog} skillsLoading={props.skillsLoading} templates={props.templates} templatesLoading={props.templatesLoading} nodes={props.nodes} nodesLoading={props.nodesLoading} onCreate={props.onCreate}>
+            <Button
+              size="small"
+              type="primary"
+              icon={<PlusOutlined />}
+              className="chat-v2-new-chat"
+              aria-label={t("chat.chatV2Rail.newChat")}
+              title={t("chat.chatV2Rail.newChat")}
+            />
+          </NewChatWorkspacePopover>
+          <Tooltip title={allCollapsed ? t("chat.chatV2Rail.expandAll") : t("chat.chatV2Rail.collapseAll")}>
+            <Button
+              size="small"
+              type="text"
+              className="chat-v2-collapse-all"
+              data-collapsed={allCollapsed ? "true" : "false"}
+              icon={allCollapsed ? <NodeExpandOutlined /> : <NodeCollapseOutlined />}
+              aria-label={allCollapsed ? t("chat.chatV2Rail.expandAll") : t("chat.chatV2Rail.collapseAll")}
+              onClick={toggleAll}
+            />
+          </Tooltip>
+        </div>
       </div>
       <Input
         className="chat-v2-search"
@@ -532,7 +577,17 @@ export function SessionsRail(props: SessionsRailProps) {
           />
         ) : (
           workspaceGroups.map((w) => (
-            <WorkspaceSection key={w.key} workspace={w} t={t} {...props} />
+            <WorkspaceSection
+              {...props}
+              key={w.key}
+              workspace={w}
+              t={t}
+              // After the spread: SessionsRailProps also carries a `collapsed`
+              // (the whole rail), which would otherwise clobber this group's
+              // fold state.
+              collapsed={isCollapsed(w.key)}
+              onToggle={() => toggleGroup(w.key)}
+            />
           ))
         )}
       </div>
@@ -540,9 +595,16 @@ export function SessionsRail(props: SessionsRailProps) {
   );
 }
 
-function WorkspaceSection(props: { workspace: WorkspaceGroup; t: ReturnType<typeof useI18n>["t"] } & Omit<SessionsRailProps, "collapsed" | "sessions" | "searchQuery" | "onSearchChange" | "onToggleCollapsed">) {
+function WorkspaceSection(props: {
+  workspace: WorkspaceGroup;
+  t: ReturnType<typeof useI18n>["t"];
+  /** Folded state is owned by the rail so one control can fold every group. */
+  collapsed: boolean;
+  onToggle: () => void;
+} & Omit<SessionsRailProps, "collapsed" | "sessions" | "searchQuery" | "onSearchChange" | "onToggleCollapsed">) {
   const { workspace, t } = props;
-  const [collapsed, setCollapsed] = useState(false);
+  const collapsed = props.collapsed;
+  const setCollapsed = props.onToggle;
   const icon = collapsed ? GROUP_ICONS[workspace.type] : GROUP_ICONS_OPEN[workspace.type];
 
   return (
@@ -552,13 +614,14 @@ function WorkspaceSection(props: { workspace: WorkspaceGroup; t: ReturnType<type
           className="chat-v2-workspace-header"
           role="button"
           tabIndex={0}
-          onClick={() => setCollapsed((v) => !v)}
+          onClick={setCollapsed}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
-              setCollapsed((v) => !v);
+              setCollapsed();
             }
           }}
+          aria-expanded={!collapsed}
         >
           <span className="chat-v2-workspace-icon">{icon}</span>
           <span className="chat-v2-workspace-label">{workspace.label}</span>

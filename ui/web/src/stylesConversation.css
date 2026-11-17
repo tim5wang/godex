@@ -443,8 +443,19 @@
   padding: 12px;
 }
 
+/* Create + fold-all, pinned right so they never push the view switch wider than
+   the rail. Mirrors the work-desktop rail's icon-only "+" so the two views read
+   as one control. */
+.chat-v2-rail-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
 .chat-v2-new-chat {
-  flex: 1;
+  flex-shrink: 0;
 }
 
 .chat-v2-search {

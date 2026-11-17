@@ -184,6 +184,14 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 		if err := decodeJSON(r, &input); err != nil {
 			return nil, invalidJSON(err)
 		}
+		// A delegation created from the Web UI arrives with no session id, so the
+		// delegating conversation cannot be read off the request the way the tool path
+		// does it. Resolve the stream's LEAD directory instead, so "the worker follows
+		// my conversation" holds from both entrances rather than only from the tool.
+		// Only fills an empty work_dir: an explicitly chosen one keeps winning.
+		if input.WorkDir == "" {
+			input.DefaultWorkDir = service.LeadProjectDir(r.Context(), scope, id(r))
+		}
 		return service.DelegateWork(r.Context(), scope, id(r), input)
 	})
 	handle("POST /v1/work-contexts/{id}/delegations/{delegationID}/capture", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {

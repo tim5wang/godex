@@ -60,7 +60,7 @@ export function WorkDesktopEditorModal({ data }: { data: WorkDesktopData }) {
           <Form.Item label={tr("delegateDescription")} name="description"><Input.TextArea rows={3} maxLength={6000} /></Form.Item>
           <Form.Item label={tr("delegateAcceptance")} name="acceptance" rules={[{ ...nonBlank, message: tr("required") }]}><Input.TextArea rows={3} maxLength={6000} /></Form.Item>
           <Form.Item label={tr("delegateProject")} name="project"><Select allowClear options={(projectsQuery.data?.projects ?? []).map((project) => ({ value: project.id, label: project.name }))} /></Form.Item>
-          <Form.Item label={tr("delegateWorkDir")} name="workDir"><Input maxLength={400} /></Form.Item>
+          <Form.Item label={tr("delegateWorkDir")} name="workDir" extra={tr("delegateWorkDirHint")}><Input maxLength={400} /></Form.Item>
           <Form.Item label={tr("delegateTemplate")} name="template"><Select allowClear options={(templatesQuery.data ?? []).map((tpl: AgentTemplate) => ({ value: tpl.id, label: tpl.name }))} /></Form.Item>
           {selected && <Card size="small" title={tr("contextPack")}><Typography.Paragraph type="secondary">{tr("packHint")}</Typography.Paragraph><Typography.Text strong>{selected.title}</Typography.Text><Typography.Paragraph>{selected.checkpoint.summary}</Typography.Paragraph><Tag>{tr("revision", { revision: selected.checkpoint.revision })}</Tag></Card>}
         </>}

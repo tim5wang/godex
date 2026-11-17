@@ -101,6 +101,14 @@ type WorkDelegationInput struct {
 	ProjectID   string   `json:"project_id"`
 	WorkDir     string   `json:"work_dir"`
 	TemplateID  string   `json:"template_id"`
+	// DefaultWorkDir is the LEAD conversation's own directory, used only when the
+	// caller left WorkDir empty so the worker inherits where the work is actually
+	// happening.
+	//
+	// Tagged `json:"-"` on purpose: it is resolved server-side from the delegating
+	// session, never accepted from a request body. A wire-supplied value would let a
+	// caller pin a worker to any directory by claiming it was "the lead's".
+	DefaultWorkDir string `json:"-"`
 }
 type frozenWorkPack struct {
 	Input     WorkDelegationInput    `json:"input"`
@@ -168,6 +176,33 @@ func (s *Service) DelegateWork(ctx context.Context, scope workcontext.Scope, con
 		}
 		if !found {
 			return WorkDelegationResult{}, fmt.Errorf("%w: work directory must belong to the selected project", workcontext.ErrInvalid)
+		}
+	}
+	// The worker did not name a directory, so it works where the delegating
+	// conversation does. Without this the card carried no WorkDir at all and the
+	// executor fell back to the project's FIRST work dir — the directory godex was
+	// started in — so a delegated worker edited a different tree than the lead was
+	// discussing and the delegation could not close.
+	//
+	// Registering the directory on the project is what makes it stick: cardWorkDir
+	// only honours a card WorkDir that appears in the project's list, so inheriting
+	// WITHOUT registering would silently fall back again. Appending keeps the
+	// project's existing root first, so nothing that relied on WorkDirs[0] moves.
+	if input.WorkDir == "" {
+		if inherited := strings.TrimSpace(input.DefaultWorkDir); inherited != "" {
+			input.WorkDir = filepath.Clean(inherited)
+			registered := false
+			for _, dir := range project.WorkDirs {
+				if filepath.Clean(dir) == input.WorkDir {
+					registered = true
+					break
+				}
+			}
+			if !registered {
+				if _, err := ledger.UpdateProject(project.ID, project.Name, append(append([]string{}, project.WorkDirs...), input.WorkDir)); err != nil {
+					return WorkDelegationResult{}, fmt.Errorf("register the delegating directory on project %q: %w", project.ID, err)
+				}
+			}
 		}
 	}
 	if input.TemplateID != "" {

@@ -25,7 +25,8 @@ func (s *Service) handleWorkCollaboration(ctx context.Context, sessionID string,
 		return true, nil, workcontext.ErrNotFound
 	}
 	ownerCtx := memory.WithOwner(ctx, owner)
-	if _, err := s.requireSessionFor(ownerCtx, sessionID); err != nil {
+	session, err := s.requireSessionFor(ownerCtx, sessionID)
+	if err != nil {
 		return true, nil, err
 	}
 	if input.Action == "delegate" || input.Action == "dispatch" {
@@ -60,6 +61,12 @@ func (s *Service) handleWorkCollaboration(ctx context.Context, sessionID string,
 		}
 		return true, map[string]any{"projects": ledger.ListProjects(), "templates": options}, err
 	case "delegate":
+		// The LEAD conversation's directory is the default workspace for the work it
+		// delegates, so a worker edits the tree the lead was actually discussing
+		// instead of wherever the service happened to be started. Resolved here (from
+		// the delegating session) rather than on the wire, so a caller cannot name a
+		// directory by claiming it is the lead's.
+		input.Delegation.DefaultWorkDir = sessionProjectDir(session)
 		out, err := s.DelegateWork(ownerCtx, scope, id, input.Delegation)
 		if err != nil {
 			return true, nil, err
@@ -125,6 +132,62 @@ func collaborationToolProperties() map[string]interface{} {
 }
 
 const workCollaborationPrefix = "GoDex work desktop collaboration policy:"
+
+// sessionProjectDir returns the directory a conversation is working in, or ""
+// when it never bound one.
+//
+// This is the value a delegated worker inherits: the session locator records the
+// directory the conversation was opened against (cleaned at the boundary), so it
+// is the same path the lead's shell tools run in. Read straight off the locator
+// like the other metadata readers here (load.go, flow_canvas_context.go) rather
+// than plumbed through the call chain.
+func sessionProjectDir(session *sessionState) string {
+	if session == nil {
+		return ""
+	}
+	return cleanProjectDir(session.locator.Metadata[sessionProjectDirMetadataKey])
+}
+
+// LeadProjectDir returns the directory the stream's LEAD conversation works in, or
+// "" when the stream has no lead or the lead never bound one.
+//
+// Needed by the HTTP delegation route: the tool path already holds the delegating
+// session, but a delegation created from the WEB UI arrives with no session id at
+// all, so without this lookup that path kept the old behaviour (worker sent to the
+// directory the service was started in). Resolving from the persisted lead keeps
+// both entrances on one rule instead of fixing only the tool one.
+//
+// Read-only and best-effort: an unresolvable lead yields "", which leaves the
+// project default in force rather than inventing a directory.
+func (s *Service) LeadProjectDir(ctx context.Context, scope workcontext.Scope, contextID string) string {
+	if s == nil || strings.TrimSpace(contextID) == "" {
+		return ""
+	}
+	store, err := s.WorkContexts()
+	if err != nil {
+		return ""
+	}
+	index, err := store.SessionIndex(ctx, scope)
+	if err != nil {
+		return ""
+	}
+	for _, link := range index[contextID] {
+		if link.Role != "lead" {
+			continue
+		}
+		// A resident session is the cheap path and also the freshest; fall back to the
+		// persisted manifest for a lead that is not loaded in this process.
+		if session, err := s.requireSession(link.SessionID); err == nil {
+			return sessionProjectDir(session)
+		}
+		manifest, _, err := s.readSessionFiles(link.SessionID)
+		if err != nil || manifest == nil {
+			return ""
+		}
+		return cleanProjectDir(manifest.Locator.Metadata[sessionProjectDirMetadataKey])
+	}
+	return ""
+}
 
 func (s *Service) refreshWorkCollaboration(session *sessionState, store *workcontext.Store, binding workMemoryBinding) {
 	text := ""

@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Spin } from "antd";
+import { renderMermaidToSvg } from "../lib/peleRender";
 
 export type DiagramLanguage = "mermaid" | "plantuml";
 
@@ -11,9 +12,10 @@ interface DiagramBlockProps {
 /**
  * Renders a fenced code block as a diagram:
  *
- *   - mermaid: lazy-imports mermaid and renders the source to inline SVG.
- *     `securityLevel: "strict"` strips script/HTML so the SVG can be injected
- *     safely. Falls back to the raw code + error message on failure.
+ *   - mermaid: lazy-loads pele and renders the source to inline SVG with its
+ *     own layout engine (no mermaid runtime, no d3). Pele escapes diagram text
+ *     and filters links/styles, so the SVG is safe to inject as markup. Falls
+ *     back to the raw code + error message on failure.
  *   - plantuml: lazy-imports plantuml-encoder (tiny deflate encoder) and
  *     renders an <img> from the PlantUML server. Falls back to raw code if
  *     the server image cannot be loaded.
@@ -39,6 +41,7 @@ function nextDiagramId() {
 }
 
 function MermaidDiagram({ code }: { code: string }) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,16 +51,17 @@ function MermaidDiagram({ code }: { code: string }) {
     setError(null);
     (async () => {
       try {
-        const mermaid = (await import("mermaid")).default;
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: "strict",
-          theme: "default",
-          fontFamily: "inherit",
+        // Pele measures label text, so it needs the font actually used for
+        // rendering rather than "inherit", and the available width so it can
+        // wrap labels / flip LR to TB on narrow panels.
+        const container = containerRef.current;
+        const style = container ? window.getComputedStyle(container) : null;
+        const rendered = await renderMermaidToSvg(code, {
+          idPrefix: nextDiagramId(),
+          fontFamily: style?.fontFamily || undefined,
+          maxWidth: container && container.clientWidth > 0 ? container.clientWidth : undefined,
         });
-        const id = nextDiagramId();
-        const { svg: rendered } = await mermaid.render(id, code);
-        if (!cancelled) setSvg(rendered);
+        if (!cancelled) setSvg(rendered.svg);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
       }
@@ -68,12 +72,26 @@ function MermaidDiagram({ code }: { code: string }) {
   }, [code]);
 
   if (error) {
-    return <DiagramError language="mermaid" message={error} code={code} />;
+    return (
+      <div className="diagram-block diagram-block-mermaid" ref={containerRef}>
+        <DiagramError language="mermaid" message={error} code={code} />
+      </div>
+    );
   }
   if (!svg) {
-    return <DiagramLoading />;
+    return (
+      <div className="diagram-block diagram-block-mermaid" ref={containerRef}>
+        <DiagramLoading />
+      </div>
+    );
   }
-  return <div className="diagram-block diagram-block-mermaid" dangerouslySetInnerHTML={{ __html: svg }} />;
+  return (
+    <div
+      className="diagram-block diagram-block-mermaid"
+      ref={containerRef}
+      dangerouslySetInnerHTML={{ __html: svg }}
+    />
+  );
 }
 
 // ---------------------------------------------------------------------------

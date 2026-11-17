@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Empty, Spin, Space, Table, Tag, Typography } from "antd";
-import { godexPalette } from "../../../theme/palette";
+import { renderMermaidToSvg, statusClassSuffix } from "../../../lib/peleRender";
 import type { AgentGraphView, AgentGraphNode, AgentGraphEdge } from "../../../lib/types";
 
 // ---------------------------------------------------------------------------
 // AgentGraphDiagram
 //
-// Renders the longtask workflow as a mermaid flowchart (nodes + typed edges,
-// status-coloured). Mermaid is lazy-imported so it never affects the main
+// Renders the longtask workflow as a Mermaid flowchart (nodes + typed edges,
+// status-coloured) via Pele. Pele is lazy-loaded so it never affects the main
 // bundle. On render failure it degrades to a structured table so diagnostics
 // stay usable.
 // ---------------------------------------------------------------------------
@@ -55,18 +55,17 @@ function nodeLabel(node: AgentGraphNode): string {
 
 export function toMermaidSource(graph: AgentGraphView): string {
   const lines: string[] = ["flowchart LR"];
-  lines.push("  classDef gx-pending fill:#e8e8e8,stroke:#8c8c8c,color:#555");
-  lines.push(`  classDef gx-running fill:#e6f4ff,stroke:${godexPalette.info},color:#0958d9`);
-  lines.push(`  classDef gx-completed fill:#f6ffed,stroke:${godexPalette.success},color:#237804`);
-  lines.push(`  classDef gx-failed fill:#fff2f0,stroke:${godexPalette.danger},color:#cf1322`);
-  lines.push(`  classDef gx-blocked fill:#fff7e6,stroke:${godexPalette.warning},color:#ad4e00`);
-  lines.push("  classDef gx-unknown fill:#fafafa,stroke:#8c8c8c,color:#595959");
 
+  // Status colours are attached with the `:::class` shorthand, not `classDef`.
+  // classDef writes fill/stroke into an inline style on the shape, which pins
+  // the colour and outranks the themeable CSS rules in stylesChatResponsive.css
+  // (and classDef without a style declaration is a syntax error in Pele).
   const alias = new Map<string, string>();
   (graph.nodes ?? []).forEach((node, i) => {
     const id = safeId(node.id, i);
     alias.set(node.id, id);
-    lines.push(`  ${id}["${escapeLabel(nodeLabel(node))}"]`);
+    const cls = STATUS_CLASS[node.status] ?? STATUS_CLASS_FALLBACK;
+    lines.push(`  ${id}["${escapeLabel(nodeLabel(node))}"]${statusClassSuffix(cls)}`);
   });
 
   (graph.edges ?? []).forEach((edge) => {
@@ -77,10 +76,6 @@ export function toMermaidSource(graph: AgentGraphView): string {
     lines.push(`  ${from} ${edgeLink(edge)}${label} ${to}`);
   });
 
-  (graph.nodes ?? []).forEach((node, i) => {
-    const cls = STATUS_CLASS[node.status] ?? STATUS_CLASS_FALLBACK;
-    lines.push(`  class ${alias.get(node.id) ?? safeId(node.id, i)} ${cls}`);
-  });
   return lines.join("\n");
 }
 
@@ -102,9 +97,10 @@ export function AgentGraphDiagram({ graph, onSelectNode }: { graph: AgentGraphVi
   // blank the diagram while the new mermaid render is in flight.
   const renderedCodeRef = useRef<string | null>(null);
 
-  // A2: map mermaid g-element ids back to backend node ids so clicks on the
-  // rendered SVG can open the node detail drawer. mermaid ids look like
-  // "<diagramId>-<safeNodeId>"; we only need the trailing n_<slug> part.
+  // A2: map the alias used in the diagram source back to backend node ids so
+  // clicks on the rendered SVG can open the node detail drawer. Pele publishes
+  // the source node id on the node group as `data-id` (mermaid instead used
+  // `id="<diagramId>-<safeNodeId>"`, which had to be split apart).
   const idToNode = useMemo(() => {
     const map = new Map<string, AgentGraphNode>();
     (graph.nodes ?? []).forEach((node, i) => {
@@ -116,19 +112,11 @@ export function AgentGraphDiagram({ graph, onSelectNode }: { graph: AgentGraphVi
   const handleSvgClick = (event: React.MouseEvent<HTMLDivElement>) => {
     if (!onSelectNode) return;
     const target = event.target as Element | null;
-    const g = target?.closest?.("g");
+    // Edge labels and markers are also <g>; only node groups carry data-id.
+    const g = target?.closest?.("g.pele-node");
     if (!g) return;
-    const raw = g.getAttribute("id") ?? "";
-    // Trailing segment that starts with our safe prefix (n_...).
-    const segments = raw.split("-");
-    for (let i = segments.length - 1; i >= 0; i--) {
-      if (!segments[i].startsWith("n_")) continue;
-      const node = idToNode.get(segments[i]);
-      if (node) {
-        onSelectNode(node);
-        return;
-      }
-    }
+    const node = idToNode.get(g.getAttribute("data-id") ?? "");
+    if (node) onSelectNode(node);
   };
 
   useEffect(() => {
@@ -136,17 +124,14 @@ export function AgentGraphDiagram({ graph, onSelectNode }: { graph: AgentGraphVi
     setError(null);
     (async () => {
       try {
-        const mermaid = (await import("mermaid")).default;
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: "strict",
-          theme: "default",
-          fontFamily: "inherit",
+        const rendered = await renderMermaidToSvg(code, {
+          idPrefix: nextDiagramId(),
+          // Natural size: the canvas scrolls horizontally (`overflow-x: auto`),
+          // so a wide workflow must scroll rather than shrink to fit.
+          responsive: false,
         });
-        const id = nextDiagramId();
-        const { svg: rendered } = await mermaid.render(id, code);
         if (!cancelled) {
-          setSvg(rendered);
+          setSvg(rendered.svg);
           renderedCodeRef.current = code;
         }
       } catch (err) {

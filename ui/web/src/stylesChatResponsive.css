@@ -13,6 +13,141 @@
   margin: 0 auto;
 }
 
+/* Pele: map its theme variables onto the GoDex tokens so every diagram follows
+   the light/dark switch. Pele reads these as CSS variables and subclass.
+   a theme change recolors the SVG without re-rendering it.
+   Declared on `.pele` (the root class Pele always emits) rather than on
+   `.diagram-block-mermaid`, because the workflow canvases (AgentGraph,
+   FlowGram) also render Pele but are not inside a markdown block.
+
+   `--pele-fg-on-light` / `--pele-fg-on-dark` are deliberately NOT mapped: Pele
+   picks whichever contrasts with a fill set in the diagram source. */
+.pele {
+  --pele-bg: var(--godex-panel);
+  --pele-fg: var(--godex-text);
+  --pele-muted: var(--godex-muted);
+  --pele-line: var(--godex-muted);
+  --pele-surface: var(--godex-panel-muted);
+  --pele-surface-alt: var(--godex-bg);
+  --pele-border: var(--godex-border);
+  --pele-accent: var(--godex-accent);
+  --pele-critical: var(--godex-error);
+  --pele-error: var(--godex-error);
+  --pele-font: inherit;
+
+  /* Series palette (mindmap branches, pie/kanban slices). Pele's own 8 defaults
+     clash with --godex-text: #f58518 behind near-white label text measured
+     2.17:1 in dark mode. Pele ignores mermaid's cScale* themeVariables; only
+     --pele-series-* works. Neutral fills let Pele auto-pick the label colour
+     and pass contrast in both schemes. */
+  --pele-series-1: var(--godex-panel-muted);
+  --pele-series-2: var(--godex-panel-muted);
+  --pele-series-3: var(--godex-panel-muted);
+  --pele-series-4: var(--godex-panel-muted);
+  --pele-series-5: var(--godex-panel-muted);
+  --pele-series-6: var(--godex-panel-muted);
+  --pele-series-7: var(--godex-panel-muted);
+  --pele-series-8: var(--godex-panel-muted);
+  --pele-radius: 6px;
+}
+
+/* Run-status colours for the two workflow canvases.
+
+   The generators attach the class with Mermaid's `:::class` shorthand, NOT
+   `classDef`: classDef writes fill/stroke into an inline style on the shape,
+   which outranks these rules and pins the colour to whatever the source said
+   (so it could not follow the theme). A classDef with no style declaration is a
+   hard syntax error in Pele. With `:::` nothing is inlined, so plain CSS wins
+   over Pele's `fill="var(--_s)"` presentation attribute — no !important needed.
+
+   Both schemes are set here so the canvas stays readable after the dark switch;
+   the old hard-coded classDef colours were light-only. */
+.pele-node.gx-pending rect,
+.pele-node.gx-unknown rect {
+  fill: #e8e8e8;
+  stroke: #8c8c8c;
+}
+.pele-node.gx-pending .pele-label,
+.pele-node.gx-unknown .pele-label {
+  fill: #555555;
+}
+
+.pele-node.gx-running rect {
+  fill: #e6f4ff;
+  stroke: #2563eb;
+}
+.pele-node.gx-running .pele-label {
+  fill: #0958d9;
+}
+
+.pele-node.gx-completed rect {
+  fill: #f6ffed;
+  stroke: #52c41a;
+}
+.pele-node.gx-completed .pele-label {
+  fill: #237804;
+}
+
+.pele-node.gx-failed rect {
+  fill: #fff2f0;
+  stroke: #ff4d4f;
+}
+.pele-node.gx-failed .pele-label {
+  fill: #cf1322;
+}
+
+.pele-node.gx-blocked rect {
+  fill: #fff7e6;
+  stroke: #fa8c16;
+}
+.pele-node.gx-blocked .pele-label {
+  fill: #ad4e00;
+}
+
+@media (prefers-color-scheme: dark) {
+  .pele-node.gx-pending rect,
+  .pele-node.gx-unknown rect {
+    fill: #2b3940;
+    stroke: #6b7c86;
+  }
+  .pele-node.gx-pending .pele-label,
+  .pele-node.gx-unknown .pele-label {
+    fill: #dfe7ec;
+  }
+
+  .pele-node.gx-running rect {
+    fill: #102c47;
+    stroke: #4a9eff;
+  }
+  .pele-node.gx-running .pele-label {
+    fill: #9dcaff;
+  }
+
+  .pele-node.gx-completed rect {
+    fill: #12301a;
+    stroke: #52c41a;
+  }
+  .pele-node.gx-completed .pele-label {
+    fill: #95de64;
+  }
+
+  .pele-node.gx-failed rect {
+    fill: #3a1518;
+    stroke: #ff4d4f;
+  }
+  .pele-node.gx-failed .pele-label {
+    fill: #ffa39e;
+  }
+
+  .pele-node.gx-blocked rect {
+    fill: #3a2607;
+    stroke: #fa8c16;
+  }
+  .pele-node.gx-blocked .pele-label {
+    fill: #ffc069;
+  }
+}
+
 .diagram-block-loading {
   display: flex;
   align-items: center;

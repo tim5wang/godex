@@ -1,17 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Empty, Spin, Space, Tag, Typography } from "antd";
-import { godexPalette } from "../../theme/palette";
+import { renderMermaidToSvg, statusClassSuffix } from "../../lib/peleRender";
 import type { FlowDefinition, FlowRunEvent } from "../../lib/api";
 
 // ---------------------------------------------------------------------------
 // FlowGramCanvas
 //
-// Renders a Flow Spec v1 definition as a mermaid flowchart (design-time view)
-// and, when run events are supplied, overlays the run-time node status
+// Renders a Flow Spec v1 definition as a Mermaid flowchart (design-time view)
+// via Pele, and, when run events are supplied, overlays the run-time node status
 // (running / completed / failed / waiting_human) plus decision confidence.
 //
 // Node material mapping: step/llm/decision/human/branch/loop/function/service.
-// Mermaid is lazy-imported so it never affects the main bundle.
+// Pele is lazy-loaded so it never affects the main bundle.
 // ---------------------------------------------------------------------------
 
 const KIND_LABEL: Record<string, string> = {
@@ -104,13 +104,11 @@ export function statusFromEvents(events: FlowRunEvent[]): Map<string, { status: 
 
 export function toFlowMermaidSource(def: FlowDefinition, events?: FlowRunEvent[]): string {
   const lines: string[] = ["flowchart LR"];
-  lines.push("  classDef gx-pending fill:#e8e8e8,stroke:#8c8c8c,color:#555");
-  lines.push(`  classDef gx-running fill:#e6f4ff,stroke:${godexPalette.info},color:#0958d9`);
-  lines.push(`  classDef gx-completed fill:#f6ffed,stroke:${godexPalette.success},color:#237804`);
-  lines.push(`  classDef gx-failed fill:#fff2f0,stroke:${godexPalette.danger},color:#cf1322`);
-  lines.push(`  classDef gx-blocked fill:#fff7e6,stroke:${godexPalette.warning},color:#ad4e00`);
-  lines.push("  classDef gx-unknown fill:#fafafa,stroke:#8c8c8c,color:#595959");
 
+  // Status colours are attached with the `:::class` shorthand, not `classDef`.
+  // classDef writes fill/stroke into an inline style on the shape, which pins
+  // the colour and outranks the themeable CSS rules in stylesChatResponsive.css
+  // (and classDef without a style declaration is a syntax error in Pele).
   const statuses = events ? statusFromEvents(events) : new Map<string, { status: string; confidence?: number; choice?: string }>();
   const alias = new Map<string, string>();
 
@@ -125,7 +123,8 @@ export function toFlowMermaidSource(def: FlowDefinition, events?: FlowRunEvent[]
     if (typeof st?.confidence === "number") {
       label += `\\nconf ${(st.confidence * 100).toFixed(0)}%`;
     }
-    lines.push(`  ${id}["${label}"]`);
+    const cls = st ? (STATUS_CLASS[st.status] ?? STATUS_CLASS_FALLBACK) : STATUS_CLASS_FALLBACK;
+    lines.push(`  ${id}["${label}"]${statusClassSuffix(cls)}`);
   });
 
   (def.edges ?? []).forEach((edge) => {
@@ -141,11 +140,6 @@ export function toFlowMermaidSource(def: FlowDefinition, events?: FlowRunEvent[]
     lines.push(`  ${from} ${edgeLink(edge.edge_type)}${label} ${to}`);
   });
 
-  (def.nodes ?? []).forEach((node, i) => {
-    const st = statuses.get(node.id);
-    const cls = st ? (STATUS_CLASS[st.status] ?? STATUS_CLASS_FALLBACK) : STATUS_CLASS_FALLBACK;
-    lines.push(`  class ${alias.get(node.id) ?? safeId(node.id, i)} ${cls}`);
-  });
   return lines.join("\n");
 }
 
@@ -176,17 +170,14 @@ export function FlowGramCanvas({ def, events }: { def: FlowDefinition; events?: 
     setError(null);
     (async () => {
       try {
-        const mermaid = (await import("mermaid")).default;
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: "strict",
-          theme: "default",
-          fontFamily: "inherit",
+        const rendered = await renderMermaidToSvg(code, {
+          idPrefix: nextDiagramId(),
+          // Natural size: the canvas scrolls horizontally, so a wide flow must
+          // scroll rather than shrink to fit.
+          responsive: false,
         });
-        const id = nextDiagramId();
-        const { svg: rendered } = await mermaid.render(id, code);
         if (!cancelled) {
-          setSvg(rendered);
+          setSvg(rendered.svg);
           renderedCodeRef.current = code;
         }
       } catch (err) {

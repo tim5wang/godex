@@ -60,6 +60,8 @@ func (e *TaskboardExecutor) Execute(ctx context.Context, card taskboard.Card) (s
 	if bindErr != nil && !errors.Is(bindErr, workcontext.ErrNotFound) {
 		return "", "", bindErr
 	}
+	// Ownership travels with the delegation, so it is checked BEFORE anything reads
+	// desktop state on this card's behalf.
 	if workID != "" {
 		owner := memory.Owner{TenantID: workScope.TenantID, UserID: workScope.OwnerID}
 		if caller, ok := memory.OwnerFromContext(ctx); ok && caller != owner {
@@ -72,6 +74,27 @@ func (e *TaskboardExecutor) Execute(ctx context.Context, card taskboard.Card) (s
 			return "", "", err
 		}
 		ctx = memory.WithOwner(ctx, owner)
+	}
+	// A delegated card with no explicit WorkDir must run where its LEAD conversation
+	// runs, not in the project's first work dir (which is the directory the service
+	// was started in).
+	//
+	// Resolved HERE, at execution, and not only when the delegation was created: a
+	// delegation with no ready worker waits as a card (delegate reports
+	// started=false), and dispatch executes it later — possibly long after, possibly
+	// on a card created before any of this existed. Fixing only the delegate moment
+	// left those executions falling back to WorkDirs[0], which is the reported bug:
+	// the lead was discussing one tree and the worker edited another.
+	//
+	// Deliberately after the ownership checks: resolving the lead directory reads
+	// desktop state, and a caller that may not execute this card must not be able to
+	// make the service touch it. Best-effort by design — no lead directory (or an
+	// unreadable delegation) keeps the existing card/project resolution rather than
+	// failing the dispatch.
+	if workID != "" && strings.TrimSpace(card.WorkDir) == "" {
+		if lead := e.service.LeadProjectDir(ctx, workScope, workID); lead != "" {
+			rootDir = lead
+		}
 	}
 	// Keep the dispatch conflict gate on the shared execution funnel, including
 	// callers that dispatch through work_context rather than the taskboard tool.

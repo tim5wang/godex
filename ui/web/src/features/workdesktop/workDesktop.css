@@ -128,6 +128,26 @@
 .wd-task { display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--godex-border); border-radius: 8px; background: var(--godex-panel); }
 .wd-topic-select .ant-select { width: 300px; max-width: 100%; }
 .wd-task .ant-card-head-title { white-space: normal; overflow-wrap: anywhere; }
+/* A delegated card is folded by default (see DelegationCard): a lead-agent card
+   carries a whole acceptance package, and several expanded cards in the dock's width
+   read as a wall. The whole title line is the toggle, matching the knowledge board so
+   the reading gesture does not differ between boards. */
+.wd-task-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wd-task-title { min-width: 0; overflow-wrap: anywhere; }
+.wd-task-head:hover .wd-task-title { color: var(--godex-accent); }
 .wd-topic-records { display: flex; flex-direction: column; gap: 12px; }
 .wd-recall-tools { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 12px; }
 .wd-knowledge .ant-card-head-title { white-space: normal; padding: 10px 0; overflow-wrap: anywhere; }

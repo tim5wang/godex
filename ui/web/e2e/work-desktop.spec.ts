@@ -793,6 +793,25 @@ async function openSection(page: Page, label: string) {
   await sections(page).getByText(label, { exact: true }).click();
 }
 
+/**
+ * Expand one delegated card's body.
+ *
+ * Cards in the 委派 board are FOLDED by default: a lead-agent card carries a whole
+ * acceptance package, and several expanded cards in the dock's width read as a wall.
+ * So any assertion about package CONTENT (or any button that acts on the package)
+ * has to open the card first — which is also the real review flow, since accepting
+ * means "the evidence is sufficient" and the evidence is what is folded away.
+ */
+async function expandDelegation(page: Page, title: string) {
+  const card = boards(page).locator(".wd-task").filter({ hasText: title }).first();
+  await expect(card).toBeVisible();
+  if ((await card.getAttribute("data-expanded")) !== "true") {
+    await card.locator(".wd-task-head").click();
+    await expect(card).toHaveAttribute("data-expanded", "true");
+  }
+  return card;
+}
+
 /** Select a desktop by its title in the left rail. */
 async function selectDesktop(page: Page, title: string) {
   await rail(page).getByText(title, { exact: true }).first().click();
@@ -1693,7 +1712,9 @@ test("delegates to a real card without auto-running it, then executes and review
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   const store = await install(page, seededStore());
   await openSection(page, "委派");
-  await expect(boards(page).getByText("能从部署记录定位回滚目标", { exact: true })).toBeVisible();
+  // The package lives inside the fold now, so the review flow starts by opening the card.
+  const seeded = await expandDelegation(page, "补充发布回滚 Runbook");
+  await expect(seeded.getByText("能从部署记录定位回滚目标", { exact: true })).toBeVisible();
 
   await boards(page).getByRole("button", { name: rx("委派工作") }).first().click();
   const dialog = page.getByRole("dialog");
@@ -1706,13 +1727,16 @@ test("delegates to a real card without auto-running it, then executes and review
   expect(store.writes).not.toContain("POST /v1/taskboard/cards/card-2/execute");
   expect(store.cards["card-2"]!.status).toBe("in_review");
 
-  // Manual acceptance reuses the board's own patch semantics.
-  await boards(page).getByRole("button", { name: rx("验收通过") }).last().click();
+  // Manual acceptance reuses the board's own patch semantics. The card is opened
+  // first on purpose: accepting means the evidence was read, and that is what is folded.
+  const created = await expandDelegation(page, "隔离模型与参数影响");
+  await created.getByRole("button", { name: rx("验收通过") }).click();
   await expect.poll(() => store.cards["card-2"]!.status).toBe("done");
   expect(store.writes).toContain("PATCH /v1/taskboard/cards/card-2");
 
   // Manual dispatch of the seeded, still-running card.
-  await boards(page).getByRole("button", { name: rx("派发执行") }).first().click();
+  const running = await expandDelegation(page, "补充发布回滚 Runbook");
+  await running.getByRole("button", { name: rx("派发执行") }).first().click();
   await expect.poll(() => store.cards["card-1"]!.status).toBe("in_progress");
   expect(store.writes).toContain("POST /v1/taskboard/cards/card-1/execute");
   await page.screenshot({ path: `../../.godex/tmp/work-desktop-delegation-${info.project.name}.png`, fullPage: true });
@@ -1736,32 +1760,73 @@ test("shows an acceptance package with evidence, and keeps claims apart from pro
     executions: [{ summary: "补齐回滚路径并跑通看板用例" }],
   };
   await openSection(page, "委派");
+  const card = await expandDelegation(page, "补充发布回滚 Runbook");
 
   // What was done, from the run itself rather than the frozen brief.
-  await expect(boards(page).getByText("补齐回滚路径并跑通看板用例", { exact: true })).toBeVisible();
+  await expect(card.getByText("补齐回滚路径并跑通看板用例", { exact: true })).toBeVisible();
   // How it was verified: the recorded evidence is shown as evidence.
-  await expect(boards(page).getByText(/go test .\/internal\/plugins\/taskboard/)).toBeVisible();
+  await expect(card.getByText(/go test .\/internal\/plugins\/taskboard/)).toBeVisible();
   // Honesty rule: the ticked-but-unevidenced criterion is called out rather than
   // left looking identical to the verified one.
-  await expect(boards(page).getByText("（未附证据）", { exact: true })).toBeVisible();
+  await expect(card.getByText("（未附证据）", { exact: true })).toBeVisible();
   // Observed (gate 3) and declared (gate 1) paths stay apart, and the overlap is not
   // listed twice.
-  await expect(boards(page).getByText("实际改动路径（运行上报）", { exact: true })).toBeVisible();
-  await expect(boards(page).getByText("声明改动路径（未验证）", { exact: true })).toBeVisible();
-  await expect(boards(page).getByText("internal/plugins/taskboard", { exact: true })).toHaveCount(1);
+  await expect(card.getByText("实际改动路径（运行上报）", { exact: true })).toBeVisible();
+  await expect(card.getByText("声明改动路径（未验证）", { exact: true })).toBeVisible();
+  await expect(card.getByText("internal/plugins/taskboard", { exact: true })).toHaveCount(1);
   // Still-open points and cross-card conflicts are surfaced, not buried.
-  await expect(boards(page).getByText("灰度窗口是否需要人工确认", { exact: true })).toBeVisible();
-  await expect(boards(page).getByText("跨卡路径冲突，需你裁定", { exact: true })).toBeVisible();
+  await expect(card.getByText("灰度窗口是否需要人工确认", { exact: true })).toBeVisible();
+  await expect(card.getByText("跨卡路径冲突，需你裁定", { exact: true })).toBeVisible();
+});
+
+test("keeps a delegated card folded until asked, and never renders the frozen pack", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  const store = await install(page, seededStore());
+  // A lead-agent card carries a whole acceptance package, so several expanded cards
+  // are unreadable in the dock. The pack is the FROZEN delegation snapshot: a JSON
+  // document measured at tens of thousands of characters in real data, and rendering
+  // it as the acceptance fallback is what once made a single card taller than the
+  // viewport. Both facts are pinned here because both are easy to regress.
+  store.delegations[0]!.pack = '{"input":{"title":"冻结快照","acceptance":["PROBE_PACK_MARKER"]}}';
+  store.cards["card-1"] = { ...store.cards["card-1"]!, checklist: [] };
+  await openSection(page, "委派");
+
+  const card = boards(page).locator(".wd-task").filter({ hasText: "补充发布回滚 Runbook" }).first();
+  await expect(card).toBeVisible();
+  // Collapsed on arrival, and only the title row is shown.
+  await expect(card).toHaveAttribute("data-expanded", "false");
+  await expect(card.locator(".wd-task-head")).toHaveAttribute("aria-expanded", "false");
+  // The status tag stays readable while folded: a card awaiting review must not look
+  // identical to one still running.
+  await expect(card.getByText("待验收", { exact: true })).toBeVisible();
+  // The frozen snapshot is NEVER body text, folded or not.
+  await expect(card).not.toContainText("PROBE_PACK_MARKER");
+  await expect(card.locator(".wd-accept")).toHaveCount(0);
+
+  // Opening reveals the package; the pack still stays out of it.
+  await card.locator(".wd-task-head").click();
+  await expect(card).toHaveAttribute("data-expanded", "true");
+  // This card has an empty checklist and no run summary, so the panel has nothing
+  // structured to show and says so in ONE line. That line is the point of the fix:
+  // the fallback used to be the frozen pack, so this exact spot rendered tens of
+  // thousands of characters of JSON.
+  await expect(card.getByText("暂无内容", { exact: true })).toBeVisible();
+  await expect(card).not.toContainText("PROBE_PACK_MARKER");
+
+  // And it folds back to the title row.
+  await card.locator(".wd-task-head").click();
+  await expect(card).toHaveAttribute("data-expanded", "false");
+  await expect(card.locator(".wd-accept")).toHaveCount(0);
 });
 
 test("says outright when a card has nothing checkable", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
-  const store = await install(page, seededStore());
+  await install(page, seededStore());
   // The seeded card has one criterion, unticked and unevidenced: accepting it would be
   // accepting a claim, so the panel must say so instead of implying verification.
   await openSection(page, "委派");
-  await expect(boards(page).getByText("没有可核验的证据", { exact: true })).toBeVisible();
-  expect(store.cards["card-1"]!.executions ?? []).toHaveLength(0);
+  const card = await expandDelegation(page, "补充发布回滚 Runbook");
+  await expect(card.getByText("没有可核验的证据", { exact: true })).toBeVisible();
 });
 
 test("archives to read-only and surfaces write conflicts", async ({ page }) => {

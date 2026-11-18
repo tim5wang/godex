@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Alert, Button, Card, Empty, Input, Select, Space, Spin, Tag, Timeline, Typography } from "antd";
+import { Button, Card, Empty, Input, Select, Space, Spin, Tag, Timeline, Typography } from "antd";
 import {
   ArrowRightOutlined,
   ClockCircleOutlined,
@@ -10,16 +10,15 @@ import {
   ProfileOutlined,
   PlusOutlined,
   SearchOutlined,
-  ThunderboltOutlined,
 } from "@ant-design/icons";
 import { InfoHint } from "./workDesktopHints";
 import { WorkEventEntry } from "./WorkEventEntry";
-import { AcceptancePanel } from "./AcceptancePanel";
 import { AttentionInbox } from "./AttentionInbox";
 import { AttentionLedger } from "./AttentionLedger";
 import { KnowledgeCard } from "./KnowledgeCard";
 import { WorkMemoryPanel } from "./WorkMemoryPanel";
 import { InlineEdit } from "./workDesktopInline";
+import { DelegationCard } from "./DelegationCard";
 import { LinkSessionPicker } from "./LinkSessionPicker";
 import { OverviewPanel } from "./OverviewPanel";
 import { ResourceChips } from "./ResourceChips";
@@ -152,23 +151,32 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
         {delegations.length ? delegations.map((delegation) => {
           const card = delegation.card ?? undefined;
           const executionSession = card?.executions?.at(-1)?.host?.session_id;
-          return <Card size="small" className="wd-task" key={delegation.id} title={<Space wrap><span>{delegation.title}</span>{card && <Tag color={cardStatusColor[card.status] ?? "default"}>{trLabel("cardStatus", card.status)}</Tag>}</Space>}>
-            {/* The acceptance package, not just the criterion text: what was done, how
-                it was verified, what the run touched, and what is still open — assembled
-                from the card's own fields so accepting does not require reading the
-                execution transcript. */}
-            <AcceptancePanel card={card} fallback={delegation.pack} tr={tr} />
-            {!card && <Alert type="warning" showIcon title={tr("cardMissing")} />}
-            {card && <div className="wd-muted">{tr("cardState")} · {trLabel("cardStatus", card.status)} · {card.id}</div>}
-            <Space wrap style={{ marginTop: 12 }}>
-              {executionSession && <Button size="small" onClick={() => void openConversation(executionSession)}>{tr("openExecution")}</Button>}
-              {card && !readOnly && <Button size="small" type="primary" icon={<ThunderboltOutlined aria-hidden="true" />} onClick={() => data.executeMutation.mutate(card.id)}>{tr("execute")}</Button>}
-              {card && !readOnly && card.status === "in_review" && <>
-                <Button size="small" onClick={() => data.reviewCardMutation.mutate({ cardId: card.id, version: card.version, action: "complete" })}>{tr("reviewAccept")}</Button>
-                <Button size="small" danger onClick={() => data.reviewCardMutation.mutate({ cardId: card.id, version: card.version, action: "reject", reason: tr("reviewReject") })}>{tr("reviewReject")}</Button>
-              </>}
-            </Space>
-          </Card>;
+          // One row per delegated card, FOLDED by default. The body is the acceptance
+          // package (run summary, per-item evidence, touched paths, open questions);
+          // several expanded cards in the dock's width read as a wall of text.
+          // NOTE the removed `fallback={delegation.pack}`: pack is the frozen delegation
+          // snapshot, a JSON document measured at 36k–50k chars, and rendering it was
+          // what made one card taller than the viewport whenever the card had no
+          // checklist. A card with nothing structured to show now says so in one line.
+          return <DelegationCard
+            key={delegation.id}
+            delegation={delegation}
+            card={card}
+            readOnly={readOnly}
+            statusColor={card ? (cardStatusColor[card.status] ?? "default") : "default"}
+            executionSession={executionSession}
+            tr={tr}
+            trLabel={trLabel}
+            onOpenExecution={executionSession ? () => void openConversation(executionSession) : undefined}
+            onExecute={card ? () => data.executeMutation.mutate(card.id) : undefined}
+            onReview={card ? (action) => {
+              if (action === "complete") {
+                data.reviewCardMutation.mutate({ cardId: card.id, version: card.version, action: "complete" });
+                return;
+              }
+              data.reviewCardMutation.mutate({ cardId: card.id, version: card.version, action: "reject", reason: tr("reviewReject") });
+            } : undefined}
+          />;
         }) : <Empty description={tr("noTasks")} />}
       </div>
     );

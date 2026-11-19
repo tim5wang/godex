@@ -21,15 +21,20 @@
    FlowGram) also render Pele but are not inside a markdown block.
 
    `--pele-fg-on-light` / `--pele-fg-on-dark` are deliberately NOT mapped: Pele
-   picks whichever contrasts with a fill set in the diagram source. */
+   picks whichever contrasts with a fill set in the diagram source.
+
+   Strokes and fills come from the --godex-diagram-* tokens, not the chrome ones.
+   The chrome tokens (--godex-border, --godex-muted) are tuned to sit back, so
+   using them here made every outline and edge ~2.5x weaker than mermaid's
+   default theme. See the token block in stylesFoundation.css for the targets. */
 .pele {
   --pele-bg: var(--godex-panel);
   --pele-fg: var(--godex-text);
-  --pele-muted: var(--godex-muted);
-  --pele-line: var(--godex-muted);
-  --pele-surface: var(--godex-panel-muted);
-  --pele-surface-alt: var(--godex-bg);
-  --pele-border: var(--godex-border);
+  --pele-muted: var(--godex-diagram-muted);
+  --pele-line: var(--godex-diagram-line);
+  --pele-surface: var(--godex-diagram-surface);
+  --pele-surface-alt: var(--godex-diagram-cluster);
+  --pele-border: var(--godex-diagram-border);
   --pele-accent: var(--godex-accent);
   --pele-critical: var(--godex-error);
   --pele-error: var(--godex-error);
@@ -40,15 +45,32 @@
      2.17:1 in dark mode. Pele ignores mermaid's cScale* themeVariables; only
      --pele-series-* works. Neutral fills let Pele auto-pick the label colour
      and pass contrast in both schemes. */
-  --pele-series-1: var(--godex-panel-muted);
-  --pele-series-2: var(--godex-panel-muted);
-  --pele-series-3: var(--godex-panel-muted);
-  --pele-series-4: var(--godex-panel-muted);
-  --pele-series-5: var(--godex-panel-muted);
-  --pele-series-6: var(--godex-panel-muted);
-  --pele-series-7: var(--godex-panel-muted);
-  --pele-series-8: var(--godex-panel-muted);
+  --pele-series-1: var(--godex-diagram-surface);
+  --pele-series-2: var(--godex-diagram-surface);
+  --pele-series-3: var(--godex-diagram-surface);
+  --pele-series-4: var(--godex-diagram-surface);
+  --pele-series-5: var(--godex-diagram-surface);
+  --pele-series-6: var(--godex-diagram-surface);
+  --pele-series-7: var(--godex-diagram-surface);
+  --pele-series-8: var(--godex-diagram-surface);
   --pele-radius: 6px;
+}
+
+/* Subgraphs (the "front-end" / "back-end" boxes).
+
+   Pele emits these with fill-opacity="0.5", which washes the tint out and makes
+   the result depend on whatever sits behind it. Drawing them opaque keeps the
+   colour determinate, and lets the cluster tint be chosen on its own terms:
+   mermaid separates a subgraph from a node by HUE (its #ffffde against #ECECFF
+   is barely lighter), not by a big luminance step.
+
+   The cluster outline also needs its own colour: --pele-border is shared with
+   plain nodes, and mermaid draws cluster borders weaker than node outlines so
+   the outline hierarchy stays readable. */
+.pele .pele-cluster > rect,
+.pele .pele-cluster > path {
+  fill-opacity: 1;
+  stroke: var(--godex-diagram-cluster-border);
 }
 
 /* Run-status colours for the two workflow canvases.
@@ -65,7 +87,7 @@
 .pele-node.gx-pending rect,
 .pele-node.gx-unknown rect {
   fill: #e8e8e8;
-  stroke: #8c8c8c;
+  stroke: #7f7f7f;
 }
 .pele-node.gx-pending .pele-label,
 .pele-node.gx-unknown .pele-label {
@@ -82,7 +104,7 @@
 
 .pele-node.gx-completed rect {
   fill: #f6ffed;
-  stroke: #52c41a;
+  stroke: #43a015;
 }
 .pele-node.gx-completed .pele-label {
   fill: #237804;
@@ -90,7 +112,7 @@
 
 .pele-node.gx-failed rect {
   fill: #fff2f0;
-  stroke: #ff4d4f;
+  stroke: #f44a4c;
 }
 .pele-node.gx-failed .pele-label {
   fill: #cf1322;
@@ -98,7 +120,7 @@
 
 .pele-node.gx-blocked rect {
   fill: #fff7e6;
-  stroke: #fa8c16;
+  stroke: #ce7312;
 }
 .pele-node.gx-blocked .pele-label {
   fill: #ad4e00;

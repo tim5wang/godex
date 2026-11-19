@@ -9,6 +9,20 @@
   --godex-accent: #0f766e;
   --godex-warning: #b45309;
   --godex-error: #b42318;
+  /* Diagram strokes and fills. These are deliberately NOT the chrome tokens
+     (--godex-border / --godex-muted): chrome is tuned to sit back — dividers and
+     secondary text should not compete with content — which is exactly wrong for
+     a diagram's outlines and edges. Mapping diagrams onto chrome made every
+     stroke ~2.5x weaker than mermaid's default theme.
+     Values are solved against mermaid's measured defaults (node border 3.23:1 on
+     its fill, edge 12.63:1 on white, cluster border 2.47:1 on white); keep them
+     at or above those or the diagrams go back to looking washed out. */
+  --godex-diagram-surface: #e9edf0;
+  --godex-diagram-cluster: #e9f2ee;
+  --godex-diagram-border: #6b7c88;
+  --godex-diagram-cluster-border: #8496a1;
+  --godex-diagram-line: #262f38;
+  --godex-diagram-muted: #4d5f68;
   /* 顶部安全区（状态栏高度）：iOS/Android edge-to-edge 下为状态栏高度，
      桌面浏览器为 0。原生壳（MainActivity）会注入真实像素值覆盖此默认值。 */
   --godex-safe-top: env(safe-area-inset-top, 0px);
@@ -23,6 +37,12 @@
     --godex-border: #2b3940;
     --godex-text: #e7eef2;
     --godex-muted: #9aa9b1;
+    --godex-diagram-surface: #243039;
+    --godex-diagram-cluster: #20302f;
+    --godex-diagram-border: #8ea3b0;
+    --godex-diagram-cluster-border: #7d939f;
+    --godex-diagram-line: #d6e2e8;
+    --godex-diagram-muted: #a8b8c2;
   }
 }
 

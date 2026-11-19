@@ -525,6 +525,9 @@
    its linked conversations. */
 .wd-rail-list { display: flex; flex-direction: column; gap: 6px; padding: 0 8px 8px; }
 .wd-rail-item-wrap { min-width: 0; position: relative; }
+/* An archived row is read-only, so restoring is the only write it offers and it lives on
+   the row itself instead of forcing a detour through the boards. */
+.wd-rail-restore { align-self: flex-start; margin: 0 0 6px 10px; }
 /* The unread badge is a real button (it leads to the changes it counts), so it is
    positioned over the card corner rather than nested inside the card's button. */
 .wd-rail-unread {
@@ -647,6 +650,26 @@
 .wd-rail-linked-open:hover { background: var(--godex-panel-muted); color: var(--godex-accent); }
 .wd-rail-linked-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wd-rail-linked-empty { font-size: 12px; padding: 2px 6px; }
+/* Per-conversation state inside an expanded stream. Sits at the END of the row so the
+   topic keeps its width: a dot plus a short label says the same thing that spending the
+   title on it would. Compact (no border) because it is a sub-row, not a card header —
+   the colour still comes from the shared .wd-rail-state-* rules. */
+.wd-rail-session-state {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  font-size: 11px;
+  line-height: 16px;
+  flex: none;
+}
+.wd-rail-session-state-label { white-space: nowrap; }
+/* The conversation currently on screen. Same accent + inset bar as the selected desktop,
+   so "what I am looking at" reads as one idea at both levels of the list. */
+.wd-rail-linked-current {
+  background: var(--godex-panel-muted);
+  box-shadow: inset 2px 0 0 var(--godex-accent);
+  font-weight: 600;
+}
 .wd-rail-linked-actions { flex-wrap: wrap; }
 .wd-rail-foot { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px 12px; border-top: 1px solid var(--godex-border); }
 .wd-rail-warn { font-size: 12px; }

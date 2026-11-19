@@ -1,11 +1,11 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { App as AntApp, Badge, Button, Empty, Input, Popconfirm, Skeleton, Space, Tag, Tooltip, Typography } from "antd";
-import { CommentOutlined, DeleteOutlined, LinkOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, StarFilled, StarOutlined, VerticalRightOutlined } from "@ant-design/icons";
+import { CommentOutlined, DeleteOutlined, InboxOutlined, LinkOutlined, PlusOutlined, ReloadOutlined, RollbackOutlined, SearchOutlined, StarFilled, StarOutlined, VerticalRightOutlined } from "@ant-design/icons";
 import { useWorkDesktopStore } from "./workDesktopStore";
 import { useConversationLayoutStore } from "../chat/layout/layoutStore";
 import { WorkDesktopEditorModal } from "./WorkDesktopEditorModal";
 import { useOpenWorkConversation, useWorkDesktopData } from "./useWorkDesktopData";
-import { desktopEntryConversation, railAggregates, railStatus } from "./workDesktopView";
+import { desktopEntryConversation, isReadOnly, railAggregates, railStatus, sessionLiveness } from "./workDesktopView";
 import { ensurePushSubscriptionSilent } from "../../lib/push";
 import { useSettingsStore } from "../../store/settings";
 import "./workDesktop.css";
@@ -53,23 +53,52 @@ const AGG_HINT_KEYS: Record<"attention" | "next", string> = {
  * notification permission already granted starts receiving them as soon as they
  * open this view — silently, without ever prompting (see ensurePushSubscriptionSilent).
  */
-export function WorkDesktopRail(props: { collapsed: boolean; viewSwitcher: ReactNode; onToggleCollapsed: () => void }) {
+export function WorkDesktopRail(props: { collapsed: boolean; viewSwitcher: ReactNode; onToggleCollapsed: () => void; activeSessionId?: string }) {
   const data = useWorkDesktopData();
+  // Which stream's linked-conversation list the user has explicitly folded away.
+  //
+  // This has to be rail-local state rather than "no selection": contextId cannot go
+  // empty (useWorkDesktopData falls back to contexts[0] so the boards always have a
+  // stream to show), so clearering the selection is not a state this rail can enter —
+  // and clearing it would also silently move the boards to a different stream.
+  // Folding affects this list only.
+  const [foldedContextId, setFoldedContextId] = useState<string>("");
+  // The stream the user last CLICKED here. Needed because "selected" is not "clicked":
+  // contextId defaults to the first stream, and its list is already expanded on first
+  // paint. Without this, clicking that default stream to go to its conversation would be
+  // mistaken for a second click and merely collapse the list — so the very first click
+  // on the first stream would stop navigating anywhere.
+  const [clickedContextId, setClickedContextId] = useState<string>("");
   const { message } = AntApp.useApp();
   const openConversation = useOpenWorkConversation();
   const token = useSettingsStore((state) => state.token);
   const search = useWorkDesktopStore((state) => state.search);
   const setSearch = useWorkDesktopStore((state) => state.setSearch);
+  const showArchived = useWorkDesktopStore((state) => state.showArchived);
+  const setShowArchived = useWorkDesktopStore((state) => state.setShowArchived);
   const setContextId = useWorkDesktopStore((state) => state.setContextId);
   const setSection = useWorkDesktopStore((state) => state.setSection);
   const revealChanges = useWorkDesktopStore((state) => state.revealChanges);
   const openEditor = useWorkDesktopStore((state) => state.openEditor);
   const activateDockTab = useConversationLayoutStore((state) => state.activateDockTab);
   const {
-    tr, trLabel, filteredContexts, contextId, readOnly, invalidContext,
+    tr, trLabel, activeContexts, archivedContexts, contextId, readOnly, invalidContext,
     unreadByContext, agedByContext, sessions, contextsQuery, unlinkSessionMutation,
     sessionsByContext, lastTurnByContext, seenByContext, runningSessionIds, activityBySessionId, attentionByContext,
   } = data;
+  // One list, two populations. An archived stream is read-only, so it leaves the working
+  // list instead of sitting among rows that still need something from the user.
+  const listed = showArchived ? archivedContexts : activeContexts;
+  // …but archiving the stream you are LOOKING AT must not make its row vanish while the
+  // boards still show it. This applies to the working list only: the archive is a list of
+  // archived streams, so pulling an active one into it would make the view lie about
+  // what is archived.
+  const keepViewedRow = !showArchived && !!contextId
+    && archivedContexts.some((item) => item.id === contextId)
+    && !listed.some((item) => item.id === contextId);
+  const listedContexts = keepViewedRow
+    ? [...archivedContexts.filter((item) => item.id === contextId), ...listed]
+    : listed;
 
   // Selecting a desktop is also "take me to where the work is": the centre column
   // follows to that stream's most recently used conversation. Only a click does this —
@@ -78,6 +107,18 @@ export function WorkDesktopRail(props: { collapsed: boolean; viewSwitcher: React
   // leaves the centre column alone rather than emptying it, because there is nothing to
   // show and a blank chat would look like work was lost.
   const selectDesktop = (id: string) => {
+    // A SECOND click on the same stream folds its conversation list away. Keyed on
+    // "clicked twice", not "already selected": the first stream is selected by default
+    // with its list open, and its first click must still take the user to the work.
+    // The row stays selected (and the boards keep showing it) because the click means
+    // "hide the conversations", not "deselect this stream" — the boards staying put is
+    // what keeps this from feeling like a navigation side effect.
+    if (id === clickedContextId && id === contextId) {
+      setFoldedContextId((prev) => (prev === id ? "" : id));
+      return;
+    }
+    setClickedContextId(id);
+    setFoldedContextId("");
     setContextId(id);
     const target = desktopEntryConversation(sessionsByContext[id] ?? [], activityBySessionId);
     if (target) void openConversation(target.session_id);
@@ -151,18 +192,29 @@ export function WorkDesktopRail(props: { collapsed: boolean; viewSwitcher: React
           </div>
         ) : contextsQuery.isLoading ? (
           <div data-testid="chat-v2-workdesk-loading"><Skeleton active paragraph={{ rows: 5 }} title={false} /></div>
-        ) : filteredContexts.length === 0 ? (
+        ) : listedContexts.length === 0 ? (
           <div className="wd-rail-empty">
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={search ? tr("emptyContexts") : tr("noContexts")} />
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={search ? tr("emptyContexts") : showArchived ? tr("noArchivedContexts") : tr("noContexts")}
+            />
+            {/* "No streams" and "all your streams are archived" are different states. The
+                second one has a next step (the archive), so saying "create your first
+                stream" there would point the user at the wrong action. */}
+            {!search && !showArchived && archivedContexts.length > 0 ? (
+              <Button size="small" type="link" icon={<InboxOutlined aria-hidden="true" />} onClick={() => setShowArchived(true)}>
+                {tr("showArchivedContexts", { count: archivedContexts.length })}
+              </Button>
+            ) : null}
             {/* The storage boundary stays visible in the empty state, as it was on the
                 standalone page: the desktop is a personal SQLite store and does not
                 verify production state, which the user should know before trusting a
                 blank slate. */}
-            {!search && <Typography.Paragraph type="secondary" className="wd-rail-store">{tr("store")} · {tr("storeHint")}</Typography.Paragraph>}
+            {!search && !showArchived && <Typography.Paragraph type="secondary" className="wd-rail-store">{tr("store")} · {tr("storeHint")}</Typography.Paragraph>}
           </div>
         ) : (
-          <nav className="wd-rail-list" aria-label={tr("contexts")}>
-            {filteredContexts.map((item) => {
+          <nav className="wd-rail-list" aria-label={showArchived ? tr("archivedContexts") : tr("contexts")}>
+            {listedContexts.map((item) => {
               const active = item.id === contextId;
               const unread = unreadByContext[item.id] ?? 0;
               // An aged count is still real, but it is no longer a call to action:
@@ -182,7 +234,9 @@ export function WorkDesktopRail(props: { collapsed: boolean; viewSwitcher: React
               });
               // Only the ACTIVE desktop shows its linked conversations inline; showing
               // every desktop's conversations at once would turn the list into a wall.
-              const linked = active ? sessions : [];
+              // …and an explicit second click on that same desktop folds them away again.
+              const showLinked = active && foldedContextId !== item.id;
+              const linked = showLinked ? sessions : [];
               // What is outstanding on this stream, as counts. Zeros are dropped by the
               // helper, so a calm stream shows one quiet line instead of a row of zeroes.
               const aggregates = railAggregates({
@@ -266,14 +320,31 @@ export function WorkDesktopRail(props: { collapsed: boolean; viewSwitcher: React
                       <span className="wd-muted">{tr("revision", { revision: item.checkpoint.revision })}</span>
                     </span>
                   </button>
-                  {active ? (
+                  {showLinked ? (
                     <div className="wd-rail-linked" data-testid="chat-v2-workdesk-linked">
-                      {linked.length ? linked.map((link) => (
+                      {linked.length ? linked.map((link) => {
+                        // Per-CONVERSATION state. The stream-level badge above says "something
+                        // in here moved"; this says which conversation, which is what the
+                        // expanded list was missing: a lead, a member and a worker all looked
+                        // identical whether one was executing now, one finished while the user
+                        // was away, or one failed.
+                        const state = sessionLiveness({
+                          sessionId: link.session_id,
+                          runningSessionIds,
+                          lastTurn: lastTurnByContext[item.id],
+                          seenAt: seenByContext[item.id],
+                        });
+                        // Highlighted when it is the conversation actually on screen. Reading
+                        // it from the open session (not from the last click) keeps the marker
+                        // honest when the user switches conversations in the centre column.
+                        const current = !!props.activeSessionId && link.session_id === props.activeSessionId;
+                        return (
                         <div key={link.id} className="wd-rail-linked-row">
                           <Tooltip title={link.session_id}>
                             <button
                               type="button"
-                              className="wd-rail-linked-open"
+                              className={`wd-rail-linked-open${current ? " wd-rail-linked-current" : ""}`}
+                              aria-current={current ? "true" : undefined}
                               aria-label={`${tr("openConversation")}: ${link.topic || tr("topicName")}`}
                               onClick={() => void openConversation(link.session_id)}
                             >
@@ -281,6 +352,23 @@ export function WorkDesktopRail(props: { collapsed: boolean; viewSwitcher: React
                               <span className="wd-rail-linked-label">{link.topic || tr("topicName")}</span>
                               {link.role === "lead" && <Tag color="blue">{tr("mainConversation")}</Tag>}
                               {link.role === "worker" && <Tag>{tr("workerConversation")}</Tag>}
+                              {/* State rides at the END of the row so the topic keeps the width:
+                                  a spinner or a dot says the same thing in 8px that a word would
+                                  spend the title on. Idle prints nothing. */}
+                              {state.kind !== "idle" ? (
+                                <Tooltip title={tr(railStateCopy[state.kind].hint)}>
+                                  {/* Reuses the stream-level state classes for COLOUR so one
+                                      state never means two different colours in the same rail;
+                                      only the compact sizing is local to the row. */}
+                                  <span
+                                    className={`wd-rail-state wd-rail-state-${state.kind} wd-rail-session-state`}
+                                    data-testid={`wd-rail-session-state-${state.kind}`}
+                                  >
+                                    <span className="wd-rail-state-dot" />
+                                    <span className="wd-rail-session-state-label">{tr(railStateCopy[state.kind].label)}</span>
+                                  </span>
+                                </Tooltip>
+                              ) : null}
                             </button>
                           </Tooltip>
                           {!readOnly && link.role !== "worker" && link.role !== "lead" && <Tooltip title={tr("setMainConversation")}><Button type="text" size="small" icon={<StarOutlined />} aria-label={`${tr("setMainConversation")}: ${link.topic}`} loading={data.mainSessionMutation.isPending} onClick={() => data.mainSessionMutation.mutate(link.session_id)} /></Tooltip>}
@@ -290,7 +378,8 @@ export function WorkDesktopRail(props: { collapsed: boolean; viewSwitcher: React
                             </Popconfirm>
                           )}
                         </div>
-                      )) : <Typography.Text type="secondary" className="wd-rail-linked-empty">{tr("noSessions")}</Typography.Text>}
+                        );
+                      }) : <Typography.Text type="secondary" className="wd-rail-linked-empty">{tr("noSessions")}</Typography.Text>}
                       {!readOnly && (
                         <Space size={2} className="wd-rail-linked-actions">
                           <Button size="small" type="link" icon={<LinkOutlined />} onClick={() => openEditor("session")}>{tr("newSession")}</Button>
@@ -298,6 +387,20 @@ export function WorkDesktopRail(props: { collapsed: boolean; viewSwitcher: React
                         </Space>
                       )}
                     </div>
+                  ) : null}
+                  {isReadOnly(item.status) ? (
+                    <Button
+                      size="small"
+                      className="wd-rail-restore"
+                      icon={<RollbackOutlined aria-hidden="true" />}
+                      loading={data.patchContextMutation.isPending}
+                      onClick={(event) => {
+                        // Restoring is the only write an archived row allows, so the row
+                        // itself carries it instead of making the user open the boards first.
+                        event.stopPropagation();
+                        data.patchContextMutation.mutate({ id: item.id, version: item.version, status: "active" });
+                      }}
+                    >{tr("restore")}</Button>
                   ) : null}
                 </div>
               );
@@ -307,7 +410,20 @@ export function WorkDesktopRail(props: { collapsed: boolean; viewSwitcher: React
       </div>
       <div className="wd-rail-foot">
         {invalidContext ? <Typography.Text type="warning" className="wd-rail-warn">{tr("invalidContext")}</Typography.Text> : null}
-        <Button block size="small" icon={<PlusOutlined />} onClick={() => openEditor("create")}>{tr("newContext")}</Button>
+        {/* No second "new desktop" button here: the rail header already has one, and two
+            identical actions a few rows apart made the footer look like a different
+            feature. What the list actually lacked was a way to see finished (archived)
+            streams, which are read-only and used to sit among the ones that need work. */}
+        <Button
+          block
+          size="small"
+          type="text"
+          icon={showArchived ? <RollbackOutlined aria-hidden="true" /> : <InboxOutlined aria-hidden="true" />}
+          aria-pressed={showArchived}
+          onClick={() => setShowArchived(!showArchived)}
+        >
+          {showArchived ? tr("showActiveContexts") : tr("showArchivedContexts", { count: archivedContexts.length })}
+        </Button>
       </div>
       {modal}
     </div>

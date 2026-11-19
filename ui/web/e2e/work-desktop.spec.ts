@@ -936,6 +936,93 @@ test("a running conversation outranks a finished one on the rail card", async ({
   await expect(card.locator('[data-testid="wd-rail-state-finished"]')).toHaveCount(0);
 });
 
+// The expanded conversation list used to be a set of identical rows: a lead, a member and
+// a worker all looked the same whether one was executing, one had finished while the user
+// was away, or one had failed. These three tests cover what the list now says and does.
+test("each expanded conversation shows its own state, not the stream's", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  const seed = seededStore();
+  // Two conversations linked to the same stream, in DIFFERENT states at the same time:
+  // wc-session-9 is executing, wc-session-1 finished a turn nobody has read.
+  seed.sessions = { "ctx-1": [
+    { id: "link-1", session_id: "wc-session-1", topic: "短句回归排查", created_at: NOW },
+    { id: "link-9", session_id: "wc-session-9", topic: "历史排查对话", created_at: NOW },
+  ] };
+  seed.runningSessions = ["wc-session-9"];
+  seed.events = {
+    "ctx-1": [{ id: "ev-turn", context_id: "ctx-1", kind: "session_turn", title: "短句回归排查 · completed", source: "session://wc-session-1", created_at: "2026-11-09T00:00:00Z" }],
+  };
+  await install(page, seed);
+  await openDesktopRail(page);
+
+  const row = (topic: string) => rail(page)
+    .locator("[data-testid=\"chat-v2-workdesk-linked\"] .wd-rail-linked-row")
+    .filter({ hasText: topic });
+
+  // Both states visible AT ONCE, each on its own row. This is the assertion that a
+  // stream-level badge could not satisfy: it can only ever describe one conversation.
+  await expect(row("短句回归排查").locator('[data-testid="wd-rail-session-state-finished"]')).toBeVisible();
+  await expect(row("历史排查对话").locator('[data-testid="wd-rail-session-state-running"]')).toBeVisible();
+  // And neither row borrows the other's: the finished turn belongs to wc-session-1 only.
+  await expect(row("短句回归排查").locator('[data-testid="wd-rail-session-state-running"]')).toHaveCount(0);
+  await expect(row("历史排查对话").locator('[data-testid="wd-rail-session-state-finished"]')).toHaveCount(0);
+});
+
+test("a quiet conversation row claims no state at all", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  await install(page, seededStore());
+  await openDesktopRail(page);
+  // The seeded stream has no turn event and nothing running, so its one row must print
+  // nothing. A row that invented a "done" would be worse than an empty row.
+  const row = rail(page).locator('[data-testid="chat-v2-workdesk-linked"] .wd-rail-linked-row').first();
+  await expect(row).toBeVisible();
+  await expect(row.locator(".wd-rail-session-state")).toHaveCount(0);
+});
+
+test("clicking the open desktop again folds its conversation list, without deselecting it", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  await install(page, seededStore());
+  await openDesktopRail(page);
+  const linked = page.locator('[data-testid="chat-v2-workdesk-linked"]');
+  // The first stream is selected (and its list expanded) on first paint, but nobody has
+  // clicked it yet. So its FIRST click still has to do its normal job — take the user to
+  // that stream's conversation — before any folding can mean "again".
+  await selectDesktop(page, "语音服务 · 长期维护");
+  await expect(linked).toBeVisible();
+
+  // The second click on the SAME desktop folds the list away.
+  await selectDesktop(page, "语音服务 · 长期维护");
+  await expect(linked).toHaveCount(0);
+  // The stream stays selected: the click meant "hide the conversations", not "deselect",
+  // so the boards must keep showing this stream instead of jumping elsewhere.
+  const card = rail(page).locator(".wd-rail-item", { hasText: "语音服务 · 长期维护" });
+  await expect(card).toHaveAttribute("aria-current", "true");
+
+  // And a third click brings it back — the toggle is not one-way.
+  await selectDesktop(page, "语音服务 · 长期维护");
+  await expect(linked).toBeVisible();
+});
+
+test("highlights the conversation that is actually on screen", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  const seed = seededStore();
+  seed.sessions = { "ctx-1": [
+    { id: "link-1", session_id: "wc-session-1", topic: "短句回归排查", created_at: NOW },
+    { id: "link-9", session_id: "wc-session-9", topic: "历史排查对话", created_at: NOW },
+  ] };
+  await install(page, seed);
+  // Start on the SECOND conversation, so the highlight cannot pass by defaulting to the
+  // first row or to the stream's "most recent" conversation.
+  await openDesktopRail(page, "/chat/web/wc-topic-9");
+
+  const row = (topic: string) => rail(page)
+    .locator('[data-testid="chat-v2-workdesk-linked"] .wd-rail-linked-row')
+    .filter({ hasText: topic });
+  // Derived from the OPEN session, so it follows the centre column.
+  await expect(row("历史排查对话").locator('[aria-current="true"]')).toBeVisible();
+  await expect(row("短句回归排查").locator('[aria-current="true"]')).toHaveCount(0);
+});
+
 test("the rail card shows counts of outstanding work instead of clamped prose", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   await install(page, seededStore());
@@ -2170,4 +2257,31 @@ test("desktop timeline drills into original checkpoints and reported turn result
   await drawer.getByRole("button", { name: "打开对话", exact: true }).click();
   await expect(page).toHaveURL(/\/chat\/web\/wc-topic-1/);
   expect(reads).toHaveLength(2);
+});
+
+test("the rail creates desktops once, and the archive is reached instead of a second create button", async ({ page }) => {
+  const seed = seededStore();
+  // An archived stream is read-only: it must not sit among the rows that still need work.
+  seed.contexts = [...seed.contexts!, { ...baseContext({ id: "ctx-old", title: "已收尾的旧主线" }), status: "archived" }];
+  await install(page, seed);
+  await openDesktopRail(page);
+
+  // Exactly ONE create action in the rail: the header button. The footer used to repeat it.
+  await expect(rail(page).getByRole("button", { name: rx("新建桌面") })).toHaveCount(1);
+
+  // The working list shows active streams only.
+  await expect(rail(page).getByText("语音服务 · 长期维护", { exact: true })).toBeVisible();
+  await expect(rail(page).getByText("已收尾的旧主线", { exact: true })).toHaveCount(0);
+
+  // The footer now leads to the archive, which is what the list was missing.
+  await rail(page).getByRole("button", { name: rx("查看归档") }).click();
+  await expect(rail(page).getByText("已收尾的旧主线", { exact: true })).toBeVisible();
+  await expect(rail(page).getByText("语音服务 · 长期维护", { exact: true })).toHaveCount(0);
+
+  // Restoring from the archive puts the stream back among the working rows.
+  await rail(page).locator(".wd-rail-restore").first().click();
+  await expect.poll(() => seed.contexts!.find((item) => item.id === "ctx-old")!.status).toBe("active");
+  await rail(page).getByRole("button", { name: rx("返回进行中的主线") }).click();
+  await expect(rail(page).getByText("已收尾的旧主线", { exact: true })).toBeVisible();
+  await expect(rail(page).getByRole("button", { name: rx("新建桌面") })).toHaveCount(1);
 });

@@ -91,6 +91,10 @@ interface WorkDesktopState {
   attentionScope: "current" | "all";
   /** Free-text filter over the desktop list in the rail. */
   search: string;
+  /** Whether the rail lists archived desktops instead of the working ones. An
+   *  archived stream is read-only, so it is kept out of the working list by default:
+   *  finished work sitting among actionable rows is what made the list ambiguous. */
+  showArchived: boolean;
   /** Bumped when the user asks to be taken to the "changes since last seen" list
    *  (i.e. clicked a rail unread badge). A monotonically increasing nonce rather
    *  than a boolean, so repeated clicks re-trigger the reveal. */
@@ -119,6 +123,7 @@ interface WorkDesktopState {
   setRecallScope: (scope: RecallScope) => void;
   setAttentionScope: (scope: "current" | "all") => void;
   setSearch: (search: string) => void;
+  setShowArchived: (showArchived: boolean) => void;
   revealChanges: () => void;
   /** Mark the pending reveal as answered, so it is not repeated on every remount. */
   ackChangesFocus: () => void;
@@ -135,6 +140,7 @@ export const useWorkDesktopStore = create<WorkDesktopState>((set) => ({
   recallScope: "current",
   attentionScope: "all",
   search: "",
+  showArchived: false,
   changesFocusNonce: 0,
   changesFocusAck: 0,
   setContextId: (id) => set({ contextId: id, briefOpen: false }),
@@ -147,6 +153,7 @@ export const useWorkDesktopStore = create<WorkDesktopState>((set) => ({
   setRecallScope: (recallScope) => set({ recallScope }),
   setAttentionScope: (attentionScope) => set({ attentionScope }),
   setSearch: (search) => set({ search }),
+  setShowArchived: (showArchived) => set({ showArchived }),
   revealChanges: () => set((state) => ({ changesFocusNonce: state.changesFocusNonce + 1 })),
   ackChangesFocus: () => set((state) => ({ changesFocusAck: state.changesFocusNonce })),
 }));

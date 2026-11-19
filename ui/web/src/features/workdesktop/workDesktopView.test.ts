@@ -13,6 +13,8 @@ import {
   otherSide,
   railAggregates,
   railStatus,
+  sessionLiveness,
+  splitContextsByArchived,
   splitLines,
   turnStatusFromTitle,
 } from "./workDesktopView";
@@ -67,6 +69,23 @@ describe("work desktop view helpers", () => {
     expect(filterContexts(contexts, "indonesian").map((c) => c.title)).toEqual(["Alignment"]);
     expect(filterContexts(contexts, "traceable").map((c) => c.title)).toEqual(["Speech service"]);
     expect(filterContexts(contexts, "absent")).toEqual([]);
+  });
+
+  it("splits archived streams out of the working list, honouring the same search", () => {
+    const rows = [
+      { title: "Active A", background: "", goal: "", status: "active" },
+      { title: "Archived B", background: "archive note", goal: "", status: "archived" },
+      { title: "Paused C", background: "", goal: "", status: "paused" },
+    ];
+    // Paused is still workable, so it stays with the active rows: only archived streams
+    // are read-only and therefore belong in the archive.
+    const all = splitContextsByArchived(rows, "");
+    expect(all.active.map((row) => row.title)).toEqual(["Active A", "Paused C"]);
+    expect(all.archived.map((row) => row.title)).toEqual(["Archived B"]);
+    // A search matches across both halves rather than emptying one of them.
+    const searched = splitContextsByArchived(rows, "archive");
+    expect(searched.active).toEqual([]);
+    expect(searched.archived.map((row) => row.title)).toEqual(["Archived B"]);
   });
 
   it("counts only live in-review cards and separates missing cards from unlinked delegations", () => {
@@ -211,6 +230,63 @@ describe("rail status", () => {
     // Archived is read-only, so "running" cannot be true of it either.
     expect(railStatus({ status: "archived", sessions: [link("s1")], lastTurn: undefined, seenAt: "", runningSessionIds: new Set(["s1"]) }).kind).toBe("idle");
     expect(railStatus({ status: "active", sessions: [link("s1")], lastTurn: turn("s9", "completed", "2026-11-09T10:00:00Z"), seenAt: "", runningSessionIds: none }).kind).toBe("idle");
+  });
+});
+
+// The expanded stream lists several conversations, and they no longer look alike: a row
+// says whether it is executing, waiting to be read, or failed. The attribution rule is
+// the whole risk here — inventing a per-row "finished" out of the stream-level last_turn
+// would put the badge on the wrong conversation.
+describe("session liveness", () => {
+  const turn = (sessionId: string, status: string, at: string): WorkEvent => ({
+    id: "ev-turn", context_id: "ctx-1", kind: "session_turn",
+    title: `短句回归排查 · ${status}`, source: `session://${sessionId}`, created_at: at,
+  });
+  const none = new Set<string>();
+
+  it("reports running from the live set, which outranks a recorded turn", () => {
+    const got = sessionLiveness({
+      sessionId: "s1", runningSessionIds: new Set(["s1"]),
+      lastTurn: turn("s1", "completed", "2026-11-19T10:00:00Z"), seenAt: "",
+    });
+    // Executing right now cannot also be "finished and waiting for you".
+    expect(got.kind).toBe("running");
+    expect(got.sessionId).toBe("s1");
+  });
+
+  it("says finished only when a completed turn belongs to THIS conversation and is unseen", () => {
+    const base = { sessionId: "s1", runningSessionIds: none };
+    expect(sessionLiveness({ ...base, lastTurn: turn("s1", "completed", "2026-11-19T10:00:00Z"), seenAt: "2026-11-19T09:00:00Z" }).kind).toBe("finished");
+    // Already seen: the same turn is not news, or the row would say it forever.
+    expect(sessionLiveness({ ...base, lastTurn: turn("s1", "completed", "2026-11-19T09:00:00Z"), seenAt: "2026-11-19T10:00:00Z" }).kind).toBe("idle");
+    // Never marked seen counts as new.
+    expect(sessionLiveness({ ...base, lastTurn: turn("s1", "completed", "2026-11-19T09:00:00Z"), seenAt: "" }).kind).toBe("finished");
+  });
+
+  it("never attributes the stream's one turn event to a different conversation", () => {
+    // This is the failure the helper exists to prevent: last_turn is per-STREAM, so a
+    // completed turn for s9 must leave s1 idle rather than borrowing its badge.
+    const got = sessionLiveness({
+      sessionId: "s1", runningSessionIds: none,
+      lastTurn: turn("s9", "completed", "2026-11-19T10:00:00Z"), seenAt: "",
+    });
+    expect(got.kind).toBe("idle");
+    expect(got.sessionId).toBe("");
+  });
+
+  it("reports a failed turn as an error, not as finished", () => {
+    const got = sessionLiveness({
+      sessionId: "s1", runningSessionIds: none,
+      lastTurn: turn("s1", "error", "2026-11-19T10:00:00Z"), seenAt: "",
+    });
+    expect(got.kind).toBe("error");
+  });
+
+  it("does not turn a canceled or unknown outcome into a demand for attention", () => {
+    const base = { sessionId: "s1", runningSessionIds: none, seenAt: "" };
+    expect(sessionLiveness({ ...base, lastTurn: turn("s1", "canceled", "2026-11-19T10:00:00Z") }).kind).toBe("idle");
+    // An unrecognised suffix must not read as success — same rule as turnStatusFromTitle.
+    expect(sessionLiveness({ ...base, lastTurn: turn("s1", "renamed_in_a_newer_build", "2026-11-19T10:00:00Z") }).kind).toBe("idle");
   });
 });
 

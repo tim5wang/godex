@@ -49,7 +49,7 @@ import {
   type WorkTodoStatus,
 } from "../../lib/apiWorkContext";
 import { useWorkDesktopStore, sectionForTarget, type EditorValues } from "./workDesktopStore";
-import { delegationsNeedingReview, filterContexts, isReadOnly, splitLines } from "./workDesktopView";
+import { delegationsNeedingReview, isReadOnly, splitContextsByArchived, splitLines } from "./workDesktopView";
 
 /**
  * Everything the work desktop needs from the server: one place for the queries and
@@ -105,6 +105,10 @@ export function useWorkDesktopData() {
   // An unknown id must not silently fall through to "the first desktop" without
   // saying so: it is reported and the stale selection is dropped below.
   const invalidContext = !!contextIdParam && !contextsQuery.isFetching && !contexts.some((item) => item.id === contextIdParam);
+  // The fallback deliberately does NOT skip archived streams: archiving the stream you
+  // are looking at must leave you looking at IT (read-only, with a restore action).
+  // Preferring a non-archived stream here made the boards silently jump to a different
+  // desktop, so the archive looked like it had deleted the work.
   const selected = contexts.find((item) => item.id === contextIdParam) ?? contexts[0];
   const contextId = selected?.id;
   const readOnly = isReadOnly(selected?.status);
@@ -464,7 +468,12 @@ export function useWorkDesktopData() {
   // show verdicts taken on other streams.
   const scopedDeferred = attentionScope === "all" ? deferredAttention : deferredAttention.filter((entry) => entry.item.context_id === contextId);
   const pendingReview = delegationsNeedingReview(delegations);
-  const filteredContexts = useMemo(() => filterContexts(contexts, search), [contexts, search]);
+  // Archived streams are read-only, so they are listed separately instead of sitting
+  // among the rows that still need work. Both halves come from the SAME matched set, so
+  // opening the archive cannot hide something the search would otherwise have shown.
+  const splitContexts = useMemo(() => splitContextsByArchived(contexts, search), [contexts, search]);
+  const activeContexts = splitContexts.active;
+  const archivedContexts = splitContexts.archived;
   const contextResources = useMemo(
     () => (resourcesQuery.data ?? []).filter((resource) => resource.context_ids.includes(contextId ?? "")),
     [resourcesQuery.data, contextId],
@@ -477,7 +486,7 @@ export function useWorkDesktopData() {
 
   return {
     // selection + derived
-    contexts, selected, contextId, readOnly, invalidContext, filteredContexts,
+    contexts, selected, contextId, readOnly, invalidContext, activeContexts, archivedContexts,
     detail, facts, relations, sessions, delegations, events, todos, focusChanges, lastSeenAt,
     attentionItems, unreadByContext, agedByContext, attentionMetrics, deferredAttention, scopedAttention, scopedDeferred, pendingReview, contextResources, filesRoot,
     sessionsByContext, lastTurnByContext, seenByContext, runningSessionIds, activityBySessionId, attentionByContext,

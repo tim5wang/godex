@@ -44,6 +44,23 @@ export function filterContexts<T extends { title: string; background: string; go
   return contexts.filter((item) => `${item.title} ${item.background} ${item.goal}`.toLocaleLowerCase().includes(needle));
 }
 
+/** splitContextsByArchived separates the working list from the archive.
+ *
+ *  Archived streams are read-only, so mixing them into the working list turned
+ *  finished work into rows that sit among actionable ones and answer no question.
+ *  Splitting is safe in one direction only, which is why it is not a "hide" toggle:
+ *  nothing hidden here can be worked on until it is restored. */
+export function splitContextsByArchived<T extends { status: string; title: string; background: string; goal: string }>(
+  contexts: T[],
+  search: string,
+): { active: T[]; archived: T[] } {
+  const matched = filterContexts(contexts, search);
+  return {
+    active: matched.filter((item) => !isReadOnly(item.status)),
+    archived: matched.filter((item) => isReadOnly(item.status)),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Rail status
 //
@@ -146,6 +163,45 @@ export function railStatus(input: {
     return { kind: "idle", sessionId: "", at: lastTurn.created_at };
   }
   return { kind: "finished", sessionId: link.session_id, at: lastTurn.created_at };
+}
+
+// ---------------------------------------------------------------------------
+// Per-conversation status for the rail's linked rows
+//
+// The rail could already say what a STREAM's conversations were doing (railStatus), but
+// the rows inside an expanded stream said nothing: a lead, a member and a worker all
+// looked alike whether one was executing right now, one had finished while the user was
+// away, or one had failed. That is exactly the question the list exists to answer, so the
+// same server facts are re-read per conversation instead of per stream.
+//
+// Attribution is the honest part. `last_turn` is ONE event per stream, so it can only
+// speak for the one conversation named in its source; the other rows get "running" from
+// the live set and nothing else. Inventing a per-row "finished" out of a stream-level
+// event would put a tick on the wrong conversation, which is the failure mode this whole
+// panel is built to avoid.
+export function sessionLiveness(input: {
+  sessionId: string;
+  runningSessionIds: ReadonlySet<string>;
+  lastTurn: WorkEvent | undefined;
+  seenAt: string | undefined;
+}): RailStatus {
+  const { sessionId, runningSessionIds, lastTurn, seenAt } = input;
+  if (!sessionId) return { kind: "idle", sessionId: "", at: "" };
+  // "Running" is a live fact the server owns, so it wins: a conversation that is
+  // executing cannot also be "finished and waiting for you".
+  if (runningSessionIds.has(sessionId)) return { kind: "running", sessionId, at: "" };
+  if (!lastTurn) return { kind: "idle", sessionId: "", at: "" };
+  const owner = lastTurn.source.startsWith("session://") ? lastTurn.source.slice("session://".length) : "";
+  if (owner !== sessionId) return { kind: "idle", sessionId: "", at: "" };
+  const outcome = turnStatusFromTitle(lastTurn.title);
+  if (outcome === "error") return { kind: "error", sessionId, at: lastTurn.created_at };
+  // Only a completed turn can be "waiting to be read"; a canceled/interrupted one is
+  // deliberately not turned into a demand for attention.
+  if (outcome !== "completed") return { kind: "idle", sessionId: "", at: "" };
+  // Same text comparison as the server and as railStatus: ISO-8601 UTC sorts correctly,
+  // and an empty watermark means "never looked", so everything is new.
+  if ((seenAt ?? "") >= lastTurn.created_at) return { kind: "idle", sessionId, at: lastTurn.created_at };
+  return { kind: "finished", sessionId, at: lastTurn.created_at };
 }
 
 // ---------------------------------------------------------------------------

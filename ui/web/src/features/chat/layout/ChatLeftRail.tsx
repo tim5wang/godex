@@ -57,7 +57,7 @@ export function ChatLeftRail({ controller }: { controller: ChatPageController })
         <Button size="small" type={codex ? "primary" : "text"} onClick={() => controller.navigate(codexChatRoute("connect", controller.remoteNodeID))}>{collapsed ? "C" : t("codex.native")}</Button>
       </div>
       {codex ? <CodexSessionsRail controller={controller} /> : view === "desktop" ? (
-        <WorkDesktopRail collapsed={collapsed} viewSwitcher={viewSwitcher} onToggleCollapsed={() => controller.v2ToggleLeft()} />
+        <WorkDesktopRail collapsed={collapsed} viewSwitcher={viewSwitcher} onToggleCollapsed={() => controller.v2ToggleLeft()} activeSessionId={controller.openQuery.data?.session_id ?? ""} />
       ) : (
         <SessionsRail
           collapsed={collapsed}

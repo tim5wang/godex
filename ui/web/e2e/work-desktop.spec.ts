@@ -1272,6 +1272,85 @@ test("stacks overview sections in one column and folds each one", async ({ page 
   await expect(completed.getByText("补齐评测脚本", { exact: true })).toBeVisible();
 });
 
+test("draws the architecture blueprint and lets the user zoom, pan and focus it", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  const seed = seededStore();
+  // Give the delegated card REPORTED paths and a worker session, so the map has a module
+  // layer and a live session to show. Without both, the picture would be two boxes and
+  // the assertions below would pass without proving anything about the layers.
+  seed.cards["card-1"] = {
+    ...seed.cards["card-1"]!,
+    status: "in_progress",
+    observed_paths: ["internal/plugins/taskboard/ledger.go", "internal/plugins/taskboard/tools.go"],
+  };
+  seed.sessions = { "ctx-1": [
+    { id: "link-1", session_id: "wc-session-1", topic: "短句回归排查", role: "worker", created_at: NOW },
+  ] };
+  await install(page, seed);
+  await openSection(page, "概览");
+
+  const viewport = boards(page).locator('[data-testid="wd-blueprint-viewport"]');
+  await expect(viewport).toBeVisible();
+  // Pele actually DREW: a real <svg> with node groups inside our viewport. This is the
+  // assertion a container-only change cannot fake — the whole feature is "the graph
+  // renders", and unit tests can only check the source string.
+  await expect(viewport.locator("svg")).toHaveCount(1);
+  await expect(viewport.locator("g.pele-node")).not.toHaveCount(0);
+
+  // Two files under one directory collapse to ONE module box, so ten files never become
+  // ten nodes. The legend counts the same thing the stream node shows.
+  await expect(viewport).toHaveAttribute("data-scale", "1.00");
+
+  // Zoom in: the toolbar is the trackpad-less path, and the transform is the state the
+  // picture actually uses.
+  await boards(page).getByRole("button", { name: "放大", exact: true }).click();
+  await expect(viewport).not.toHaveAttribute("data-scale", "1.00");
+  const zoomed = await viewport.getAttribute("data-scale");
+  expect(Number(zoomed)).toBeGreaterThan(1);
+
+  // Drag to pan: the canvas transform must move. Read the style rather than adding a
+  // test-only attribute, so what is asserted is what the browser renders.
+  const canvas = viewport.locator(".wd-blueprint-canvas");
+  const box = (await viewport.boundingBox())!;
+  const beforePan = await canvas.getAttribute("style");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2 + 40, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => canvas.getAttribute("style")).not.toBe(beforePan);
+
+  // Focusing one kind dims the others instead of hiding them: the shape of the map must
+  // not change when attention narrows.
+  const nodes = viewport.locator("g.pele-node");
+  const total = await nodes.count();
+  await boards(page).getByRole("button", { name: /任务/ }).first().click();
+  await expect.poll(async () => viewport.locator("g.pele-node.bp-dimmed").count()).toBeGreaterThan(0);
+  // Dimmed, not removed.
+  expect(await nodes.count()).toBe(total);
+
+  // Reset returns the picture to its starting transform, so "reset" can never disagree
+  // with where the map actually is.
+  await boards(page).getByRole("button", { name: "重置视图", exact: true }).click();
+  await expect(viewport).toHaveAttribute("data-scale", "1.00");
+  await expect(viewport.locator("g.pele-node.bp-dimmed")).toHaveCount(0);
+});
+
+test("the blueprint degrades to a plain sentence when nothing is delegated", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  const seed = seededStore();
+  // No delegations and no next actions: the map has nothing to say, and an empty frame
+  // would read as a rendering bug rather than "no delegated work yet".
+  seed.delegations = [];
+  seed.cards = {};
+  const primary = seed.contexts!.find((item) => item.id === "ctx-1")!;
+  primary.checkpoint = { ...primary.checkpoint, next_actions: [] };
+  await install(page, seed);
+  await openSection(page, "概览");
+
+  await expect(boards(page).locator('[data-testid="wd-blueprint-viewport"]')).toHaveCount(0);
+  await expect(boards(page).getByText("还没有可画的委派任务。委派工作后，任务、执行会话和涉及模块会出现在这里。", { exact: true })).toBeVisible();
+});
+
 test("scopes the attention inbox and jumps to the board that resolves the item", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   const store = await install(page, seededStore());

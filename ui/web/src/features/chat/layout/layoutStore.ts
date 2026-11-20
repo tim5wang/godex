@@ -22,7 +22,32 @@ export const LEFT_VIEWS: ReadonlyArray<LeftView> = ["directory", "desktop"];
 export const CHAT_LAYOUT_STORAGE_KEY = "godex.web.chatV2.layout.v1";
 
 export const LEFT_RAIL = { min: 200, max: 600, defaultWidth: 264 } as const;
-export const RIGHT_DOCK = { min: 320, max: 1200, defaultWidth: 420 } as const;
+// The dock's default follows the WINDOW instead of a fixed 420px. It now hosts a
+// zoomable architecture blueprint, and a fixed narrow column forced that graph into an
+// unreadable thumbnail. Half the window is the size that makes the graph legible while
+// still leaving the conversation usable; min/max bound a user's own drag, and narrow
+// viewports start collapsed regardless (see defaultChatLayoutSnapshot).
+export const RIGHT_DOCK = { min: 320, max: 1600, defaultWidth: 420, widthRatio: 0.5 } as const;
+
+/**
+ * defaultRightWidth is the dock width a fresh layout starts from: half the window,
+ * clamped to the dock's own bounds.
+ *
+ * Fixed rather than a percentage string so the value the store holds, the value
+ * persisted to localStorage and the value the drag handler clamps against are all the
+ * same number — a percentage that only exists in CSS would make the first drag jump.
+ */
+export function defaultRightWidth(): number {
+  if (typeof window === "undefined" || typeof window.innerWidth !== "number") {
+    return RIGHT_DOCK.defaultWidth;
+  }
+  return clamp(
+    Math.round(window.innerWidth * RIGHT_DOCK.widthRatio),
+    RIGHT_DOCK.min,
+    RIGHT_DOCK.max,
+    RIGHT_DOCK.defaultWidth,
+  );
+}
 
 export interface ChatLayoutSnapshot {
   leftCollapsed: boolean;
@@ -73,7 +98,9 @@ export function isNarrowViewport(): boolean {
 // the user to close the dock and collapse the rail before they can chat.
 export function defaultChatLayoutSnapshot(): ChatLayoutSnapshot {
   if (!isNarrowViewport()) {
-    return { ...DEFAULT_CHAT_LAYOUT_SNAPSHOT };
+    // The dock starts at half the window (see defaultRightWidth): it hosts the
+    // architecture blueprint, and a fixed 420px column made that graph a thumbnail.
+    return { ...DEFAULT_CHAT_LAYOUT_SNAPSHOT, rightWidth: defaultRightWidth() };
   }
   return { ...DEFAULT_CHAT_LAYOUT_SNAPSHOT, leftCollapsed: true, rightCollapsed: true };
 }
@@ -127,7 +154,7 @@ export const useConversationLayoutStore = create<ChatLayoutStoreState>((set) => 
   setLeftWidth: (width) =>
     set(() => ({ leftWidth: clamp(width, LEFT_RAIL.min, LEFT_RAIL.max, DEFAULT_CHAT_LAYOUT_SNAPSHOT.leftWidth) })),
   setRightWidth: (width) =>
-    set(() => ({ rightWidth: clamp(width, RIGHT_DOCK.min, RIGHT_DOCK.max, DEFAULT_CHAT_LAYOUT_SNAPSHOT.rightWidth) })),
+    set(() => ({ rightWidth: clamp(width, RIGHT_DOCK.min, RIGHT_DOCK.max, defaultRightWidth()) })),
 
   // Switching the left view must never leave the rail hidden, or the toggle that
   // switched it would disappear with it and the user could not switch back.
@@ -180,7 +207,10 @@ export function hydrateSnapshot(raw: string | null): ChatLayoutSnapshot | null {
       // which is what those layouts actually showed.
       leftView: isLeftView(candidate.leftView) ? candidate.leftView : "directory",
       leftWidth: clamp(candidate.leftWidth ?? LEFT_RAIL.defaultWidth, LEFT_RAIL.min, LEFT_RAIL.max, LEFT_RAIL.defaultWidth),
-      rightWidth: clamp(candidate.rightWidth ?? RIGHT_DOCK.defaultWidth, RIGHT_DOCK.min, RIGHT_DOCK.max, RIGHT_DOCK.defaultWidth),
+      // A snapshot written before the dock switched to a window-relative width has a
+      // fixed value in it; that value is the user's own choice by then, so it is kept
+      // and only clamped. Only a MISSING value falls back to the new default.
+      rightWidth: clamp(candidate.rightWidth ?? defaultRightWidth(), RIGHT_DOCK.min, RIGHT_DOCK.max, defaultRightWidth()),
     };
   } catch {
     return null;

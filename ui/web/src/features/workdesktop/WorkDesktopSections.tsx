@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Button, Card, Empty, Input, Select, Space, Spin, Tag, Timeline, Typography } from "antd";
 import {
+  ApartmentOutlined,
   ArrowRightOutlined,
   ClockCircleOutlined,
   CommentOutlined,
@@ -19,6 +20,8 @@ import { KnowledgeCard } from "./KnowledgeCard";
 import { WorkMemoryPanel } from "./WorkMemoryPanel";
 import { InlineEdit } from "./workDesktopInline";
 import { DelegationCard } from "./DelegationCard";
+import { BlueprintView } from "./BlueprintView";
+import { FoldCard } from "./workDesktopFold";
 import { LinkSessionPicker } from "./LinkSessionPicker";
 import { OverviewPanel } from "./OverviewPanel";
 import { ResourceChips } from "./ResourceChips";
@@ -270,6 +273,34 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
         <span><ProfileOutlined aria-hidden="true" /> {tr("tasksCount", { count: delegations.length })}</span>
         <span><ClockCircleOutlined aria-hidden="true" /> {tr("savedAt")} · {formatTimestamp(selected!.checkpoint.created_at) || tr("noItems")}</span>
       </div>
+      {/* The blueprint comes FIRST, before any of the prose cards: the complaint that
+          started this was that the overview opened onto paragraphs. A map answers "what
+          is this stream and what is happening in it" before the reader commits to
+          reading, and every node clicking through to the real card keeps it a map of the
+          work rather than a decoration.
+          Folded by default would hide the one thing this board exists for; it is open,
+          and the other sections keep their own folds. */}
+      <FoldCard
+        openLabel={tr("foldExpand")}
+        closeLabel={tr("foldCollapse")}
+        className="wd-blueprint-card"
+        title={<Space size={6}><ApartmentOutlined aria-hidden="true" />{tr("blueprintTitle")}<InfoHint title={tr("blueprintTitle")} text={tr("blueprintHint")} /></Space>}
+      >
+        <BlueprintView
+          streamTitle={selected!.title}
+          delegations={delegations}
+          resources={contextResources}
+          sessions={sessions}
+          nextActions={selected!.checkpoint.next_actions ?? []}
+          // Clicking a task node opens the board that owns it. The card itself is not
+          // opened from here: its detail (evidence, acceptance) lives in the 委派 board, so
+          // switching there keeps ONE place where a card is read and acted on.
+          onOpenCard={() => setSection("delegations")}
+          onOpenSession={(sessionId) => void openConversation(sessionId)}
+          tr={tr}
+          trLabel={trLabel}
+        />
+      </FoldCard>
       <OverviewPanel
         contextId={contextId!}
         background={selected!.background}

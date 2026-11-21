@@ -19,7 +19,13 @@ import (
 )
 
 // schemaVersion is the current ordered migration version.
-const schemaVersion = 12
+//
+// Migrations live in TWO places: the map literal below, and per-feature `init()` funcs
+// (memory_migrations.go, collaboration.go) that assign into the same map. Those init()
+// funcs run AFTER the literal is built, so a number used in both is silently overwritten
+// by the init() one — which is exactly how a new migration can be defined, type-check,
+// and never run. Numbers 7-12 are owned by those init() funcs; new tables start at 13.
+const schemaVersion = 13
 
 // statusArkid is the terminal read-only status.
 const statusArchived = "archived"
@@ -518,6 +524,27 @@ var migrations = map[int][]string{
 			item_count INTEGER NOT NULL DEFAULT 0,
 			delivered_at TEXT NOT NULL,
 			PRIMARY KEY (tenant_id, owner_id, day)
+		)`,
+	},
+	13: {
+		// Declared architecture: ONE document per stream, replaced as a whole.
+		//
+		// Stored as a JSON payload rather than as node/edge tables because an architecture is
+		// read and written as a single tree: per-row CRUD would allow saving a node whose
+		// parent was deleted, i.e. a structure that cannot be drawn. The revision counter is
+		// what lets the UI show "this changed" without diffing the whole document.
+		//
+		// No foreign key to wc_contexts on purpose: the table is keyed by (tenant, context)
+		// and context deletion goes through the store, which removes this row too. An FK here
+		// would make a context delete fail in the middle of a multi-table teardown.
+		`CREATE TABLE IF NOT EXISTS wc_architectures (
+			tenant_id TEXT NOT NULL,
+			context_id TEXT NOT NULL,
+			owner_id TEXT NOT NULL,
+			payload_json TEXT NOT NULL DEFAULT '{}',
+			revision INTEGER NOT NULL DEFAULT 1,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (tenant_id, context_id)
 		)`,
 	},
 }

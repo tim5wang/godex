@@ -142,6 +142,11 @@ func (s *Store) Get(ctx context.Context, scope Scope, id string) (Detail, error)
 	if detail.Todos, err = s.listTodos(ctx, tenantID, id); err != nil {
 		return Detail{}, err
 	}
+	// A missing architecture is a normal first-run state, not an error: the blueprint
+	// says "nothing declared yet" and offers the derive-then-edit path.
+	if detail.Architecture, err = s.GetArchitecture(ctx, scope, id); err != nil {
+		return Detail{}, err
+	}
 	return detail, nil
 }
 

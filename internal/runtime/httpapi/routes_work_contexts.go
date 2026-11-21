@@ -257,6 +257,18 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 	handle("GET /v1/work-contexts/{id}/todos", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		return s.ListTodos(r.Context(), scope, id(r))
 	})
+	handle("GET /v1/work-contexts/{id}/architecture", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
+		return s.GetArchitecture(r.Context(), scope, id(r))
+	})
+	// PUT, not PATCH: an architecture is one document (see workcontext.Architecture), so
+	// the whole tree is replaced and validated as a unit.
+	handle("PUT /v1/work-contexts/{id}/architecture", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
+		var input workcontext.Architecture
+		if err := decodeJSON(r, &input); err != nil {
+			return nil, invalidJSON(err)
+		}
+		return s.SaveArchitecture(r.Context(), scope, id(r), input)
+	})
 	handle("POST /v1/work-contexts/{id}/todos", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		var input workcontext.TodoInput
 		if err := decodeJSON(r, &input); err != nil {

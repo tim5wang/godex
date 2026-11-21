@@ -64,7 +64,7 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
   const { data } = props;
   const {
     tr, trLabel, selected, readOnly, contextId, contexts,
-    facts, relations, sessions, delegations, events, todos, focusChanges, lastSeenAt,
+    facts, relations, sessions, delegations, events, todos, focusChanges, lastSeenAt, architecture,
     scopedAttention, attentionQuery, attentionMetrics, scopedDeferred,
     attentionActionMutation, attentionUndoMutation, contextResources, recallResult,
   } = data;
@@ -291,6 +291,12 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
           delegations={delegations}
           sessions={sessions}
           nextActions={selected!.checkpoint.next_actions ?? []}
+          // Declared architecture wins over deriving one from the work. Undefined here means
+          // the stream has not declared any yet, and the map says so in its hint.
+          architecture={architecture}
+          // Freezing the derived skeleton is what turns the map into an authored artifact;
+          // the mutation replaces the whole document and the detail invalidation redraws it.
+          onDeclare={(nodes) => data.architectureMutation.mutate(nodes)}
           // Clicking a task in the module panel opens the board that owns it. The card
           // itself is not opened from here: its detail (evidence, acceptance) lives in the
           // 委派 board, so switching there keeps ONE place where a card is read and acted on.

@@ -35,12 +35,14 @@ import {
   removeWorkResource,
   reviewWorkFact,
   saveCheckpoint,
+  saveWorkArchitecture,
   setWorkMainSession,
   undoWorkAttentionAction,
   unlinkWorkSession,
   workContextQueryKey,
   type AttentionVerb,
   type CheckpointInput,
+  type WorkArchitecture,
   type WorkContext,
   type WorkContextDetail,
   type WorkResource,
@@ -221,6 +223,16 @@ export function useWorkDesktopData() {
     },
     onSuccess: () => { invalidateDetail(); void message.success(tr("checkpointSaved")); },
     onError: (error) => (isConflict(error) ? void message.error(tr("conflict409")) : fail(error, "saveFailed")),
+  });
+
+  // Declaring the architecture replaces the whole document (see saveWorkArchitecture), so
+  // this takes the full tree rather than a patch. The detail is invalidated so the blueprint
+  // redraws from the saved document instead of the caller's optimistic copy.
+  const architectureMutation = useMutation({
+    mutationFn: (nodes: WorkArchitecture["nodes"]) =>
+      saveWorkArchitecture(token || null, contextId!, { nodes, revision: 0, updated_at: "" }),
+    onSuccess: () => { invalidateDetail(); void message.success(tr("architectureSaved")); },
+    onError: (error) => fail(error, "saveFailed"),
   });
 
   // Retitling an already-linked conversation reuses the same link endpoint: the
@@ -420,6 +432,9 @@ export function useWorkDesktopData() {
   };
 
   const detail: WorkContextDetail | undefined = detailQuery.data;
+  // The declared architecture rides on the detail response, so an undeclared stream simply
+  // has none — the blueprint then falls back to deriving a skeleton from the work.
+  const architecture: WorkArchitecture | undefined = detail?.architecture;
   const facts = recallResult.data ?? detail?.facts ?? [];
   const relations = detail?.relations ?? [];
   const sessions = detail?.sessions ?? [];
@@ -488,12 +503,16 @@ export function useWorkDesktopData() {
     // selection + derived
     contexts, selected, contextId, readOnly, invalidContext, activeContexts, archivedContexts,
     detail, facts, relations, sessions, delegations, events, todos, focusChanges, lastSeenAt,
+    // The declared architecture, or undefined when the stream has not declared one (the
+    // blueprint then falls back to deriving a skeleton from the work it can see).
+    architecture,
     attentionItems, unreadByContext, agedByContext, attentionMetrics, deferredAttention, scopedAttention, scopedDeferred, pendingReview, contextResources, filesRoot,
     sessionsByContext, lastTurnByContext, seenByContext, runningSessionIds, activityBySessionId, attentionByContext,
     // query state (for loading/error surfaces)
     contextsQuery, detailQuery, attentionQuery, recallResult, briefQuery, focusQuery, projectsQuery, templatesQuery, sessionIndexQuery,
     // mutations
     createMutation, patchContextMutation, checkpointMutation, topicMutation, mainSessionMutation,
+    architectureMutation,
     resourceMutation, removeResourceMutation, resourceUpdateMutation,
     relationMutation, removeRelationMutation, factMutation, reviewMutation, promoteMutation,
     organizeMutation, todoCreateMutation, todoPatchMutation, todoDeleteMutation,

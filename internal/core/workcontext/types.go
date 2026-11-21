@@ -214,4 +214,8 @@ type Detail struct {
 	Relations   []Relation    `json:"relations"`
 	Events      []Event       `json:"events"`
 	Todos       []Todo        `json:"todos"`
+	// Architecture ships with the detail because the blueprint is the overview's
+	// FIRST card: a second round-trip would let the frame paint empty and then
+	// jump once the tree arrived.
+	Architecture Architecture `json:"architecture"`
 }

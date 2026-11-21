@@ -1,4 +1,4 @@
-import type { WorkDelegation, WorkSessionLink } from "../../lib/apiWorkContext";
+import type { WorkArchitecture, WorkDelegation, WorkSessionLink } from "../../lib/apiWorkContext";
 
 /**
  * blueprintModel turns a desktop into a PROJECT ARCHITECTURE map, with the work laid
@@ -33,8 +33,27 @@ export interface ArchNode {
   /** Mermaid-safe id actually used in the diagram source. */
   id: string;
   kind: ArchNodeKind;
-  /** Module path this box stands for ("" for the root, "?" for unclassified work). */
+  /**
+   * Selection key for this box: the directory path in derived mode, the authored node id in
+   * declared mode. It is what `selectedPath` and the workload map are keyed by.
+   */
   path: string;
+  /**
+   * Parent box's `path`, or "" when this box hangs directly off the root.
+   *
+   * Explicit rather than derived from string prefixes: in declared mode a child's key is an
+   * authored id (`plugins`) whose parent's key is a different authored id (`core`), so
+   * `startsWith` cannot express the tree and hierarchy-sensitive UI (dimming, roll-up) broke.
+   */
+  parentPath: string;
+  /**
+   * Human name of this box: the directory path when derived, the authored name when declared.
+   *
+   * Kept apart from `path` because `path` is a KEY. In declared mode it is an authored id, and
+   * a frozen document generates ids like `n-internal`; printing a key as a heading would show
+   * the user "n-internal" instead of "内核".
+   */
+  name: string;
   /** Short label (last path segment); never a sentence. */
   label: string;
   /** Rolled-up state class, without the `:::` prefix. */
@@ -81,6 +100,15 @@ export interface ArchGraph {
   workload: Record<string, ModuleWorkload>;
   /** True when there is no architecture to show at all; the view must say so. */
   empty: boolean;
+  /**
+   * Where the skeleton came from.
+   *
+   * `declared` means an author wrote it: it shows modules nobody has worked on yet, and it
+   * does not move when the backlog does. `derived` means it was guessed from the paths the
+   * current work touched, which is only a fallback — and the view says so, because a reader
+   * must not mistake a picture of today's work for the structure of the project.
+   */
+  origin: "declared" | "derived";
 }
 
 export interface ArchInput {
@@ -89,6 +117,14 @@ export interface ArchInput {
   sessions: WorkSessionLink[];
   /** Checkpoint next actions, used only when there is no delegated work at all. */
   nextActions?: string[];
+  /**
+   * The AUTHORED architecture. When present it IS the skeleton and nothing is derived.
+   *
+   * This is the difference between a real architecture map and a picture of whatever the
+   * current backlog happens to touch: a declared node appears even with no work on it, and
+   * the shape does not change when a card changes state.
+   */
+  architecture?: WorkArchitecture | null;
 }
 
 /** Caps, so a large repo stays a MAP instead of a hairball. */
@@ -213,31 +249,18 @@ interface ResolvedTask {
   statusClass: string;
   /** Module paths this task reports touching (deduped, capped by segment depth). */
   segments: string[];
+  /** The RAW reported paths, which is what a declared architecture matches claims against. */
+  paths: string[];
 }
 
 /**
- * buildArchitecture assembles the map.
- *
- * Order of construction matters: the skeleton is built from the union of all reported
- * paths FIRST, so it does not depend on which card happens to be first, and only then is
- * work folded onto it. That is what keeps the picture stable as the backlog moves.
+ * resolveTasks normalizes the delegated cards once, for both the derived and the declared
+ * builders. Filtering out cardless delegations here is what makes "a card that vanished" a
+ * non-event rather than a phantom node.
  */
-export function buildArchitecture(input: ArchInput): ArchGraph {
-  const nodes: ArchNode[] = [];
-  const edges: ArchEdge[] = [];
-  const workload: Record<string, ModuleWorkload> = {};
-
-  const initialWorkload = (path: string): ModuleWorkload => {
-    const existing = workload[path];
-    if (existing) return existing;
-    const created: ModuleWorkload = { path, tasks: [], workers: [] };
-    workload[path] = created;
-    return created;
-  };
-
-  // ---- 1. resolve tasks -------------------------------------------------------------
-  const delegations = (input.delegations ?? []).filter((item) => item.card).slice(0, MAX_CARDS);
-  const resolved: ResolvedTask[] = delegations.map((item) => {
+function resolveTasks(delegations: WorkDelegation[] | undefined): ResolvedTask[] {
+  const cards = (delegations ?? []).filter((item) => item.card).slice(0, MAX_CARDS);
+  return cards.map((item) => {
     const card = item.card!;
     const paths = [...(card.observed_paths ?? []), ...(card.touched_paths ?? [])];
     const seen = new Set<string>();
@@ -255,8 +278,40 @@ export function buildArchitecture(input: ArchInput): ArchGraph {
       status: (card.status ?? "").trim(),
       statusClass: cardStatusClass(card.status),
       segments,
+      paths,
     };
   });
+}
+
+/**
+ * buildArchitecture assembles the map.
+ *
+ * Order of construction matters: the skeleton is built from the union of all reported
+ * paths FIRST, so it does not depend on which card happens to be first, and only then is
+ * work folded onto it. That is what keeps the picture stable as the backlog moves.
+ */
+export function buildArchitecture(input: ArchInput): ArchGraph {
+  // A declared architecture WINS outright. Deriving a skeleton from the work is only a
+  // fallback for a stream that has not declared one yet; mixing the two would produce a
+  // frame that is half authored and half guessed, which is exactly the ambiguity this
+  // feature exists to remove.
+  const declared = (input.architecture?.nodes ?? []).filter((node) => node.id && node.name);
+  if (declared.length > 0) return buildDeclaredArchitecture(input, declared);
+
+  const nodes: ArchNode[] = [];
+  const edges: ArchEdge[] = [];
+  const workload: Record<string, ModuleWorkload> = {};
+
+  const initialWorkload = (path: string): ModuleWorkload => {
+    const existing = workload[path];
+    if (existing) return existing;
+    const created: ModuleWorkload = { path, tasks: [], workers: [] };
+    workload[path] = created;
+    return created;
+  };
+
+  // ---- 1. resolve tasks -------------------------------------------------------------
+  const resolved = resolveTasks(input.delegations);
 
   // ---- 2. build the skeleton from the union of reported paths -----------------------
   const topCounts = new Map<string, number>();
@@ -294,6 +349,8 @@ export function buildArchitecture(input: ArchInput): ArchGraph {
     id: rootId,
     kind: "root",
     path: "",
+    parentPath: "",
+    name: input.streamTitle,
     label: mermaidLabel(`${shortLabel(input.streamTitle, 12)}${resolved.length ? ` ·${resolved.length}` : ""}`),
     statusClass: rollupStatusClass(resolved.map((task) => task.status)),
     title: input.streamTitle,
@@ -316,6 +373,8 @@ export function buildArchitecture(input: ArchInput): ArchGraph {
         id: childId,
         kind: "submodule",
         path: child,
+        parentPath: top,
+        name: child,
         label: mermaidLabel(shortLabel(child.split("/")[1] ?? child, 12)),
         statusClass: rollupStatusClass(owning.map((task) => task.status)),
         title: `${child} · ${owning.length}`,
@@ -337,6 +396,8 @@ export function buildArchitecture(input: ArchInput): ArchGraph {
       id,
       kind: "module",
       path: top,
+      parentPath: "",
+      name: top,
       label: mermaidLabel(`${shortLabel(top, 12)}${underTop.length ? ` ·${underTop.length}` : ""}`),
       statusClass: rollupStatusClass(underTop.map((task) => task.status)),
       title: `${top} · ${underTop.length}`,
@@ -359,6 +420,8 @@ export function buildArchitecture(input: ArchInput): ArchGraph {
       id,
       kind: "module",
       path: "?",
+      parentPath: "",
+      name: "未归类",
       label: mermaidLabel(`未归类 ·${unclassified.length}`),
       statusClass: rollupStatusClass(unclassified.map((task) => task.status)),
       title: `未归类 · ${unclassified.length}`,
@@ -377,13 +440,13 @@ export function buildArchitecture(input: ArchInput): ArchGraph {
   const workers = (input.sessions ?? []).filter((link) => link.role === "worker");
   for (const link of workers) {
     const owner = resolved.find((task) => {
-      const delegation = delegations.find((item) => item.card?.id === task.cardId);
+      const delegation = (input.delegations ?? []).find((item) => item.card?.id === task.cardId);
       return (delegation?.card?.executions ?? []).some(
         (run) => (run.host?.session_id ?? run.session_id) === link.session_id,
       );
     });
     const execution = owner
-      ? (delegations.find((item) => item.card?.id === owner.cardId)?.card?.executions ?? []).find(
+      ? ((input.delegations ?? []).find((item) => item.card?.id === owner.cardId)?.card?.executions ?? []).find(
         (run) => (run.host?.session_id ?? run.session_id) === link.session_id,
       )
       : undefined;
@@ -429,6 +492,8 @@ export function buildArchitecture(input: ArchInput): ArchGraph {
         id,
         kind: "module",
         path: `plan/${index}`,
+        parentPath: "",
+        name: action,
         label: mermaidLabel(shortLabel(action, 12)),
         statusClass: "gx-pending",
         title: action,
@@ -446,6 +511,7 @@ export function buildArchitecture(input: ArchInput): ArchGraph {
         edges: [],
         workload: {},
         empty: true,
+        origin: "derived",
       };
     }
   }
@@ -456,6 +522,209 @@ export function buildArchitecture(input: ArchInput): ArchGraph {
     edges,
     workload,
     empty: nodes.length === 0,
+    origin: "derived",
+  };
+}
+
+/**
+ * buildDeclaredArchitecture draws the AUTHORED tree instead of a derived one.
+ *
+ * The join between structure and work is a path claim: each node declares the path prefixes
+ * it owns, and a task is filed under the deepest node whose prefix matches one of its
+ * reported paths. That is why the frame does not move when the backlog moves — a task
+ * changing state recolours its box, and a task that touches no declared prefix lands in the
+ * explicit "unclassified" box rather than inventing a module.
+ *
+ * The `path` field of each ArchNode is the declared node ID, not a directory: the tree is
+ * authored, so identity comes from the author, and selection/dimming key off it directly.
+ */
+function buildDeclaredArchitecture(input: ArchInput, declared: WorkArchitecture["nodes"]): ArchGraph {
+  const nodes: ArchNode[] = [];
+  const edges: ArchEdge[] = [];
+  const workload: Record<string, ModuleWorkload> = {};
+  const resolved = resolveTasks(input.delegations);
+
+  const bucket = (key: string): ModuleWorkload => {
+    const existing = workload[key];
+    if (existing) return existing;
+    const created: ModuleWorkload = { path: key, tasks: [], workers: [] };
+    workload[key] = created;
+    return created;
+  };
+
+  // Depth by walking parents, so a child always sits below its parent in the drawing even
+  // if the document listed it first.
+  const byID = new Map(declared.map((node) => [node.id, node]));
+  const depthOf = (id: string): number => {
+    let depth = 0;
+    let cursor = byID.get(id);
+    const seen = new Set<string>();
+    while (cursor?.parent_id) {
+      if (seen.has(cursor.parent_id)) break; // a cycle cannot hang the renderer
+      seen.add(cursor.parent_id);
+      cursor = byID.get(cursor.parent_id);
+      depth += 1;
+    }
+    return depth;
+  };
+
+  /**
+   * ownerOf returns the DEEPEST declared node whose prefix claim covers any of the task's
+   * paths. Deepest, not first: claiming `internal` and `internal/plugins` must put a plugin
+   * task in the narrower box, or the broad claim would swallow everything beneath it.
+   */
+  const ownerOf = (task: ResolvedTask): string | null => {
+    let best: { id: string; depth: number; prefixLen: number } | null = null;
+    for (const node of declared) {
+      for (const claim of node.paths ?? []) {
+        const prefix = claim.replace(/\/+$/, "");
+        if (!prefix) continue;
+        if (!task.paths.some((path) => path === prefix || path.startsWith(`${prefix}/`))) continue;
+        const depth = depthOf(node.id);
+        if (!best || depth > best.depth || (depth === best.depth && prefix.length > best.prefixLen)) {
+          best = { id: node.id, depth, prefixLen: prefix.length };
+        }
+      }
+    }
+    return best?.id ?? null;
+  };
+
+  const taskOwner = new Map<string, string>();
+  for (const task of resolved) {
+    const owner = ownerOf(task);
+    if (owner) taskOwner.set(task.cardId, owner);
+  }
+
+  // ---- the root: the stream itself, above everything declared ---------------------
+  const rootId = "arch";
+  nodes.push({
+    id: rootId,
+    kind: "root",
+    path: "",
+    parentPath: "",
+    name: input.streamTitle,
+    label: mermaidLabel(`${shortLabel(input.streamTitle, 12)}${resolved.length ? ` ·${resolved.length}` : ""}`),
+    statusClass: rollupStatusClass(resolved.map((task) => task.status)),
+    title: input.streamTitle,
+    taskCount: resolved.length,
+    activeCount: resolved.filter((task) => isActiveTask(task.status)).length,
+  });
+
+  // ---- declared nodes, parents before children ------------------------------------
+  const ordered = [...declared].sort((left, right) => depthOf(left.id) - depthOf(right.id));
+  const nodeIdByDeclared = new Map<string, string>();
+  ordered.forEach((node, index) => {
+    const id = `m${index}`;
+    nodeIdByDeclared.set(node.id, id);
+    const parentKey = node.parent_id ? nodeIdByDeclared.get(node.parent_id) : undefined;
+    // Anywhere under this node, including its declared descendants: clicking a layer has to
+    // show the work in its modules, or the broad boxes would read as empty.
+    const descendants = new Set<string>([node.id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const candidate of declared) {
+        if (candidate.parent_id && descendants.has(candidate.parent_id) && !descendants.has(candidate.id)) {
+          descendants.add(candidate.id);
+          grew = true;
+        }
+      }
+    }
+    const owning = resolved.filter((task) => {
+      const owner = taskOwner.get(task.cardId);
+      return owner !== undefined && descendants.has(owner);
+    });
+    nodes.push({
+      id,
+      kind: node.parent_id ? "submodule" : "module",
+      path: node.id,
+      // In declared mode the parent key is another authored id, so it is carried through
+      // directly — a prefix test cannot express this tree.
+      parentPath: node.parent_id,
+      name: node.name,
+      label: mermaidLabel(`${shortLabel(node.name, 12)}${owning.length ? ` ·${owning.length}` : ""}`),
+      statusClass: rollupStatusClass(owning.map((task) => task.status)),
+      title: node.note ? `${node.name} — ${node.note}` : node.name,
+      taskCount: owning.length,
+      activeCount: owning.filter((task) => isActiveTask(task.status)).length,
+    });
+    edges.push({ from: parentKey ?? rootId, to: id, kind: "contains" });
+    for (const task of owning) {
+      bucket(node.id).tasks.push({
+        cardId: task.cardId, title: task.title, status: task.status, statusClass: task.statusClass,
+      });
+    }
+  });
+
+  // ---- work that matched no declared claim ---------------------------------------
+  const unclaimed = resolved.filter((task) => !taskOwner.has(task.cardId));
+  if (unclaimed.length) {
+    const id = "m_unclassified";
+    nodes.push({
+      id,
+      kind: "module",
+      path: "?",
+      parentPath: "",
+      name: "未归类",
+      label: mermaidLabel(`未归类 ·${unclaimed.length}`),
+      statusClass: rollupStatusClass(unclaimed.map((task) => task.status)),
+      title: `未归类 · ${unclaimed.length}`,
+      taskCount: unclaimed.length,
+      activeCount: unclaimed.filter((task) => isActiveTask(task.status)).length,
+    });
+    edges.push({ from: rootId, to: id, kind: "contains" });
+    for (const task of unclaimed) {
+      bucket("?").tasks.push({
+        cardId: task.cardId, title: task.title, status: task.status, statusClass: task.statusClass,
+      });
+    }
+  }
+
+  // ---- workers, filed under the node that owns their card ------------------------
+  for (const link of (input.sessions ?? []).filter((item) => item.role === "worker")) {
+    const ownerCard = resolved.find((task) => {
+      const delegation = (input.delegations ?? []).find((item) => item.card?.id === task.cardId);
+      return (delegation?.card?.executions ?? []).some(
+        (run) => (run.host?.session_id ?? run.session_id) === link.session_id,
+      );
+    });
+    const execution = ownerCard
+      ? ((input.delegations ?? []).find((item) => item.card?.id === ownerCard.cardId)?.card?.executions ?? []).find(
+        (run) => (run.host?.session_id ?? run.session_id) === link.session_id,
+      )
+      : undefined;
+    const ref: ArchWorkerRef = {
+      sessionId: link.session_id,
+      topic: link.topic || link.session_id,
+      statusClass: workerStatusClass(execution?.status, execution?.status === "running" || execution?.status === "started"),
+    };
+    const key = ownerCard ? taskOwner.get(ownerCard.cardId) ?? "?" : "?";
+    bucket(key).workers.push(ref);
+  }
+
+  // The root panel is the whole project, with workers deduped by session (a worker appears
+  // under its own node AND under ancestors, which are different zoom levels, not copies).
+  const rootWork = bucket("");
+  for (const task of resolved) {
+    rootWork.tasks.push({ cardId: task.cardId, title: task.title, status: task.status, statusClass: task.statusClass });
+  }
+  const seenWorkers = new Set<string>();
+  for (const key of Object.keys(workload)) {
+    if (key === "") continue;
+    for (const worker of workload[key]!.workers) {
+      if (seenWorkers.has(worker.sessionId)) continue;
+      seenWorkers.add(worker.sessionId);
+      rootWork.workers.push(worker);
+    }
+  }
+
+  return {
+    source: toMermaidSource(nodes, edges),
+    nodes,
+    edges,
+    workload,
+    empty: nodes.length <= 1 && resolved.length === 0,
+    origin: "declared",
   };
 }
 
@@ -477,4 +746,62 @@ export function toMermaidSource(nodes: ArchNode[], edges: ArchEdge[]): string {
     lines.push(`  ${edge.from} --> ${edge.to}`);
   }
   return lines.join("\n");
+}
+
+/**
+ * architectureFromDerived turns the derived skeleton into a DECLARED document.
+ *
+ * This is the bridge from "the map guessed itself from today's work" to "the map is an
+ * authored artifact". Without it the declarative path is only reachable by writing JSON
+ * through the API, which means nobody would ever take it — and the derived picture would
+ * keep reshuffling as work moves, which is the complaint this whole feature answers.
+ *
+ * Only module boxes are carried over: the root is implicit, `?` is the "unclassified" bucket
+ * rather than a real module, and `plan/*` are pending actions, not structure. Each module
+ * declares the path prefix it stands for, so work keeps folding onto the same boxes after
+ * the switch.
+ */
+export function architectureFromDerived(graph: ArchGraph): WorkArchitecture {
+  const nodes: WorkArchitecture["nodes"] = [];
+  const topIDByPath = new Map<string, string>();
+  // TWO passes, and that is not incidental: a graph lists a submodule right after its parent,
+  // but the ORDER is the drawing order and nothing promises the parent came first. A single
+  // pass therefore produced submodules with an empty parent_id whenever the child was listed
+  // earlier — a frozen document that drew the tree flat.
+  const candidates = graph.nodes.filter(
+    (node) => node.kind !== "root" && node.path !== "" && node.path !== "?" && !node.path.startsWith("plan/"),
+  );
+  for (const node of candidates) {
+    if (node.kind !== "module") continue;
+    // The id IS the directory path, not a generated token. Once the document is declared the
+    // box key is this id (`ArchNode.path = node.id`), so reusing the path keeps every key and
+    // every workload bucket identical across the switch. Mermaid ids are generated separately
+    // (m0, m1), so a path containing "/" never reaches the diagram source.
+    const id = node.path;
+    topIDByPath.set(node.path, id);
+    nodes.push({
+      id,
+      name: node.path,
+      kind: "module",
+      parent_id: "",
+      // The claimed prefix is the module path itself: a task under `internal/x` files here.
+      paths: [node.path],
+      note: "",
+    });
+  }
+  for (const node of candidates) {
+    if (node.kind === "module") continue;
+    // A submodule hangs off its top-level module and claims its own narrower prefix, which is
+    // what makes the deeper box win for a matching task.
+    const segments = node.path.split("/");
+    nodes.push({
+      id: node.path,
+      name: segments.slice(1).join("/") || node.path,
+      kind: "module",
+      parent_id: topIDByPath.get(segments[0] ?? "") ?? "",
+      paths: [node.path],
+      note: "",
+    });
+  }
+  return { nodes, revision: 0, updated_at: "" };
 }

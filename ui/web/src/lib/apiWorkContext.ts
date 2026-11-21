@@ -136,6 +136,38 @@ export interface WorkContextDetail {
   relations: WorkRelation[];
   events: WorkEvent[];
   todos: WorkTodo[];
+  /** Declared architecture. Empty when nothing has been declared yet. */
+  architecture?: WorkArchitecture;
+}
+
+/**
+ * WorkArchitectureNode is one DECLARED box on the blueprint.
+ *
+ * `paths` is what ties architecture to work: a node claims the path prefixes it owns, and
+ * the blueprint files each task under the deepest node whose prefix matches. That is the
+ * whole join — no per-task assignment to keep in sync by hand.
+ */
+export interface WorkArchitectureNode {
+  id: string;
+  name: string;
+  /** layer | module | service | store | external */
+  kind: string;
+  parent_id: string;
+  paths: string[];
+  note: string;
+}
+
+/**
+ * WorkArchitecture is an AUTHORED document, replaced as a whole.
+ *
+ * It exists because deriving the skeleton from the paths cards happened to touch is not an
+ * architecture: a module nobody has worked on yet vanishes, and the picture reshapes itself
+ * whenever the backlog moves. This is the declared frame the work is folded onto instead.
+ */
+export interface WorkArchitecture {
+  nodes: WorkArchitectureNode[];
+  revision: number;
+  updated_at: string;
 }
 
 // WorkTodo is a first-class plan item: unlike the free-text checkpoint lists it
@@ -343,6 +375,20 @@ export function getWorkContextBrief(token: string | null, id: string) {
   return request<WorkContextBrief>(
     `/v1/work-contexts/${encodeURIComponent(id)}/brief`,
     { method: "GET" },
+    token,
+  );
+}
+
+/**
+ * saveWorkArchitecture replaces the whole declared architecture.
+ *
+ * PUT, not PATCH: an architecture is one document. Per-node patching would make it possible
+ * to persist a tree with a dangling parent — i.e. a structure that cannot be drawn.
+ */
+export function saveWorkArchitecture(token: string | null, id: string, architecture: WorkArchitecture) {
+  return request<WorkArchitecture>(
+    `/v1/work-contexts/${encodeURIComponent(id)}/architecture`,
+    { method: "PUT", body: JSON.stringify({ nodes: architecture.nodes }) },
     token,
   );
 }

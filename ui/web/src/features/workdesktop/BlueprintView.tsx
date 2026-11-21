@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Empty, Space, Spin, Tag, Tooltip, Typography } from "antd";
 import { CompressOutlined, MinusOutlined, PlusOutlined, ReloadOutlined, ThunderboltOutlined } from "@ant-design/icons";
 import { renderMermaidToSvg } from "../../lib/peleRender";
-import { buildArchitecture, nextDiagramId, type ArchGraph } from "./blueprintModel";
-import type { WorkDelegation, WorkSessionLink } from "../../lib/apiWorkContext";
+import { architectureFromDerived, buildArchitecture, nextDiagramId, type ArchGraph } from "./blueprintModel";
+import type { WorkArchitecture, WorkDelegation, WorkSessionLink } from "../../lib/apiWorkContext";
 
 /**
  * BlueprintView draws the project's ARCHITECTURE, with the work layered on top.
@@ -36,6 +36,33 @@ interface Transform {
 
 const INITIAL_TRANSFORM: Transform = { scale: 1, tx: 0, ty: 0 };
 
+/**
+ * isDescendantOf walks the EXPLICIT parent chain.
+ *
+ * A prefix test (`path.startsWith(selected + "/")`) works for derived paths, where a child is
+ * literally a longer directory path — but a declared child's key is an authored id (`plugins`)
+ * whose parent key is a different authored id (`core`). Under the prefix test the declared tree
+ * therefore looked flat: selecting a parent dimmed its own children. Walking `parentPath` is
+ * the one rule that holds in both modes, and the cycle guard keeps a malformed document from
+ * hanging the render.
+ */
+function isDescendantOf(
+  node: { path: string; parentPath: string },
+  ancestorPath: string,
+  all: ReadonlyArray<{ path: string; parentPath: string }>,
+): boolean {
+  const byPath = new Map(all.map((item) => [item.path, item]));
+  let cursor = node.parentPath;
+  const seen = new Set<string>();
+  while (cursor) {
+    if (cursor === ancestorPath) return true;
+    if (seen.has(cursor)) return false;
+    seen.add(cursor);
+    cursor = byPath.get(cursor)?.parentPath ?? "";
+  }
+  return false;
+}
+
 function clampScale(value: number): number {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, value));
 }
@@ -45,16 +72,29 @@ export function BlueprintView(props: {
   delegations: WorkDelegation[];
   sessions: WorkSessionLink[];
   nextActions: string[];
+  /**
+   * The DECLARED architecture, when the stream has one. Passed straight through: the model
+   * prefers it over deriving a skeleton, so the frame stays put as the work changes.
+   */
+  architecture?: WorkArchitecture | null;
+  /**
+   * Freeze the derived skeleton into a declared document.
+   *
+   * The derived map is a guess from today's work; this is the only way a user can get from
+   * that guess to an authored frame without hand-writing JSON. Without it the declarative
+   * path would exist but be unreachable, and the picture would keep reshuffling.
+   */
+  onDeclare?: (nodes: WorkArchitecture["nodes"]) => void;
   onOpenCard?: (cardId: string) => void;
   onOpenSession?: (sessionId: string) => void;
   tr: (key: string, vars?: Record<string, string | number>) => string;
   trLabel: (prefix: string, value: string) => string;
 }) {
-  const { streamTitle, delegations, sessions, nextActions, onOpenCard, onOpenSession, tr, trLabel } = props;
+  const { streamTitle, delegations, sessions, nextActions, architecture, onDeclare, onOpenCard, onOpenSession, tr, trLabel } = props;
 
   const graph: ArchGraph = useMemo(
-    () => buildArchitecture({ streamTitle, delegations, sessions, nextActions }),
-    [streamTitle, delegations, sessions, nextActions],
+    () => buildArchitecture({ streamTitle, delegations, sessions, nextActions, architecture }),
+    [streamTitle, delegations, sessions, nextActions, architecture],
   );
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -235,7 +275,7 @@ export function BlueprintView(props: {
     }
     for (const node of graph.nodes) {
       // The root is the frame, so it always stays legible.
-      if (node.kind === "root" || node.path === selectedPath || node.path.startsWith(`${selectedPath}/`)) {
+      if (node.kind === "root" || node.path === selectedPath || isDescendantOf(node, selectedPath, graph.nodes)) {
         keep.add(node.id);
       }
     }
@@ -258,7 +298,32 @@ export function BlueprintView(props: {
   return (
     <div className="wd-blueprint">
       <div className="wd-blueprint-toolbar">
-        <Typography.Text type="secondary" className="wd-blueprint-hint">{tr("blueprintPickModule")}</Typography.Text>
+        <Space size={6} wrap>
+          <Typography.Text type="secondary" className="wd-blueprint-hint">{tr("blueprintPickModule")}</Typography.Text>
+          {/* Where the skeleton came from is load-bearing information: a derived map is a
+              picture of today's work, not the structure of the project, and a reader must
+              not mistake one for the other. */}
+          <Typography.Text
+            type="secondary"
+            className="wd-blueprint-origin"
+            data-testid="wd-blueprint-origin"
+            data-origin={graph.origin}
+          >
+            {graph.origin === "declared"
+              ? tr("blueprintDeclaredNotice", { revision: architecture?.revision ?? 1 })
+              : tr("blueprintDerivedNotice")}
+          </Typography.Text>
+          {graph.origin === "derived" && onDeclare ? (
+            <Button
+              size="small"
+              type="link"
+              data-testid="wd-blueprint-declare"
+              onClick={() => onDeclare(architectureFromDerived(graph).nodes)}
+            >
+              {tr("blueprintDeclare")}
+            </Button>
+          ) : null}
+        </Space>
         <Space size={2}>
           <Tooltip title={tr("blueprintZoomOut")}>
             <Button size="small" type="text" icon={<MinusOutlined />} aria-label={tr("blueprintZoomOut")} onClick={() => zoomBy(1 / ZOOM_STEP)} />
@@ -308,7 +373,7 @@ export function BlueprintView(props: {
         <div className="wd-blueprint-panel" data-testid="wd-blueprint-panel" data-path={selectedPath === "" ? "root" : selectedPath}>
           <div className="wd-blueprint-panel-head">
             <Space size={6} align="center">
-              <Tag color={selectedNode.activeCount > 0 ? "processing" : "default"}>{selectedNode.path || tr("blueprintLegendStream")}</Tag>
+              <Tag color={selectedNode.activeCount > 0 ? "processing" : "default"}>{selectedNode.name || tr("blueprintLegendStream")}</Tag>
               <Typography.Text type="secondary">
                 {tr("blueprintModuleCounts", { tasks: selectedNode.taskCount, active: selectedNode.activeCount })}
               </Typography.Text>

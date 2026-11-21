@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  architectureFromDerived,
   buildArchitecture,
   cardStatusClass,
   isActiveTask,
@@ -237,7 +238,7 @@ describe("buildArchitecture", () => {
 describe("toMermaidSource", () => {
   it("reads top-down and uses :::class, never classDef", () => {
     const source = toMermaidSource(
-      [{ id: "arch", kind: "root", path: "", label: "s ·1", statusClass: "gx-running", title: "s", taskCount: 1, activeCount: 1 }],
+      [{ id: "arch", kind: "root", path: "", parentPath: "", name: "s", label: "s ·1", statusClass: "gx-running", title: "s", taskCount: 1, activeCount: 1 }],
       [],
     );
     // TB because an architecture reads as a hierarchy and the dock is a tall column.
@@ -250,9 +251,135 @@ describe("toMermaidSource", () => {
 
   it("escapes quotes and newlines so a title cannot break the syntax", () => {
     const source = toMermaidSource(
-      [{ id: "arch", kind: "root", path: "", label: 'a"b\nc', statusClass: "gx-idle", title: "", taskCount: 0, activeCount: 0 }],
+      [{ id: "arch", kind: "root", path: "", parentPath: "", name: "s", label: 'a"b\nc', statusClass: "gx-idle", title: "", taskCount: 0, activeCount: 0 }],
       [],
     );
     expect(source).toContain('arch["a b c"]:::gx-idle');
+  });
+});
+
+// A DECLARED architecture is the whole point of this feature: the frame is authored, so it
+// shows modules nobody has worked on yet and does not move when the backlog does. These
+// tests pin that it wins over the derived skeleton, that work still folds onto it by path
+// claim, and that the derived map can be frozen into it.
+describe("declared architecture", () => {
+  const declared = {
+    revision: 3,
+    updated_at: "2026-11-21T00:00:00Z",
+    nodes: [
+      { id: "ui", name: "前端", kind: "module", parent_id: "", paths: ["ui"], note: "" },
+      { id: "core", name: "内核", kind: "module", parent_id: "", paths: ["internal"], note: "" },
+      { id: "plugins", name: "插件层", kind: "module", parent_id: "core", paths: ["internal/plugins"], note: "" },
+    ],
+  };
+
+  it("draws the authored tree even for modules with no work at all", () => {
+    // `ui` has no task anywhere near it. A derived skeleton would simply omit it; an
+    // authored one draws it, because the structure of the project is not a function of
+    // which parts happen to be busy.
+    const graph = buildArchitecture({
+      streamTitle: "s",
+      delegations: [delegation({ card: card({ id: "c1", status: "in_progress", observed_paths: ["internal/plugins/x.go"] }) })],
+      sessions: [],
+      architecture: declared,
+    });
+    expect(graph.origin).toBe("declared");
+    // In declared mode the box key is the AUTHORED id, so the fixture's ids are the keys.
+    const byPath = new Map(graph.nodes.map((node) => [node.path, node]));
+    expect(byPath.has("ui")).toBe(true);
+    expect(byPath.get("ui")!.taskCount).toBe(0);
+    expect(byPath.get("ui")!.statusClass).toBe("gx-idle");
+    // The name is what a reader sees: printing the key would show "plugins".
+    expect(byPath.get("ui")!.name).toBe("前端");
+    expect(byPath.get("plugins")!.name).toBe("插件层");
+    // And the node that DOES own the work is not empty.
+    expect(byPath.get("plugins")!.taskCount).toBe(1);
+  });
+
+  it("files a task under the DEEPEST matching claim, not the broadest", () => {
+    const graph = buildArchitecture({
+      streamTitle: "s",
+      delegations: [delegation({ card: card({ id: "c1", status: "in_progress", observed_paths: ["internal/plugins/taskboard/x.go"] }) })],
+      sessions: [],
+      architecture: declared,
+    });
+    // Both "core" and "plugins" claim the path, but the plugin task belongs in the narrower box.
+    expect(graph.workload["plugins"]!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
+    // The parent still shows it: clicking a layer must not read as empty.
+    expect(graph.workload["core"]!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
+    // The unrelated module claims nothing.
+    expect(graph.workload["ui"]?.tasks ?? []).toEqual([]);
+  });
+
+  it("keeps the frame identical when only the work changes", () => {
+    const paths = { observed_paths: ["internal/plugins/x.go"] };
+    const before = buildArchitecture({
+      streamTitle: "s",
+      delegations: [delegation({ card: card({ id: "c1", status: "in_progress", ...paths }) })],
+      sessions: [], architecture: declared,
+    });
+    const after = buildArchitecture({
+      streamTitle: "s",
+      delegations: [delegation({ card: card({ id: "c1", status: "in_review", ...paths }) })],
+      sessions: [], architecture: declared,
+    });
+    // Same boxes, same order: only the colour may differ. This is the property a derived
+    // skeleton cannot offer.
+    expect(after.nodes.map((node) => node.path)).toEqual(before.nodes.map((node) => node.path));
+    // The EDGES are the frame, and they must not move either.
+    expect(after.edges).toEqual(before.edges);
+    // The source string necessarily differs: it carries the status class, which is the thing
+    // that just changed. Asserting byte-equality here would have asserted "nothing updates".
+    expect(after.source).not.toBe(before.source);
+    expect(after.nodes.find((node) => node.path === "core")!.statusClass).toBe("gx-blocked");
+  });
+
+  it("puts work that matches no declared claim into the unclassified box", () => {
+    const graph = buildArchitecture({
+      streamTitle: "s",
+      delegations: [delegation({ card: card({ id: "c1", status: "todo", observed_paths: ["scripts/build.sh"] }) })],
+      sessions: [],
+      architecture: declared,
+    });
+    // Not silently dropped, and not forced into a module it does not belong to.
+    expect(graph.workload["?"]!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
+  });
+
+  it("freezes a derived skeleton into a declared document that keeps the same boxes", () => {
+    const derived = buildArchitecture({
+      streamTitle: "s",
+      delegations: [
+        delegation({ card: card({ id: "c1", status: "in_progress", observed_paths: ["internal/plugins/x.go"] }) }),
+        delegation({ id: "d2", card: card({ id: "c2", status: "todo", observed_paths: ["ui/web/src/App.tsx"] }) }),
+      ],
+      sessions: [],
+    });
+    expect(derived.origin).toBe("derived");
+
+    const frozen = architectureFromDerived(derived);
+    // Roots and the pending-action boxes are not structure, so they must not be frozen in.
+    expect(frozen.nodes.some((node) => node.paths.some((path) => path.startsWith("plan/")))).toBe(false);
+    expect(frozen.nodes.map((node) => node.paths[0]).sort()).toEqual(["internal", "internal/plugins", "ui", "ui/web"]);
+    // A submodule is reparented onto its top-level module, so the tree stays drawable.
+    const plugins = frozen.nodes.find((node) => node.paths[0] === "internal/plugins")!;
+    const core = frozen.nodes.find((node) => node.paths[0] === "internal")!;
+    expect(plugins.parent_id).toBe(core.id);
+
+    // Re-drawing from the frozen document yields the SAME module boxes: the freeze is
+    // lossless for structure, which is what makes it safe to switch modes.
+    const redrawn = buildArchitecture({
+      streamTitle: "s",
+      delegations: [
+        delegation({ card: card({ id: "c1", status: "in_progress", observed_paths: ["internal/plugins/x.go"] }) }),
+        delegation({ id: "d2", card: card({ id: "c2", status: "todo", observed_paths: ["ui/web/src/App.tsx"] }) }),
+      ],
+      sessions: [],
+      architecture: frozen,
+    });
+    expect(redrawn.origin).toBe("declared");
+    const drawnPaths = redrawn.nodes.filter((node) => node.kind !== "root").map((node) => node.path).sort();
+    expect(drawnPaths).toEqual(["internal", "internal/plugins", "ui", "ui/web"]);
+    // And the work still lands on the same boxes after the switch.
+    expect(redrawn.workload["internal/plugins"]!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
   });
 });

@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { buildBlueprint, cardStatusClass, moduleOf, shortLabel, toMermaidSource, workerStatusClass } from "./blueprintModel";
+import {
+  buildArchitecture,
+  cardStatusClass,
+  isActiveTask,
+  moduleSegments,
+  rollupStatusClass,
+  shortLabel,
+  toMermaidSource,
+  workerStatusClass,
+} from "./blueprintModel";
 import type { TaskboardCard } from "../../lib/typesProduct";
 import type { WorkDelegation, WorkSessionLink } from "../../lib/apiWorkContext";
 
-// The blueprint exists to end the wall of text, so the tests are mostly about
-// restraint: short labels, collapsed modules, honest status, no invented links.
+// The blueprint draws ARCHITECTURE first and work second, so the tests are mostly about
+// that ordering: the skeleton must be stable, the work must fold onto it, and detail must
+// come from a click rather than from the canvas.
 
 function card(overrides: Partial<TaskboardCard>): TaskboardCard {
   return {
@@ -23,23 +33,17 @@ function delegation(overrides: Partial<WorkDelegation> & { card?: TaskboardCard 
 }
 
 describe("shortLabel", () => {
-  it("keeps a short title whole and clips a long one", () => {
-    expect(shortLabel("发布回滚")).toBe("发布回滚");
-    // The point of the blueprint: a long card title must NOT widen the box.
+  it("keeps a short label whole and clips a long one", () => {
+    expect(shortLabel("回滚")).toBe("回滚");
+    // A long module or title must not widen a box: the map is scanned by position.
     const clipped = shortLabel("补齐发布回滚路径并跑通全部看板用例的完整验收流程");
     expect(clipped.length).toBeLessThanOrEqual(15);
     expect(clipped.endsWith("…")).toBe(true);
   });
 
-  it("clips at a separator when that keeps more of the label, and not when it would waste it", () => {
-    // A separator PAST the halfway point is worth cutting at: it avoids slicing mid-token
-    // while keeping most of the allowed width.
+  it("clips at a separator only when that keeps most of the allowed width", () => {
     const late = shortLabel("补齐发布回滚路径 · 跑通看板用例", 14);
     expect(late).toBe("补齐发布回滚路径…");
-    expect(late).not.toContain("跑通");
-
-    // A separator BEFORE the halfway point is not: cutting there would throw away most of
-    // the width the label is allowed, so the fuller label is the better answer.
     const early = shortLabel("工作桌面 · 长期维护与持续演进", 14);
     expect(early.endsWith("…")).toBe(true);
     expect(early.length).toBeGreaterThan("工作桌面 ·…".length);
@@ -52,25 +56,46 @@ describe("shortLabel", () => {
   });
 });
 
-describe("moduleOf", () => {
-  it("collapses a path to one module box, so ten files are not ten nodes", () => {
-    expect(moduleOf("internal/plugins/taskboard/ledger.go")).toBe("internal/plugins");
-    expect(moduleOf("./ui/web/src/App.tsx")).toBe("ui/web");
-    expect(moduleOf("internal/")).toBe("internal");
-    expect(moduleOf("Makefile")).toBe("Makefile");
-    expect(moduleOf("")).toBe("");
+describe("moduleSegments", () => {
+  it("yields the two levels the map navigates by", () => {
+    // One level is too coarse ("internal" holds everything); three is a package path
+    // nobody navigates by.
+    expect(moduleSegments("ui/web/src/App.tsx")).toEqual(["ui", "ui/web"]);
+    expect(moduleSegments("internal/plugins/taskboard/ledger.go")).toEqual(["internal", "internal/plugins"]);
+    expect(moduleSegments("./docs/a.md")).toEqual(["docs"]);
+    expect(moduleSegments("Makefile")).toEqual(["Makefile"]);
+    expect(moduleSegments("")).toEqual([]);
+    expect(moduleSegments("internal/")).toEqual(["internal"]);
   });
 });
 
 describe("status mapping", () => {
-  it("never paints a card awaiting acceptance as done or running", () => {
-    // A card in review is waiting on a HUMAN. Painting it like done/running hides the
-    // one state that needs the user, so it deliberately shares the blocked colour.
+  it("paints a card awaiting acceptance as blocked, never as done or running", () => {
+    // The card is waiting on a HUMAN; painting it like finished work hides the only state
+    // that needs the user.
     expect(cardStatusClass("in_review")).toBe("gx-blocked");
     expect(cardStatusClass("done")).toBe("gx-completed");
     expect(cardStatusClass("in_progress")).toBe("gx-running");
     expect(cardStatusClass("todo")).toBe("gx-pending");
-    expect(cardStatusClass("unknown_status")).toBe("gx-unknown");
+    expect(cardStatusClass("weird")).toBe("gx-unknown");
+  });
+
+  it("rolls a box's colour up by who is waiting, not by how many", () => {
+    // One card awaiting acceptance outranks any number of running ones.
+    expect(rollupStatusClass(["in_progress", "in_progress", "in_review"])).toBe("gx-blocked");
+    expect(rollupStatusClass(["todo", "in_progress"])).toBe("gx-running");
+    expect(rollupStatusClass(["done", "done"])).toBe("gx-completed");
+    expect(rollupStatusClass(["todo", "done"])).toBe("gx-pending");
+    // No work is muted, not "pending": pending would imply queued work that is not there.
+    expect(rollupStatusClass([])).toBe("gx-idle");
+  });
+
+  it("counts only in-progress and in-review as active", () => {
+    expect(isActiveTask("in_progress")).toBe(true);
+    expect(isActiveTask("in_review")).toBe(true);
+    expect(isActiveTask("done")).toBe(false);
+    expect(isActiveTask("todo")).toBe(false);
+    expect(isActiveTask(undefined)).toBe(false);
   });
 
   it("reports a failed execution as failed even when the session is not running", () => {
@@ -81,114 +106,153 @@ describe("status mapping", () => {
   });
 });
 
-describe("buildBlueprint", () => {
-  it("draws the stream, its cards and the modules they touched", () => {
-    const graph = buildBlueprint({
+describe("buildArchitecture", () => {
+  it("draws the module skeleton from reported paths, with the root above it", () => {
+    const graph = buildArchitecture({
       streamTitle: "工作桌面完善",
       delegations: [
         delegation({ card: card({ id: "c1", status: "in_progress", observed_paths: ["internal/plugins/taskboard/ledger.go"] }) }),
-        delegation({ id: "d2", card: card({ id: "c2", status: "done", touched_paths: ["internal/plugins/taskboard/x.go"] }) }),
+        delegation({ id: "d2", card: card({ id: "c2", status: "done", touched_paths: ["ui/web/src/App.tsx"] }) }),
       ],
-      resources: [],
       sessions: [],
     });
     expect(graph.empty).toBe(false);
-    expect(graph.nodes.filter((n) => n.kind === "card")).toHaveLength(2);
-    // Two files under one directory collapse to ONE module box.
-    expect(graph.nodes.filter((n) => n.kind === "module")).toHaveLength(1);
-    // The stream label carries the progress readout, which is the one number worth
-    // knowing before anything else.
-    expect(graph.nodes[0]!.label).toContain("1/2");
-    // A card in review/blocked must win the stream colour over "all done".
-    expect(graph.nodes[0]!.statusClass).toBe("gx-running");
+    const root = graph.nodes.find((node) => node.kind === "root")!;
+    expect(root.label).toContain("2");
+    // Two top-level modules (internal, ui) and their two submodules are all on the map.
+    const modules = graph.nodes.filter((node) => node.kind === "module");
+    expect(modules.map((node) => node.path).sort()).toEqual(["internal", "ui"]);
+    const subs = graph.nodes.filter((node) => node.kind === "submodule").map((node) => node.path).sort();
+    expect(subs).toEqual(["internal/plugins", "ui/web"]);
+    // Everything hangs off the root by `contains`.
+    expect(graph.edges.every((edge) => edge.kind === "contains")).toBe(true);
+    expect(graph.edges.filter((edge) => edge.from === root.id).map((edge) => edge.to)).toHaveLength(modules.length);
   });
 
-  it("marks the stream blocked when any card is awaiting acceptance", () => {
-    const graph = buildBlueprint({
+  it("keeps the skeleton stable when the work changes, and only recolours it", () => {
+    // The whole point of architecture-first: a card changing state must not move a box.
+    const paths = { observed_paths: ["internal/plugins/taskboard/ledger.go"] };
+    const before = buildArchitecture({
       streamTitle: "s",
-      delegations: [delegation({ card: card({ id: "c1", status: "in_review" }) })],
-      resources: [], sessions: [],
+      delegations: [delegation({ card: card({ id: "c1", status: "in_progress", ...paths }) })],
+      sessions: [],
     });
-    expect(graph.nodes[0]!.statusClass).toBe("gx-blocked");
+    const after = buildArchitecture({
+      streamTitle: "s",
+      delegations: [delegation({ card: card({ id: "c1", status: "in_review", ...paths }) })],
+      sessions: [],
+    });
+    expect(after.nodes.map((node) => node.path)).toEqual(before.nodes.map((node) => node.path));
+    const beforeInternal = before.nodes.find((node) => node.path === "internal")!;
+    const afterInternal = after.nodes.find((node) => node.path === "internal")!;
+    expect(beforeInternal.statusClass).toBe("gx-running");
+    expect(afterInternal.statusClass).toBe("gx-blocked");
   });
 
-  it("attaches a worker to the card it is executing, not to a guessed one", () => {
+  it("gives each module a workload, and a parent's workload includes its submodules", () => {
+    const graph = buildArchitecture({
+      streamTitle: "s",
+      delegations: [
+        delegation({ card: card({ id: "c1", status: "in_progress", observed_paths: ["internal/plugins/x.go"] }) }),
+        delegation({ id: "d2", card: card({ id: "c2", status: "todo", observed_paths: ["internal/core/y.go"] }) }),
+      ],
+      sessions: [],
+    });
+    // Clicking the submodule shows only its own task.
+    expect(graph.workload["internal/plugins"]!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
+    // Clicking the parent must not show an empty panel: its work lives one level down.
+    expect(graph.workload["internal"]!.tasks.map((task) => task.cardId).sort()).toEqual(["c1", "c2"]);
+    // The root panel is the whole project.
+    expect(graph.workload[""]!.tasks).toHaveLength(2);
+  });
+
+  it("puts work with no reported paths in one honest box instead of dropping it", () => {
+    const graph = buildArchitecture({
+      streamTitle: "s",
+      delegations: [delegation({ card: card({ id: "c1", status: "todo" }) })],
+      sessions: [],
+    });
+    // A task with no paths is a recording gap, not a task that does not exist.
+    const unclassified = graph.nodes.find((node) => node.path === "?");
+    expect(unclassified).toBeDefined();
+    expect(graph.workload["?"]!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
+    // And it still hangs off the architecture, so nothing floats unconnected.
+    expect(graph.edges.some((edge) => edge.to === unclassified!.id)).toBe(true);
+  });
+
+  it("attaches a worker to every module its card touches, deepest first", () => {
     const sessions: WorkSessionLink[] = [
       { id: "l1", session_id: "sess-1", topic: "跑验收", role: "worker", created_at: "" },
-      { id: "l2", session_id: "sess-unlinked", topic: "无关会话", role: "worker", created_at: "" },
     ];
-    const graph = buildBlueprint({
+    const graph = buildArchitecture({
       streamTitle: "s",
       delegations: [delegation({
         card: card({
           id: "c1", status: "in_progress",
+          observed_paths: ["internal/plugins/taskboard/ledger.go"],
           executions: [{ id: "e1", session_id: "sess-1", status: "running", started_at: "" }],
         }),
       })],
-      resources: [], sessions,
+      sessions,
     });
-    const workers = graph.nodes.filter((n) => n.kind === "worker");
-    expect(workers).toHaveLength(2);
-    const cardNode = graph.nodes.find((n) => n.kind === "card")!;
-    const streamNode = graph.nodes[0]!;
-    // Known owner: worker -> that card.
-    expect(graph.edges).toContainEqual({ from: workers[0]!.id, to: cardNode.id, kind: "executes" });
-    // Unknown owner: attach to the stream rather than inventing a card it may not be on.
-    expect(graph.edges).toContainEqual({ from: workers[1]!.id, to: streamNode.id, kind: "executes" });
+    // Both zoom levels show it, because the two panels ARE different zoom levels.
+    expect(graph.workload["internal/plugins"]!.workers.map((worker) => worker.sessionId)).toEqual(["sess-1"]);
+    expect(graph.workload["internal"]!.workers.map((worker) => worker.sessionId)).toEqual(["sess-1"]);
+    expect(graph.workload[""]!.workers.map((worker) => worker.sessionId)).toEqual(["sess-1"]);
+    expect(graph.workload["internal/plugins"]!.workers[0]!.statusClass).toBe("gx-running");
   });
 
-  it("caps how much it draws so the map stays a map", () => {
-    const many = Array.from({ length: 20 }, (_, i) => delegation({
+  it("caps the map so a large repo stays readable", () => {
+    const many = Array.from({ length: 30 }, (_, i) => delegation({
       id: `d${i}`,
-      card: card({ id: `c${i}`, status: "todo", touched_paths: [`m${i}/file.go`] }),
+      card: card({ id: `c${i}`, status: "todo", observed_paths: [`mod${i}/pkg/leaf${i}.go`] }),
     }));
-    const graph = buildBlueprint({ streamTitle: "s", delegations: many, resources: [], sessions: [] });
-    expect(graph.nodes.filter((n) => n.kind === "card").length).toBeLessThanOrEqual(8);
-    expect(graph.nodes.filter((n) => n.kind === "module").length).toBeLessThanOrEqual(6);
+    const graph = buildArchitecture({ streamTitle: "s", delegations: many, sessions: [] });
+    expect(graph.nodes.filter((node) => node.kind === "module").length).toBeLessThanOrEqual(8);
   });
 
-  it("says nothing is there when nothing is delegated, instead of drawing an empty frame", () => {
-    const bare = buildBlueprint({ streamTitle: "s", delegations: [], resources: [], sessions: [] });
+  it("says there is nothing to draw when there is no work and no plan", () => {
+    const bare = buildArchitecture({ streamTitle: "s", delegations: [], sessions: [] });
     expect(bare.empty).toBe(true);
-    // With next actions it still shows something useful rather than a blank canvas.
-    const planned = buildBlueprint({
-      streamTitle: "s", delegations: [], resources: [], sessions: [],
-      nextActions: ["固定权重对比参数", "补验收清单"],
+    expect(bare.source).toBe("");
+    // With next actions it draws them rather than an empty frame.
+    const planned = buildArchitecture({
+      streamTitle: "s", delegations: [], sessions: [], nextActions: ["固定权重对比参数"],
     });
     expect(planned.empty).toBe(false);
-    expect(planned.nodes.filter((n) => n.kind === "card")).toHaveLength(2);
+    expect(planned.nodes.some((node) => node.path.startsWith("plan/"))).toBe(true);
   });
 
   it("ignores a delegation whose card is gone rather than drawing a ghost", () => {
-    const graph = buildBlueprint({
+    const graph = buildArchitecture({
       streamTitle: "s",
       delegations: [delegation({ card: null })],
-      resources: [], sessions: [], nextActions: ["x"],
+      sessions: [], nextActions: ["x"],
     });
-    // No phantom card; the planned action stands in for it.
-    expect(graph.nodes.filter((n) => n.kind === "card")).toHaveLength(1);
-    expect(graph.nodes.some((n) => n.refId === "card-1" && n.kind === "card")).toBe(false);
+    expect(graph.workload[""]?.tasks ?? []).toHaveLength(0);
+    expect(graph.nodes.some((node) => node.path === "?")).toBe(false);
   });
 });
 
 describe("toMermaidSource", () => {
-  it("emits flowchart with :::class, never classDef (which would pin colours inline)", () => {
+  it("reads top-down and uses :::class, never classDef", () => {
     const source = toMermaidSource(
-      [{ id: "p", kind: "stream", refId: "", label: "s 1/1", statusClass: "gx-running", title: "s" }],
+      [{ id: "arch", kind: "root", path: "", label: "s ·1", statusClass: "gx-running", title: "s", taskCount: 1, activeCount: 1 }],
       [],
     );
-    expect(source.split("\n")[0]).toBe("flowchart LR");
-    expect(source).toContain('p["s 1/1"]:::gx-running');
-    // classDef would write fill/stroke into an inline style and outrank the theme CSS
-    // (and a styleless classDef is a syntax error in Pele).
+    // TB because an architecture reads as a hierarchy and the dock is a tall column.
+    expect(source.split("\n")[0]).toBe("flowchart TB");
+    expect(source).toContain('arch["s ·1"]:::gx-running');
+    // classDef would write fill/stroke inline and outrank the theme CSS (and a styleless
+    // classDef is a syntax error in Pele).
     expect(source).not.toContain("classDef");
   });
 
-  it("escapes quotes and newlines so a title cannot break the diagram syntax", () => {
+  it("escapes quotes and newlines so a title cannot break the syntax", () => {
     const source = toMermaidSource(
-      [{ id: "p", kind: "stream", refId: "", label: 'a"b\nc', statusClass: "gx-pending", title: "" }],
+      [{ id: "arch", kind: "root", path: "", label: 'a"b\nc', statusClass: "gx-idle", title: "", taskCount: 0, activeCount: 0 }],
       [],
     );
-    expect(source).toContain('p["a b c"]:::gx-pending');
+    expect(source).toContain('arch["a b c"]:::gx-idle');
   });
 });

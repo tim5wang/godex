@@ -1,86 +1,115 @@
-import type { WorkDelegation, WorkResource, WorkSessionLink } from "../../lib/apiWorkContext";
+import type { WorkDelegation, WorkSessionLink } from "../../lib/apiWorkContext";
 
 /**
- * blueprintModel turns a desktop's live data into ONE Mermaid flowchart plus the
- * metadata the view needs to colour, focus and explain it.
+ * blueprintModel turns a desktop into a PROJECT ARCHITECTURE map, with the work laid
+ * on top of it.
  *
- * Why a separate pure module: Pele does the drawing, but what gets drawn is a policy
- * decision (what counts as a node, which status wins, how much text a node may carry),
- * and that policy has to be unit-testable without a DOM or a canvas — the same split
- * AgentGraphDiagram already uses for the longtask workflow.
+ * The first version of this file drew the delegation list as a graph: stream → cards →
+ * modules. That was still a task breakdown wearing a diagram's clothes — it said what
+ * was scheduled, not what the system IS, and every reshuffle of the backlog redrew the
+ * picture. This version inverts it:
  *
- * The shape follows the desktop's own vocabulary, because the complaint that started
- * this was "I cannot tell what these long paragraphs are talking about":
- *   desktop (the stream)  →  the work it owns  →  who is doing it  →  what it touches
- * A node is therefore a THING (stream / module / card / worker), never a sentence.
+ *   architecture  = the stable skeleton (directories/modules), drawn always
+ *   work          = an overlay (counts + colour) on those same boxes
+ *   detail        = shown on CLICK, per module, never crammed into the canvas
+ *
+ * So the map answers "what is this project made of, and where is work happening" in one
+ * glance, and "who is doing what in this module" only when asked. The shape of the graph
+ * no longer changes when a card changes state — only its colour and count do, which is
+ * the whole point of putting architecture first.
+ *
+ * Where the architecture comes from, stated plainly: godex has no declared architecture
+ * model. The only structural signal is the set of paths the delegated cards report
+ * touching (observed first, then declared). So this is a structural map OF THE CODE THE
+ * WORK TOUCHES, derived from those paths — not a hand-authored diagram. That is honest
+ * and still useful (it shows the real module layout of the repository being worked on),
+ * but it means a module with no work simply does not appear.
  */
 
-/** Node kinds, i.e. what a box on the blueprint stands for. */
-export type BlueprintNodeKind = "stream" | "module" | "card" | "worker";
+/** What a box on the map stands for. */
+export type ArchNodeKind = "root" | "module" | "submodule";
 
-export interface BlueprintNode {
+export interface ArchNode {
   /** Mermaid-safe id actually used in the diagram source. */
   id: string;
-  kind: BlueprintNodeKind;
-  /** The record this box stands for, so a click can open the real thing. */
-  refId: string;
-  /** Short label (see shortLabel). Never a sentence. */
+  kind: ArchNodeKind;
+  /** Module path this box stands for ("" for the root, "?" for unclassified work). */
+  path: string;
+  /** Short label (last path segment); never a sentence. */
   label: string;
-  /** Status class name without the `:::` prefix; keys map to the shared gx-* palette. */
+  /** Rolled-up state class, without the `:::` prefix. */
   statusClass: string;
-  /** Human title for the tooltip / detail line. */
+  /** Full path + counts, for the tooltip. */
   title: string;
+  /** Tasks anywhere under this box, so the label can carry the number. */
+  taskCount: number;
+  /** Tasks actively running or awaiting acceptance under this box. */
+  activeCount: number;
 }
 
-export interface BlueprintEdge {
+export interface ArchEdge {
   from: string;
   to: string;
-  kind: "owns" | "executes" | "touches";
+  kind: "contains";
 }
 
-export interface BlueprintLegendEntry {
+export interface ArchTaskRef {
+  cardId: string;
+  title: string;
+  status: string;
   statusClass: string;
-  /** Count of nodes in this state, so the legend doubles as a progress readout. */
-  count: number;
 }
 
-export interface BlueprintGraph {
+export interface ArchWorkerRef {
+  sessionId: string;
+  topic: string;
+  statusClass: string;
+}
+
+/** What is happening inside ONE box, for the click-through panel. */
+export interface ModuleWorkload {
+  path: string;
+  tasks: ArchTaskRef[];
+  workers: ArchWorkerRef[];
+}
+
+export interface ArchGraph {
   source: string;
-  nodes: BlueprintNode[];
-  edges: BlueprintEdge[];
-  legend: BlueprintLegendEntry[];
-  /** True when there is nothing at all to draw; the view must say so, not draw an empty box. */
+  nodes: ArchNode[];
+  edges: ArchEdge[];
+  /** Keyed by module path; "" is the root (all work), "?" is unclassified. */
+  workload: Record<string, ModuleWorkload>;
+  /** True when there is no architecture to show at all; the view must say so. */
   empty: boolean;
 }
 
-export interface BlueprintInput {
+export interface ArchInput {
   streamTitle: string;
   delegations: WorkDelegation[];
-  resources: WorkResource[];
   sessions: WorkSessionLink[];
-  /** Checkpoint next_actions, used only for the "no cards yet" case. */
+  /** Checkpoint next actions, used only when there is no delegated work at all. */
   nextActions?: string[];
 }
 
-/**
- * MAX_LABEL_CHARS bounds a node label.
- *
- * The whole point of the blueprint is that the desktop stops rendering paragraphs, so
- * a long card title must NOT be allowed to make the box wide: the eye scans positions
- * and short names, and the full title stays available on hover/click.
- */
+/** Caps, so a large repo stays a MAP instead of a hairball. */
+const MAX_MODULES = 8;
+const MAX_SUBMODULES = 6;
+const MAX_CARDS = 40;
 const MAX_LABEL_CHARS = 14;
 
-/** shortLabel clips a title to a scannable length, cutting at a word boundary when possible. */
+/**
+ * shortLabel clips a label to a scannable length.
+ *
+ * Architecture boxes are scanned by position, so a long name must not widen the box;
+ * the full path stays on the tooltip and in the panel.
+ */
 export function shortLabel(raw: string, max = MAX_LABEL_CHARS): string {
   const text = (raw ?? "").replace(/\s+/g, " ").trim();
   if (!text) return "";
   if (text.length <= max) return text;
-  // Prefer a separator so the clip lands between words instead of mid-token.
   const slice = text.slice(0, max);
   const cut = Math.max(slice.lastIndexOf(" · "), slice.lastIndexOf(" "), slice.lastIndexOf("/"), slice.lastIndexOf("、"));
-  // Strip any separator punctuation the cut left dangling: "补齐发布回滚路径 ·…" reads as
-  // a typo, and a trailing "·" or "/" is residue of the cut, not part of the name.
+  // Strip separator residue the cut left dangling: a trailing "·" or "/" reads as a typo.
   const trimmed = (cut > max / 2 ? slice.slice(0, cut) : slice).replace(/[\s·/、]+$/u, "");
   return `${trimmed || slice.trimEnd()}…`;
 }
@@ -88,10 +117,9 @@ export function shortLabel(raw: string, max = MAX_LABEL_CHARS): string {
 /**
  * cardStatusClass maps a taskboard status onto the SHARED gx-* palette.
  *
- * `in_review` deliberately maps to `gx-blocked`: a card awaiting acceptance is waiting
- * on a HUMAN, and painting it green (like done) or blue (like running) would hide the
- * one state that actually needs the user. Colour is never the only channel — the label
- * carries the same word — so this stays readable in monochrome and to screen readers.
+ * `in_review` maps to the blocked colour on purpose: a card awaiting acceptance is
+ * waiting on a HUMAN, and painting it like done or running would hide the one state
+ * that needs the user. Colour is never the only channel — the word travels with it.
  */
 export function cardStatusClass(status: string | undefined): string {
   switch ((status ?? "").trim()) {
@@ -109,7 +137,7 @@ export function cardStatusClass(status: string | undefined): string {
   }
 }
 
-/** workerStatusClass: a live session is either executing, failed, or unknown. */
+/** workerStatusClass: a live session is executing, failed, finished, or unknown. */
 export function workerStatusClass(executionStatus: string | undefined, running: boolean): string {
   const status = (executionStatus ?? "").trim();
   if (status === "failed" || status === "error") return "gx-failed";
@@ -118,14 +146,51 @@ export function workerStatusClass(executionStatus: string | undefined, running: 
   return "gx-pending";
 }
 
-/** moduleOf picks the directory-ish part of a path so one folder is one box, not ten. */
-export function moduleOf(path: string): string {
+/** isActive: worth showing in the panel without expanding "done" clutter. */
+export function isActiveTask(status: string | undefined): boolean {
+  const value = (status ?? "").trim();
+  return value === "in_progress" || value === "in_review";
+}
+
+/**
+ * rollupStatusClass decides a BOX's colour from the work underneath it.
+ *
+ * Priority is by who is waiting, not by how many: a single card awaiting acceptance
+ * outranks ten running ones, because it is the only one that cannot progress without
+ * the user. An empty box is muted rather than "pending" — pending would imply queued
+ * work that does not exist.
+ */
+export function rollupStatusClass(statuses: (string | undefined)[]): string {
+  if (statuses.length === 0) return "gx-idle";
+  const classes = statuses.map(cardStatusClass);
+  if (classes.includes("gx-blocked")) return "gx-blocked";
+  if (classes.includes("gx-running")) return "gx-running";
+  if (classes.includes("gx-failed")) return "gx-failed";
+  if (classes.every((cls) => cls === "gx-completed")) return "gx-completed";
+  return "gx-pending";
+}
+
+/**
+ * moduleSegments splits a reported path into its module prefix.
+ *
+ * `ui/web/src/App.tsx` → ["ui", "ui/web"]. Two levels is the useful granularity here:
+ * one is too coarse ("internal" holds everything), three is noise ("internal/core/memory"
+ * is a package, not a part of the architecture anyone navigates by).
+ */
+export function moduleSegments(path: string): string[] {
   const clean = (path ?? "").trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
-  if (!clean) return "";
+  if (!clean) return [];
   const parts = clean.split("/").filter(Boolean);
-  if (parts.length <= 1) return parts[0] ?? "";
-  // Two segments read as a module ("internal/plugins"); one is too coarse, three too noisy.
-  return parts.slice(0, 2).join("/");
+  if (parts.length === 0) return [];
+  const top = parts[0]!;
+  if (parts.length === 1) return [top];
+  // A second level is only a MODULE when it is a directory. `docs/a.md` must not produce a
+  // box named "a.md": that is a file, and naming a box after it invents a module that does
+  // not exist. With three or more segments the second one is necessarily a directory (a
+  // file cannot have children), so only the two-segment case needs the check.
+  const second = parts[1]!;
+  if (parts.length === 2 && /\.[A-Za-z0-9]+$/.test(second)) return [top];
+  return [top, `${top}/${second}`];
 }
 
 let diagramSeq = 0;
@@ -140,170 +205,268 @@ function mermaidLabel(label: string): string {
   return label.replace(/["\\\n\r]/g, " ").trim();
 }
 
+/** A task's collectable state, resolved once and reused for the map and the panel. */
+interface ResolvedTask {
+  cardId: string;
+  title: string;
+  status: string;
+  statusClass: string;
+  /** Module paths this task reports touching (deduped, capped by segment depth). */
+  segments: string[];
+}
+
 /**
- * buildBlueprint assembles the graph from live records.
+ * buildArchitecture assembles the map.
  *
- * Deliberate limits, so the picture stays a MAP rather than a second wall of text:
- *   - modules are collapsed per directory prefix (moduleOf), capped at MAX_MODULES;
- *   - only cards with a live delegation are drawn (the desktop is about delegated work);
- *   - workers are drawn only when they are linked to the stream, and always attach to
- *     the card they are executing when that is knowable;
- *   - `touches` edges come from the card's OWN reported paths (observed first), which is
- *     the same observed-vs-declared distinction the acceptance panel makes.
+ * Order of construction matters: the skeleton is built from the union of all reported
+ * paths FIRST, so it does not depend on which card happens to be first, and only then is
+ * work folded onto it. That is what keeps the picture stable as the backlog moves.
  */
-const MAX_MODULES = 6;
-const MAX_CARDS = 8;
-const MAX_WORKERS = 6;
+export function buildArchitecture(input: ArchInput): ArchGraph {
+  const nodes: ArchNode[] = [];
+  const edges: ArchEdge[] = [];
+  const workload: Record<string, ModuleWorkload> = {};
 
-export function buildBlueprint(input: BlueprintInput): BlueprintGraph {
-  const nodes: BlueprintNode[] = [];
-  const edges: BlueprintEdge[] = [];
-  const modAlias = new Map<string, string>(); // module path -> node id
-  const cardAlias = new Map<string, string>(); // card id -> node id
+  const initialWorkload = (path: string): ModuleWorkload => {
+    const existing = workload[path];
+    if (existing) return existing;
+    const created: ModuleWorkload = { path, tasks: [], workers: [] };
+    workload[path] = created;
+    return created;
+  };
 
-  const streamId = "p";
-  const cards = (input.delegations ?? []).filter((item) => item.card).slice(0, MAX_CARDS);
-
-  // 1. The stream itself. Its status is "how much of the delegated work is finished",
-  //    which is the one number a reader wants before anything else.
-  const doneCount = cards.filter((item) => (item.card?.status ?? "") === "done").length;
-  const reviewCount = cards.filter((item) => (item.card?.status ?? "") === "in_review").length;
-  const streamClass = reviewCount > 0 ? "gx-blocked" : doneCount === cards.length && cards.length > 0 ? "gx-completed" : "gx-running";
-  nodes.push({
-    id: streamId,
-    kind: "stream",
-    refId: "",
-    label: mermaidLabel(`${shortLabel(input.streamTitle, 12)} ${doneCount}/${cards.length}`),
-    statusClass: streamClass,
-    title: input.streamTitle,
+  // ---- 1. resolve tasks -------------------------------------------------------------
+  const delegations = (input.delegations ?? []).filter((item) => item.card).slice(0, MAX_CARDS);
+  const resolved: ResolvedTask[] = delegations.map((item) => {
+    const card = item.card!;
+    const paths = [...(card.observed_paths ?? []), ...(card.touched_paths ?? [])];
+    const seen = new Set<string>();
+    const segments: string[] = [];
+    for (const path of paths) {
+      for (const segment of moduleSegments(path)) {
+        if (seen.has(segment)) continue;
+        seen.add(segment);
+        segments.push(segment);
+      }
+    }
+    return {
+      cardId: card.id,
+      title: item.title || card.title,
+      status: (card.status ?? "").trim(),
+      statusClass: cardStatusClass(card.status),
+      segments,
+    };
   });
 
-  // 2. Modules, from what the cards actually touched (observed beats declared).
-  const moduleCounts = new Map<string, number>();
-  for (const item of cards) {
-    const paths = [...(item.card?.observed_paths ?? []), ...(item.card?.touched_paths ?? [])];
-    for (const path of paths) {
-      const mod = moduleOf(path);
-      if (mod) moduleCounts.set(mod, (moduleCounts.get(mod) ?? 0) + 1);
+  // ---- 2. build the skeleton from the union of reported paths -----------------------
+  const topCounts = new Map<string, number>();
+  const subCounts = new Map<string, number>();
+  for (const task of resolved) {
+    for (const segment of task.segments) {
+      if (segment.includes("/")) subCounts.set(segment, (subCounts.get(segment) ?? 0) + 1);
+      else topCounts.set(segment, (topCounts.get(segment) ?? 0) + 1);
     }
   }
-  const orderedModules = [...moduleCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_MODULES);
-  orderedModules.forEach(([mod, count], index) => {
+  // When more top-level modules exist than the map can hold, one slot is spent on the
+  // "unclassified" box for the work whose module was cut. Reserving it here keeps the
+  // TOTAL number of module boxes at MAX_MODULES instead of MAX_MODULES + 1.
+  const moduleBudget = topCounts.size > MAX_MODULES ? MAX_MODULES - 1 : MAX_MODULES;
+  const topModules = [...topCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, moduleBudget).map(([path]) => path);
+  const keptTop = new Set(topModules);
+
+  const subModules = new Map<string, string[]>();
+  for (const top of topModules) {
+    const children = [...subCounts.entries()]
+      .filter(([path]) => path.startsWith(`${top}/`))
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, MAX_SUBMODULES)
+      .map(([path]) => path);
+    subModules.set(top, children);
+  }
+
+  const unclassified = resolved.filter((task) => task.segments.length === 0
+    || !task.segments.some((segment) => keptTop.has(segment.split("/")[0]!)));
+
+  // ---- 3. the root ------------------------------------------------------------------
+  const rootId = "arch";
+  const totalActive = resolved.filter((task) => isActiveTask(task.status)).length;
+  nodes.push({
+    id: rootId,
+    kind: "root",
+    path: "",
+    label: mermaidLabel(`${shortLabel(input.streamTitle, 12)}${resolved.length ? ` ·${resolved.length}` : ""}`),
+    statusClass: rollupStatusClass(resolved.map((task) => task.status)),
+    title: input.streamTitle,
+    taskCount: resolved.length,
+    activeCount: totalActive,
+  });
+
+  // ---- 4. modules and submodules, with work folded onto each -----------------------
+  topModules.forEach((top, index) => {
     const id = `m${index}`;
-    modAlias.set(mod, id);
+    edges.push({ from: rootId, to: id, kind: "contains" });
+    const children = subModules.get(top) ?? [];
+    const childIds = new Map<string, string>();
+
+    children.forEach((child, childIndex) => {
+      const childId = `m${index}_${childIndex}`;
+      childIds.set(child, childId);
+      const owning = resolved.filter((task) => task.segments.includes(child));
+      nodes.push({
+        id: childId,
+        kind: "submodule",
+        path: child,
+        label: mermaidLabel(shortLabel(child.split("/")[1] ?? child, 12)),
+        statusClass: rollupStatusClass(owning.map((task) => task.status)),
+        title: `${child} · ${owning.length}`,
+        taskCount: owning.length,
+        activeCount: owning.filter((task) => isActiveTask(task.status)).length,
+      });
+      edges.push({ from: id, to: childId, kind: "contains" });
+      for (const task of owning) {
+        initialWorkload(child).tasks.push({
+          cardId: task.cardId, title: task.title, status: task.status, statusClass: task.statusClass,
+        });
+      }
+    });
+
+    // A module's own work is everything under it, including its submodules: clicking
+    // "internal" must not show an empty panel because the tasks live one level down.
+    const underTop = resolved.filter((task) => task.segments.some((segment) => segment === top || segment.startsWith(`${top}/`)));
     nodes.push({
       id,
       kind: "module",
-      refId: mod,
-      label: mermaidLabel(shortLabel(mod, 16)),
-      statusClass: "gx-pending",
-      title: `${mod} · ${count}`,
+      path: top,
+      label: mermaidLabel(`${shortLabel(top, 12)}${underTop.length ? ` ·${underTop.length}` : ""}`),
+      statusClass: rollupStatusClass(underTop.map((task) => task.status)),
+      title: `${top} · ${underTop.length}`,
+      taskCount: underTop.length,
+      activeCount: underTop.filter((task) => isActiveTask(task.status)).length,
     });
-    edges.push({ from: streamId, to: id, kind: "owns" });
-  });
-
-  // 3. Cards (the delegated work), then 4. the workers attached to them.
-  cards.forEach((item, index) => {
-    const card = item.card!;
-    const id = `t${index}`;
-    cardAlias.set(card.id, id);
-    const statusClass = cardStatusClass(card.status);
-    nodes.push({
-      id,
-      kind: "card",
-      refId: card.id,
-      label: mermaidLabel(shortLabel(item.title || card.title, 14)),
-      statusClass,
-      title: item.title || card.title,
-    });
-    edges.push({ from: streamId, to: id, kind: "owns" });
-
-    const paths = [...(card.observed_paths ?? []), ...(card.touched_paths ?? [])];
-    const seen = new Set<string>();
-    for (const path of paths) {
-      const mod = moduleOf(path);
-      const alias = modAlias.get(mod);
-      if (!alias || seen.has(alias)) continue;
-      seen.add(alias);
-      edges.push({ from: id, to: alias, kind: "touches" });
-    }
-  });
-
-  const workers = (input.sessions ?? []).filter((link) => link.role === "worker").slice(0, MAX_WORKERS);
-  workers.forEach((link, index) => {
-    const id = `w${index}`;
-    // A worker's own execution record is the honest source for its state.
-    let executionStatus: string | undefined;
-    let ownerCardId: string | undefined;
-    for (const item of cards) {
-      const execution = (item.card?.executions ?? []).find((run) => (run.host?.session_id ?? run.session_id) === link.session_id);
-      if (execution) {
-        executionStatus = execution.status;
-        ownerCardId = item.card?.id;
-        break;
-      }
-    }
-    const running = (executionStatus ?? "") === "running" || (executionStatus ?? "") === "started";
-    nodes.push({
-      id,
-      kind: "worker",
-      refId: link.session_id,
-      label: mermaidLabel(shortLabel(link.topic || link.session_id, 12)),
-      statusClass: workerStatusClass(executionStatus, running),
-      title: link.topic || link.session_id,
-    });
-    const owner = ownerCardId ? cardAlias.get(ownerCardId) : undefined;
-    // Attach to the card it is executing; when that is unknown, attach to the stream
-    // rather than inventing a link to a card it may not be working on.
-    edges.push({ from: id, to: owner ?? streamId, kind: "executes" });
-  });
-
-  // 5. Nothing delegated yet: say so with ONE node rather than an empty canvas.
-  if (cards.length === 0) {
-    const planned = (input.nextActions ?? []).slice(0, 3);
-    planned.forEach((action, index) => {
-      const id = `t${index}`;
-      nodes.push({
-        id,
-        kind: "card",
-        refId: "",
-        label: mermaidLabel(shortLabel(action, 14)),
-        statusClass: "gx-pending",
-        title: action,
+    for (const task of underTop) {
+      initialWorkload(top).tasks.push({
+        cardId: task.cardId, title: task.title, status: task.status, statusClass: task.statusClass,
       });
-      edges.push({ from: streamId, to: id, kind: "owns" });
+    }
+  });
+
+  // ---- 5. work that belongs to no drawn module -------------------------------------
+  // Shown as one honest box instead of being silently dropped: a task with no reported
+  // paths is a real gap (nothing was recorded), not a task that does not exist.
+  if (unclassified.length) {
+    const id = "m_unclassified";
+    nodes.push({
+      id,
+      kind: "module",
+      path: "?",
+      label: mermaidLabel(`未归类 ·${unclassified.length}`),
+      statusClass: rollupStatusClass(unclassified.map((task) => task.status)),
+      title: `未归类 · ${unclassified.length}`,
+      taskCount: unclassified.length,
+      activeCount: unclassified.filter((task) => isActiveTask(task.status)).length,
     });
+    edges.push({ from: rootId, to: id, kind: "contains" });
+    for (const task of unclassified) {
+      initialWorkload("?").tasks.push({
+        cardId: task.cardId, title: task.title, status: task.status, statusClass: task.statusClass,
+      });
+    }
   }
 
-  const legendMap = new Map<string, number>();
-  for (const node of nodes) legendMap.set(node.statusClass, (legendMap.get(node.statusClass) ?? 0) + 1);
-  const legend = [...legendMap.entries()].map(([statusClass, count]) => ({ statusClass, count }));
+  // ---- 6. workers, attached to the deepest module their card touches ---------------
+  const workers = (input.sessions ?? []).filter((link) => link.role === "worker");
+  for (const link of workers) {
+    const owner = resolved.find((task) => {
+      const delegation = delegations.find((item) => item.card?.id === task.cardId);
+      return (delegation?.card?.executions ?? []).some(
+        (run) => (run.host?.session_id ?? run.session_id) === link.session_id,
+      );
+    });
+    const execution = owner
+      ? (delegations.find((item) => item.card?.id === owner.cardId)?.card?.executions ?? []).find(
+        (run) => (run.host?.session_id ?? run.session_id) === link.session_id,
+      )
+      : undefined;
+    const running = (execution?.status ?? "") === "running" || (execution?.status ?? "") === "started";
+    const ref: ArchWorkerRef = {
+      sessionId: link.session_id,
+      topic: link.topic || link.session_id,
+      statusClass: workerStatusClass(execution?.status, running),
+    };
+    // Deepest matching modules first, so a worker appears both under its submodule and
+    // under its top-level module (the two panels are different zoom levels, not duplicates).
+    const targets = new Set<string>();
+    for (const segment of owner?.segments ?? []) {
+      if (segment.includes("/") || keptTop.has(segment)) targets.add(segment);
+    }
+    if (targets.size === 0) targets.add("?");
+    for (const target of targets) initialWorkload(target).workers.push(ref);
+  }
+
+  // Root workload: everything, so the root panel is a whole-project summary. Workers are
+  // deduped by session: one is deliberately visible under BOTH its module and its
+  // submodule (two zoom levels), so a plain concat would list it twice at the root.
+  const rootWork = initialWorkload("");
+  for (const task of resolved) {
+    rootWork.tasks.push({ cardId: task.cardId, title: task.title, status: task.status, statusClass: task.statusClass });
+  }
+  const seenRootWorkers = new Set<string>();
+  for (const path of Object.keys(workload)) {
+    if (path === "") continue;
+    for (const worker of workload[path]!.workers) {
+      if (seenRootWorkers.has(worker.sessionId)) continue;
+      seenRootWorkers.add(worker.sessionId);
+      rootWork.workers.push(worker);
+    }
+  }
+
+  // ---- 7. nothing delegated: say so with the planned next actions -------------------
+  if (resolved.length === 0) {
+    const planned = (input.nextActions ?? []).slice(0, 3);
+    planned.forEach((action, index) => {
+      const id = `m_plan_${index}`;
+      nodes.push({
+        id,
+        kind: "module",
+        path: `plan/${index}`,
+        label: mermaidLabel(shortLabel(action, 12)),
+        statusClass: "gx-pending",
+        title: action,
+        taskCount: 0,
+        activeCount: 0,
+      });
+      edges.push({ from: rootId, to: id, kind: "contains" });
+    });
+    // The root itself is the only box when there are no paths at all: an empty map with a
+    // single node would read as a rendering failure.
+    if (planned.length === 0) {
+      return {
+        source: "",
+        nodes: [],
+        edges: [],
+        workload: {},
+        empty: true,
+      };
+    }
+  }
 
   return {
     source: toMermaidSource(nodes, edges),
     nodes,
     edges,
-    legend,
-    empty: nodes.length <= 1,
+    workload,
+    empty: nodes.length === 0,
   };
 }
 
-/** EDGE_LINK renders the three relationship kinds distinguishably. */
-function edgeLink(kind: BlueprintEdge["kind"]): string {
-  switch (kind) {
-    case "executes":
-      return "==>";
-    case "touches":
-      return "-.->";
-    case "owns":
-    default:
-      return "-->";
-  }
-}
-
-/** toMermaidSource emits `flowchart LR`; isolated for unit testing. */
-export function toMermaidSource(nodes: BlueprintNode[], edges: BlueprintEdge[]): string {
-  const lines = ["flowchart LR"];
+/**
+ * toMermaidSource emits the flowchart.
+ *
+ * Direction is TB: an architecture reads as a hierarchy top-down, and the dock is a tall
+ * narrow column — LR would push depth into horizontal scrolling.
+ */
+export function toMermaidSource(nodes: ArchNode[], edges: ArchEdge[]): string {
+  const lines = ["flowchart TB"];
   for (const node of nodes) {
     // `:::class` rather than `classDef`: classDef writes fill/stroke inline, which pins
     // the colour and outranks the themeable CSS (and a styleless classDef is a syntax
@@ -311,7 +474,7 @@ export function toMermaidSource(nodes: BlueprintNode[], edges: BlueprintEdge[]):
     lines.push(`  ${node.id}["${mermaidLabel(node.label)}"]:::${node.statusClass}`);
   }
   for (const edge of edges) {
-    lines.push(`  ${edge.from} ${edgeLink(edge.kind)} ${edge.to}`);
+    lines.push(`  ${edge.from} --> ${edge.to}`);
   }
   return lines.join("\n");
 }

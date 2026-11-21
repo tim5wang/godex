@@ -289,12 +289,11 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
         <BlueprintView
           streamTitle={selected!.title}
           delegations={delegations}
-          resources={contextResources}
           sessions={sessions}
           nextActions={selected!.checkpoint.next_actions ?? []}
-          // Clicking a task node opens the board that owns it. The card itself is not
-          // opened from here: its detail (evidence, acceptance) lives in the 委派 board, so
-          // switching there keeps ONE place where a card is read and acted on.
+          // Clicking a task in the module panel opens the board that owns it. The card
+          // itself is not opened from here: its detail (evidence, acceptance) lives in the
+          // 委派 board, so switching there keeps ONE place where a card is read and acted on.
           onOpenCard={() => setSection("delegations")}
           onOpenSession={(sessionId) => void openConversation(sessionId)}
           tr={tr}

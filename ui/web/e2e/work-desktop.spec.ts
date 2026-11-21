@@ -26,7 +26,9 @@ type Card = {
   observed_paths?: string[]; touched_paths?: string[];
   research?: { open_questions?: string[] };
   merge_report?: { conflicts: { path: string; other_card?: string; other_title?: string }[] };
-  executions?: { summary?: string }[];
+  // Executions carry the session/status link the blueprint needs to attribute a worker to
+  // the module whose card it is running.
+  executions?: { summary?: string; session_id?: string; status?: string; host?: { session_id?: string } }[];
 };
 type Event = { id: string; context_id: string; kind: string; title: string; source: string; created_at: string };
 type Delegation = { id: string; request_id: string; card_id: string; project_id: string; title: string; pack: string; state: string; created_at: string };
@@ -1272,16 +1274,18 @@ test("stacks overview sections in one column and folds each one", async ({ page 
   await expect(completed.getByText("补齐评测脚本", { exact: true })).toBeVisible();
 });
 
-test("draws the architecture blueprint and lets the user zoom, pan and focus it", async ({ page }) => {
+test("draws the project architecture, then reveals one module's work on click", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   const seed = seededStore();
-  // Give the delegated card REPORTED paths and a worker session, so the map has a module
-  // layer and a live session to show. Without both, the picture would be two boxes and
-  // the assertions below would pass without proving anything about the layers.
+  // Reported paths give the map its skeleton, and a worker session gives it something to
+  // reveal. Without both, the assertions below could pass on an empty diagram.
   seed.cards["card-1"] = {
     ...seed.cards["card-1"]!,
     status: "in_progress",
     observed_paths: ["internal/plugins/taskboard/ledger.go", "internal/plugins/taskboard/tools.go"],
+    // The run ties the worker session to THIS card's module; without it the session is
+    // deliberately left unclassified rather than guessed onto a module.
+    executions: [{ session_id: "wc-session-1", status: "running" }],
   };
   seed.sessions = { "ctx-1": [
     { id: "link-1", session_id: "wc-session-1", topic: "短句回归排查", role: "worker", created_at: NOW },
@@ -1291,25 +1295,57 @@ test("draws the architecture blueprint and lets the user zoom, pan and focus it"
 
   const viewport = boards(page).locator('[data-testid="wd-blueprint-viewport"]');
   await expect(viewport).toBeVisible();
-  // Pele actually DREW: a real <svg> with node groups inside our viewport. This is the
-  // assertion a container-only change cannot fake — the whole feature is "the graph
-  // renders", and unit tests can only check the source string.
+  // Pele actually DREW: a real <svg> with node groups inside our viewport. A container-only
+  // change cannot fake this, and unit tests only cover the source string.
   await expect(viewport.locator("svg")).toHaveCount(1);
-  await expect(viewport.locator("g.pele-node")).not.toHaveCount(0);
+  const nodes = viewport.locator("g.pele-node");
+  await expect(nodes).not.toHaveCount(0);
+
+  // ARCHITECTURE FIRST: the boxes are modules, and the task title is NOT on the canvas —
+  // it belongs to the panel that opening a module reveals. This is the whole point of the
+  // redesign, and it is what a task-breakdown blueprint got wrong.
+  const panel = boards(page).locator('[data-testid="wd-blueprint-panel"]');
+  await expect(panel).toHaveCount(0);
+  await expect(viewport).not.toContainText("补充发布回滚 Runbook");
 
   // Two files under one directory collapse to ONE module box, so ten files never become
-  // ten nodes. The legend counts the same thing the stream node shows.
+  // ten nodes: only the root + `internal` + `internal/plugins` are drawn.
   await expect(viewport).toHaveAttribute("data-scale", "1.00");
+  await expect(viewport).toHaveAttribute("data-selected", "none");
 
-  // Zoom in: the toolbar is the trackpad-less path, and the transform is the state the
-  // picture actually uses.
+  // Clicking the module box opens its workload. The submodule carries the task, so its
+  // panel must list exactly that task and the session running it.
+  const submodule = viewport.locator('g.pele-node[data-id="m0_0"]');
+  await expect(submodule).toHaveCount(1);
+  await submodule.click({ force: true });
+  await expect(viewport).toHaveAttribute("data-selected", "internal/plugins");
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("补充发布回滚 Runbook");
+  await expect(panel).toContainText("短句回归排查");
+  // Unrelated boxes dim instead of disappearing: the shape of the map must not change
+  // when attention narrows, or the context being read is lost.
+  await expect.poll(async () => viewport.locator("g.pele-node.bp-dimmed").count()).toBeGreaterThan(0);
+  expect(await nodes.count()).toEqual(3);
+
+  // The parent module shows the same work (two zoom levels, not two copies of the data).
+  await viewport.locator('g.pele-node[data-id="m0"]').click({ force: true });
+  await expect(viewport).toHaveAttribute("data-selected", "internal");
+  await expect(panel).toContainText("补充发布回滚 Runbook");
+
+  // Back to the whole map: root is a REAL selection, so clicking it must not be mistaken
+  // for "nothing selected" (that bug made the root node unclickable).
+  await viewport.locator('g.pele-node[data-id="arch"]').click({ force: true });
+  await expect(viewport).toHaveAttribute("data-selected", "root");
+  await expect(panel).toBeVisible();
+  await boards(page).getByRole("button", { name: "返回全局", exact: true }).click();
+  await expect(panel).toHaveCount(0);
+
+  // Zoom in: the toolbar is the trackpad-less path, and the transform is what the picture uses.
   await boards(page).getByRole("button", { name: "放大", exact: true }).click();
-  await expect(viewport).not.toHaveAttribute("data-scale", "1.00");
   const zoomed = await viewport.getAttribute("data-scale");
   expect(Number(zoomed)).toBeGreaterThan(1);
 
-  // Drag to pan: the canvas transform must move. Read the style rather than adding a
-  // test-only attribute, so what is asserted is what the browser renders.
+  // Drag to pan, and the drag must NOT also select whatever it ended over.
   const canvas = viewport.locator(".wd-blueprint-canvas");
   const box = (await viewport.boundingBox())!;
   const beforePan = await canvas.getAttribute("style");
@@ -1318,18 +1354,9 @@ test("draws the architecture blueprint and lets the user zoom, pan and focus it"
   await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2 + 40, { steps: 5 });
   await page.mouse.up();
   await expect.poll(async () => canvas.getAttribute("style")).not.toBe(beforePan);
+  await expect(viewport).toHaveAttribute("data-selected", "none");
 
-  // Focusing one kind dims the others instead of hiding them: the shape of the map must
-  // not change when attention narrows.
-  const nodes = viewport.locator("g.pele-node");
-  const total = await nodes.count();
-  await boards(page).getByRole("button", { name: /任务/ }).first().click();
-  await expect.poll(async () => viewport.locator("g.pele-node.bp-dimmed").count()).toBeGreaterThan(0);
-  // Dimmed, not removed.
-  expect(await nodes.count()).toBe(total);
-
-  // Reset returns the picture to its starting transform, so "reset" can never disagree
-  // with where the map actually is.
+  // Reset returns the picture to its starting transform and clears any selection.
   await boards(page).getByRole("button", { name: "重置视图", exact: true }).click();
   await expect(viewport).toHaveAttribute("data-scale", "1.00");
   await expect(viewport.locator("g.pele-node.bp-dimmed")).toHaveCount(0);

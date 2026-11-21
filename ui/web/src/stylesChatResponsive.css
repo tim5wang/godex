@@ -84,6 +84,18 @@
 
    Both schemes are set here so the canvas stays readable after the dark switch;
    the old hard-coded classDef colours were light-only. */
+/* gx-idle: a module with NO work on it. Muted rather than "pending", because pending
+   would claim queued work that does not exist; the architecture map draws every module it
+   knows about, including the quiet ones. */
+.pele-node.gx-idle rect {
+  fill: transparent;
+  stroke: #d9d9d9;
+  stroke-dasharray: 3 3;
+}
+.pele-node.gx-idle .pele-label {
+  fill: #8c8c8c;
+}
+
 .pele-node.gx-pending rect,
 .pele-node.gx-unknown rect {
   fill: #e8e8e8;

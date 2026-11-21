@@ -1,4 +1,5 @@
-import { Button, Segmented } from "antd";
+import { CodeOutlined } from "@ant-design/icons";
+import { Button, Segmented, Tooltip } from "antd";
 import { useI18n } from "../../../i18n";
 import { APIError, getSnapshot, openSession } from "../../../lib/api";
 import { buildChatRouteForSession } from "../../../lib/chatRoutes";
@@ -53,8 +54,16 @@ export function ChatLeftRail({ controller }: { controller: ChatPageController })
         <div className="chat-v2-left-resize" onPointerDown={controller.beginV2LeftResize} role="separator" aria-label="Resize left panel" />
       ) : null}
       <div className="chat-source-switch" aria-label={t("codex.source")}>
-        <Button size="small" type={!codex ? "primary" : "text"} onClick={() => controller.navigate("/chat")}>{collapsed ? "G" : "Godex"}</Button>
-        <Button size="small" type={codex ? "primary" : "text"} onClick={() => controller.navigate(codexChatRoute("connect", controller.remoteNodeID))}>{collapsed ? "C" : t("codex.native")}</Button>
+        <Tooltip title="Godex">
+          <Button className="chat-source-button" size="small" type="text" data-active={!codex} aria-label={t("codex.openGodex")} onClick={() => controller.navigate("/chat")}>
+            <img className="chat-source-logo" src="/brand/godex-icon.jpg" alt="" />
+          </Button>
+        </Tooltip>
+        <Tooltip title={t("codex.native")}>
+          <Button className="chat-source-button" size="small" type="text" data-active={codex} aria-label={t("codex.openNative")} onClick={() => controller.navigate(codexChatRoute("connect", controller.remoteNodeID))}>
+            <span className="chat-source-logo chat-source-logo-codex" aria-hidden="true"><CodeOutlined /></span>
+          </Button>
+        </Tooltip>
       </div>
       {codex ? <CodexSessionsRail controller={controller} /> : view === "desktop" ? (
         <WorkDesktopRail collapsed={collapsed} viewSwitcher={viewSwitcher} onToggleCollapsed={() => controller.v2ToggleLeft()} activeSessionId={controller.openQuery.data?.session_id ?? ""} />

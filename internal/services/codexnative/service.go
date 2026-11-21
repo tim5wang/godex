@@ -77,8 +77,10 @@ type ThreadPage struct {
 }
 
 type Access struct {
-	Thread          Thread `json:"thread"`
-	LoadedInRuntime bool   `json:"loadedInRuntime"`
+	Thread            Thread `json:"thread"`
+	LoadedInRuntime   bool   `json:"loadedInRuntime"`
+	GodexConnections  int    `json:"godexConnections"`
+	QueueWorkerActive bool   `json:"queueWorkerActive"`
 }
 
 type loadedPage struct {
@@ -140,7 +142,36 @@ func New(opts Options) *Service {
 	if roots := os.Getenv("GODEX_CODEX_WORKSPACE_ROOTS"); roots != "" {
 		opts.WorkspaceRoots = filepath.SplitList(roots)
 	}
+	if len(opts.WorkspaceRoots) == 0 {
+		opts.WorkspaceRoots = defaultWorkspaceRoots()
+	}
 	return &Service{opts: opts, actions: make(map[string]*operation), workers: make(map[string]*queueWorker), done: make(chan struct{})}
+}
+
+// Native Codex history commonly spans several repositories under the user's
+// home directory. Keep the launch directory too, since an explicitly started
+// Godex process may be outside home. The HTTP surface remains node-owner gated.
+func defaultWorkspaceRoots() []string {
+	seen := make(map[string]bool)
+	roots := make([]string, 0, 2)
+	add := func(path string) {
+		path = strings.TrimSpace(path)
+		if path == "" || path == string(filepath.Separator) {
+			return
+		}
+		path = filepath.Clean(path)
+		if !seen[path] {
+			seen[path] = true
+			roots = append(roots, path)
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		add(home)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		add(cwd)
+	}
+	return roots
 }
 
 func (s *Service) dial(ctx context.Context) (rpcTransport, error) {
@@ -360,6 +391,19 @@ func (s *Service) Access(ctx context.Context, id string) (Access, error) {
 		return Access{}, err
 	}
 	result := Access{Thread: thread}
+	// Local subscriptions include browser viewers and the durable queue worker.
+	// They are not the native writer lock: unsubscribe may leave an idle runtime
+	// loaded, and other native clients may still be subscribed independently.
+	c.mu.Lock()
+	for sub := range c.subs {
+		if sub.thread == id {
+			result.GodexConnections++
+		}
+	}
+	c.mu.Unlock()
+	s.mu.Lock()
+	result.QueueWorkerActive = s.workers[id] != nil
+	s.mu.Unlock()
 	params := map[string]any{"limit": 200}
 	seen := make(map[string]bool)
 	for {
@@ -501,7 +545,12 @@ func (s *Service) watch(ctx context.Context, id string, limit int) (Snapshot, <-
 			if watch.refs == 0 {
 				leaveCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				_, _ = c.call(leaveCtx, "thread/unsubscribe", map[string]string{"threadId": id}, nil)
+				var response struct {
+					Status string `json:"status"`
+				}
+				_, err := c.call(leaveCtx, "thread/unsubscribe", map[string]string{"threadId": id}, &response)
+				// Acknowledged unsubscribe is NOT synchronous unload/writer release.
+				logger.Infof("codex native detach: thread=%q status=%q accepted=%t error=%v", id, response.Status, err == nil, err)
 			}
 		})
 	}

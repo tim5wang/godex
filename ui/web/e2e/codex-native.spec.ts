@@ -209,6 +209,56 @@ test("shared view uses native runtime membership and can switch to complete disk
   expect(views).toContain("loaded"); expect(views).toContain("all");
 });
 
+test("native sources use compact logos", async ({ page }) => {
+  await setup(page);
+  await page.goto("/chat/codex/connect?codex_node=local");
+
+  const toggle = page.getByRole("button", { name: "Toggle sidebar", exact: true });
+  await expect(toggle).toBeVisible();
+  if (!await page.getByTestId("codex-sessions").isVisible()) {
+    await toggle.click();
+  }
+  await expect(page.getByTestId("codex-sessions")).toBeVisible();
+  const godexSource = page.getByRole("button", { name: "打开 Godex 会话", exact: true });
+  const nativeSource = page.getByRole("button", { name: "打开 Codex 原生会话", exact: true });
+  await expect(godexSource.locator("img")).toHaveAttribute("src", "/brand/godex-icon.jpg");
+  await expect(nativeSource.locator(".chat-source-logo-codex")).toBeVisible();
+  await expect(godexSource).toHaveCSS("width", "38px");
+});
+
+test("native conversation list has a bounded scrollport and loads later pages near the bottom", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "chromium-desktop", "Desktop-only scrollport regression");
+  await setup(page);
+  const pages: string[] = [];
+  const firstPage = Array.from({ length: 18 }, (_, index) => ({
+    ...thread,
+    id: `native-page-one-${index}`,
+    name: `第一页会话 ${index + 1}`,
+    cwd: "/tmp/godex-playwright",
+  }));
+  const secondPage = [{ ...thread, id: "native-page-two", name: "第二页新会话" }];
+  await page.route("**/api/external/codex/threads?**", (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get("cursor") || "";
+    pages.push(cursor);
+    return route.fulfill({ json: cursor ? { data: secondPage, nextCursor: null } : { data: firstPage, nextCursor: "page-two" } });
+  });
+  await page.goto("/chat/codex/connect?codex_node=local");
+  const list = page.getByTestId("codex-session-list");
+  await expect(list).toHaveCSS("overflow-y", "auto");
+  const bounds = await list.evaluate((element) => ({
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight,
+    viewportHeight: element.ownerDocument.documentElement.clientHeight,
+  }));
+  expect(bounds.clientHeight).toBeGreaterThan(200);
+  expect(bounds.clientHeight).toBeLessThan(bounds.viewportHeight);
+  expect(bounds.scrollHeight).toBeGreaterThan(bounds.clientHeight);
+
+  await list.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect(page.getByText("第二页新会话", { exact: true })).toBeVisible();
+  expect(pages.filter(Boolean)).toEqual(["page-two"]);
+});
+
 test("unloaded history asks for explicit resume instead of claiming a different writer", async ({ page }) => {
   const harness = await setup(page);
   await page.route("**/api/external/codex/threads/native-thread/access", (route) => route.fulfill({ json: { thread: { ...thread, status: { type: "notLoaded" }, canAcceptDirectInput: null }, loadedInRuntime: false } }));
@@ -295,6 +345,110 @@ test("reuses Chat in read-only mode, preserves pre-compaction history and detach
   await expect.poll(() => page.evaluate(() => (window as unknown as { __codexStreams: { closed: number } }).__codexStreams.closed)).toBe(1);
   expect(harness.godexOpens()).toBe(0);
   expect(harness.submissions).toHaveLength(0);
+});
+
+test("leaving collaboration closes the live stream, preserves history and passively checks native unload", async ({ page }) => {
+  const harness = await setup(page);
+  await page.goto("/chat/codex/native-thread?codex_node=local");
+  await loadEarlier(page);
+  await join(page);
+  let loaded = true;
+  let checks = 0;
+  await page.route("**/api/external/codex/threads/native-thread/access", (route) => {
+    checks++;
+    return route.fulfill({ json: { thread, loadedInRuntime: loaded, godexConnections: 0, queueWorkerActive: false } });
+  });
+  await page.getByRole("button", { name: "退出协作", exact: true }).click();
+  await expect(page.locator(".codex-conversation textarea")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "实时查看", exact: true })).toBeVisible();
+  await expect(page.getByText("只读历史 · 不保持实时连接", { exact: true })).toBeVisible();
+  await expect(page.getByText("最早的一条历史消息", { exact: true })).toBeVisible();
+  const status = page.getByTestId("codex-detach-status");
+  await expect(status).toContainText("退订不等于立即解锁");
+  await expect(status).not.toContainText("当前共享运行时已卸载");
+  // At least one timed, read-only refresh occurred without reconnecting SSE.
+  await expect.poll(() => checks).toBeGreaterThan(1);
+  await expect.poll(() => page.evaluate(() => {
+    const streams = (window as unknown as { __codexStreams: { opened: number; closed: number } }).__codexStreams;
+    return { opened: streams.opened, closed: streams.closed };
+  })).toEqual({ opened: 1, closed: 1 });
+  loaded = false;
+  await status.getByRole("button", { name: "检查释放状态", exact: true }).click();
+  await expect(status).toContainText("当前共享运行时已卸载此会话");
+  expect(harness.submissions).toHaveLength(0);
+  expect(harness.settingsUpdates).toHaveLength(0);
+  // Rejoining after exit requires explicit consent and opens a new live stream.
+  await join(page);
+  await expect(status).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __codexStreams: { opened: number } }).__codexStreams.opened)).toBe(2);
+});
+
+for (const scenario of [{ queue: false, count: 2, hint: "Godex 仍有 2 个实时订阅" }, { queue: true, count: 1, hint: "Godex 后台仍在处理已提交的队列" }]) {
+  test(`leaving explains remaining native leases without disconnecting others (queue=${scenario.queue})`, async ({ page }) => {
+    const harness = await setup(page);
+    let mutations = 0;
+    await page.goto("/chat/codex/native-thread?codex_node=local");
+    await join(page);
+    await page.route("**/api/external/codex/**", (route) => {
+      if (route.request().method() !== "GET") mutations++;
+      if (new URL(route.request().url()).pathname.endsWith("/access")) return route.fulfill({ json: { thread, loadedInRuntime: true, godexConnections: scenario.count, queueWorkerActive: scenario.queue } });
+      return route.fallback();
+    });
+    await page.getByRole("button", { name: "退出协作", exact: true }).click();
+    await expect(page.getByTestId("codex-detach-status")).toContainText(scenario.hint);
+    await expect(page.locator(".codex-conversation textarea")).toBeDisabled();
+    expect(mutations).toBe(0);
+    expect(harness.submissions).toHaveLength(0);
+  });
+}
+
+test("leaving waits for a fresh release check and does not replace live text with stale cached history", async ({ page }) => {
+  await setup(page);
+  await page.route("**/api/external/codex/threads/native-thread/access", (route) => route.fulfill({ json: { thread, loadedInRuntime: false } }));
+  await page.goto("/chat/codex/native-thread?codex_node=local");
+  await expect(page.getByText("待载入 · 归属待确认", { exact: true })).toBeVisible();
+  await join(page);
+  await page.evaluate(() => {
+    const streams = (window as unknown as { __codexStreams: { controllers: ReadableStreamDefaultController<Uint8Array>[] } }).__codexStreams;
+    streams.controllers.at(-1)!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ method: "item/agentMessage/delta", params: { threadId: "native-thread", turnId: "native-turn", itemId: "reply", delta: "，最新流式文本" } })}\n\n`));
+  });
+  await expect(page.getByText("正在检查原生任务，最新流式文本", { exact: true })).toBeVisible();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/external/codex/threads/native-thread/access", async (route) => {
+    await gate;
+    await route.fulfill({ json: { thread, loadedInRuntime: true, godexConnections: 0, queueWorkerActive: false } });
+  });
+  await page.route("**/api/external/codex/threads/native-thread/history?**", async (route) => {
+    await gate;
+    await route.abort("failed");
+  });
+  try {
+    // Exit before the 50ms delta batch flushes, to verify the final buffered
+    // text is preserved too. A normal pointer exit is covered above.
+    await page.getByRole("button", { name: "退出协作", exact: true }).evaluate(async (button) => {
+      const streams = (window as unknown as { __codexStreams: { controllers: ReadableStreamDefaultController<Uint8Array>[] } }).__codexStreams;
+      streams.controllers.at(-1)!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ method: "item/agentMessage/delta", params: { threadId: "native-thread", turnId: "native-turn", itemId: "reply", delta: "，退出前尾部" } })}\n\n`));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      (button as HTMLButtonElement).click();
+    });
+    await expect(page.getByTestId("codex-detach-status")).toContainText("尚未确认写锁已释放");
+    await expect(page.getByText("正在检查原生任务，最新流式文本，退出前尾部", { exact: true })).toBeVisible();
+    release();
+    await expect(page.getByTestId("codex-detach-status")).toContainText("退订不等于立即解锁");
+    await expect(page.getByText("正在检查原生任务，最新流式文本，退出前尾部", { exact: true })).toBeVisible();
+  } finally { release(); }
+});
+
+test("English leave collaboration disconnects with localized release feedback", async ({ page }) => {
+  await setup(page, true, undefined, undefined, "en");
+  await page.goto("/chat/codex/native-thread?codex_node=local");
+  await page.getByRole("button", { name: "Join collaboration", exact: true }).click();
+  await page.locator(".ant-modal").getByRole("button", { name: "Join collaboration", exact: true }).click();
+  await expect(page.locator(".codex-conversation textarea")).toBeEnabled();
+  await page.getByRole("button", { name: "Leave collaboration", exact: true }).click();
+  await expect(page.getByTestId("codex-detach-status")).toContainText("Unsubscribing does not mean immediate unlock");
+  await expect(page.getByText("Read-only history · no live connection", { exact: true })).toBeVisible();
 });
 
 test("collaborative input defaults to the native queue and can explicitly steer the fenced turn", async ({ page }) => {

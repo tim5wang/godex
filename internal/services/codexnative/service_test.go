@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -146,6 +147,9 @@ func (f *fakeCodex) serve(conn net.Conn) {
 			if f.missingPage {
 				delete(result.(map[string]any), "initialTurnsPage")
 			}
+		case "thread/unsubscribe":
+			// A successful unsubscribe does not promise synchronous native unload.
+			result = map[string]string{"status": "unsubscribed"}
 		case "thread/turns/list":
 			rpcErr = f.turnsError
 			result = map[string]any{"data": []any{map[string]any{"id": "old", "status": "completed", "items": []any{map[string]any{"type": "userMessage", "id": "u", "content": []any{map[string]string{"type": "text", "text": "original"}}}}}}, "nextCursor": nil}
@@ -235,6 +239,35 @@ func TestReadinessUsesProtocolAndNeverStartsThread(t *testing.T) {
 	}
 	if status := s.Status(testContext(t)); !status.Ready || f.count("initialize") != 1 {
 		t.Fatal("connection was not reused")
+	}
+}
+
+func TestDefaultWorkspaceScopeIncludesHomeAndLaunchDirectory(t *testing.T) {
+	t.Setenv("GODEX_CODEX_WORKSPACE_ROOTS", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeThread := filepath.Join(home, "Documents", "another-project")
+	if err := os.MkdirAll(homeThread, 0755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if strings.HasPrefix(filepath.Clean(outside), filepath.Clean(home)+string(filepath.Separator)) {
+		t.Skip("temporary directory unexpectedly belongs to the test home")
+	}
+
+	s := New(Options{})
+	if !s.allowed(homeThread) {
+		t.Fatalf("home conversation %q was filtered out by roots %v", homeThread, s.opts.WorkspaceRoots)
+	}
+	if !s.allowed(cwd) {
+		t.Fatalf("launch directory %q was filtered out by roots %v", cwd, s.opts.WorkspaceRoots)
+	}
+	if s.allowed(outside) {
+		t.Fatalf("unrelated path %q should remain outside the default scope", outside)
 	}
 }
 
@@ -580,6 +613,85 @@ func TestAccessDoesNotTurnProbeFailureIntoUnloaded(t *testing.T) {
 	if _, err := s.Access(testContext(t), "thread"); err == nil {
 		t.Fatal("failed probe was reported as a known membership state")
 	}
+}
+
+func TestAccessDistinguishesLocalDetachFromNativeUnload(t *testing.T) {
+	f, s := newFakeCodex(t)
+	ctx := testContext(t)
+	_, _, leaveFirst, err := s.Watch(ctx, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, leaveSecond, err := s.Watch(ctx, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, err := s.Access(ctx, "thread")
+	if err != nil || access.GodexConnections != 2 || !access.LoadedInRuntime || access.QueueWorkerActive {
+		t.Fatalf("unexpected connected access: %+v %v", access, err)
+	}
+	leaveFirst()
+	access, err = s.Access(ctx, "thread")
+	if err != nil || access.GodexConnections != 1 || f.count("thread/unsubscribe") != 0 {
+		t.Fatalf("leaving one viewer detached another: %+v %v", access, err)
+	}
+	leaveSecond()
+	access, err = s.Access(ctx, "thread")
+	if err != nil || access.GodexConnections != 0 || !access.LoadedInRuntime || f.count("thread/unsubscribe") != 1 {
+		t.Fatalf("unsubscribe was incorrectly equated with unload: %+v %v", access, err)
+	}
+	// History and release checks must not reacquire the native subscription.
+	if _, err := s.History(ctx, "thread", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.loadedPages = map[string]loadedPage{"": {Data: []string{}}}
+	f.mu.Unlock()
+	access, err = s.Access(ctx, "thread")
+	if err != nil || access.LoadedInRuntime || access.GodexConnections != 0 || f.count("thread/resume") != 1 {
+		t.Fatalf("release check resumed the thread or missed unload: %+v %v", access, err)
+	}
+	for _, method := range []string{"turn/interrupt", "thread/archive", "thread/delete", "thread/fork", "thread/settings/update", "config/value/write"} {
+		if f.count(method) != 0 {
+			t.Fatalf("detach used an unsafe release fallback: %s", method)
+		}
+	}
+}
+
+func TestAccessReportsQueueLeaseAfterViewerLeavesWithoutCancelingTasks(t *testing.T) {
+	f, s := newFakeCodex(t)
+	ctx := testContext(t)
+	f.mu.Lock()
+	f.active = true
+	f.mu.Unlock()
+	_, _, leave, err := s.Watch(ctx, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Submit(ctx, "thread", Action{RequestID: "pending-release-task", Mode: "queue", Text: "later"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool {
+		access, err := s.Access(ctx, "thread")
+		return err == nil && access.GodexConnections == 2 && access.QueueWorkerActive
+	})
+	leave()
+	access, err := s.Access(ctx, "thread")
+	if err != nil || access.GodexConnections != 1 || !access.QueueWorkerActive || f.count("thread/unsubscribe") != 0 || f.count("turn/interrupt") != 0 {
+		t.Fatalf("leaving canceled the dispatcher or hid its lease: %+v %v", access, err)
+	}
+	f.mu.Lock()
+	remaining := len(f.queue)
+	f.queue = nil
+	f.mu.Unlock()
+	if remaining != 1 {
+		t.Fatal("leaving lost submitted native queue entries")
+	}
+	f.event("thread/queue/changed", map[string]string{"threadId": "thread"})
+	eventually(t, func() bool {
+		access, err := s.Access(ctx, "thread")
+		return err == nil && access.GodexConnections == 0 && !access.QueueWorkerActive
+	})
 }
 
 func TestAccessRejectsRepeatingNativeCursor(t *testing.T) {

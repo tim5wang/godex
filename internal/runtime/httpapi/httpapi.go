@@ -173,19 +173,19 @@ func NewHandlerWithDependencies(deps Dependencies) http.Handler {
 		cfg := manager.Current()
 		exec := cfg.Tools.Execution
 		writeJSON(w, http.StatusOK, metaResponse{
-			LeadName:      cfg.LeadName,
-			Model:         cfg.Model,
-			WorkspaceDir:  cfg.WorkspaceDir,
+			LeadName:        cfg.LeadName,
+			Model:           cfg.Model,
+			WorkspaceDir:    cfg.WorkspaceDir,
 			AuthRequired:    strings.TrimSpace(cfg.WebToken) != "",
 			AllowSelfSignup: selfSignupAllowed(manager, r),
-			Version:       version.Current(),
-			ExecutionMode: exec.Mode,
-			SSHTarget:     exec.SSHTarget,
-			SSHWorkspace:  exec.SSHWorkspace,
-			SSHOptions:    exec.SSHOptions,
-			DockerImage:   exec.DockerImage,
-			DockerNetwork: exec.DockerNetwork,
-			VoiceEnabled:  cfg.Media.Audio.VoiceEnabled,
+			Version:         version.Current(),
+			ExecutionMode:   exec.Mode,
+			SSHTarget:       exec.SSHTarget,
+			SSHWorkspace:    exec.SSHWorkspace,
+			SSHOptions:      exec.SSHOptions,
+			DockerImage:     exec.DockerImage,
+			DockerNetwork:   exec.DockerNetwork,
+			VoiceEnabled:    cfg.Media.Audio.VoiceEnabled,
 		})
 	}))
 	// rejectProxiedAnonymous wraps both authenticated surfaces: with no web token
@@ -281,7 +281,7 @@ func NewHandlerWithDependencies(deps Dependencies) http.Handler {
 	registerACPAgentRoutes(mux, service, centerLocal)
 	codexConnector := deps.CodexNative
 	if codexConnector == nil {
-		codexConnector = codexnative.New(codexnative.Options{WorkspaceRoots: []string{manager.Current().WorkspaceDir}})
+		codexConnector = codexnative.New(codexnative.Options{})
 	}
 	registerCodexNativeRoutes(mux, codexConnector, centerLocal)
 	registerSkillRoutes(mux, service, centerLocal)

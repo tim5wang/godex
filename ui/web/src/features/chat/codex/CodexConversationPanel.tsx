@@ -27,6 +27,7 @@ function CodexConversation({ threadId: routeId, token, nodeId, boundNode }: Prop
   const [state, setState] = useState(emptyCodexConversation);
   const [observing, setObserving] = useState(false);
   const [collaborating, setCollaborating] = useState(false);
+  const [detachedAt, setDetachedAt] = useState(0);
   const [connection, setConnection] = useState<"history" | "connecting" | "connected" | "reconnecting">("history");
   const [error, setError] = useState("");
   const [writerConflict, setWriterConflict] = useState(false);
@@ -41,6 +42,7 @@ function CodexConversation({ threadId: routeId, token, nodeId, boundNode }: Prop
   const follow = useRef(true);
   const scrollAnchor = useRef<{ top: number; height: number } | null>(null);
   const mounted = useRef(true);
+  const stopLive = useRef<(() => void) | null>(null);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const status = useQuery({ queryKey: ["codex-status", token, nodeId], queryFn: () => codexStatus(token), retry: false, staleTime: 10_000 });
   // Commands are displayed for the target node's terminal, never executed by UI.
@@ -49,9 +51,17 @@ function CodexConversation({ threadId: routeId, token, nodeId, boundNode }: Prop
   const remoteAddress = quoteShell(`unix://${status.data?.socket || ""}`);
   const sharedCommand = `${executable} --remote ${remoteAddress}`;
   const resumeCommand = `${executable} resume --remote ${remoteAddress} ${quoteShell(threadId)}`;
-  const access = useQuery({ queryKey: ["codex-access", token, nodeId, threadId], queryFn: ({ signal }) => codexAccess(token, threadId, signal), enabled: !!threadId && nodeMatches && !observing && status.data?.ready === true, retry: false, staleTime: 10_000 });
+  const access = useQuery({ queryKey: ["codex-access", token, nodeId, threadId], queryFn: ({ signal }) => codexAccess(token, threadId, signal), enabled: !!threadId && nodeMatches && !observing && status.data?.ready === true, retry: false, staleTime: 10_000,
+    // SSE teardown and native idle unload are asynchronous. Check passively for
+    // a bounded period; never resume in order to test whether release worked.
+    refetchInterval: (query) => detachedAt && !observing && Date.now() - detachedAt < 90_000 && !query.state.error && query.state.data?.loadedInRuntime ? 2000 : false,
+  });
   const history = useQuery({ queryKey: ["codex-history", token, nodeId, threadId], queryFn: ({ signal }) => codexHistory(token, threadId, "", signal), enabled: !!threadId && nodeMatches && !observing && status.data?.ready === true, retry: false });
-  useEffect(() => { if (history.data && !observing) setState((current) => hydrateCodex(current, history.data)); }, [history.data, observing]);
+  useEffect(() => {
+    // Leaving a live view must not replace its latest text with cached history
+    // from before joining while the fresh, read-only history request is pending.
+    if (history.data && !observing && (!detachedAt || history.dataUpdatedAt >= detachedAt)) setState((current) => hydrateCodex(current, history.data));
+  }, [history.data, history.dataUpdatedAt, observing, detachedAt]);
   const queue = useQuery({ queryKey: ["codex-queue", token, nodeId, threadId], queryFn: () => codexQueue(token, threadId), enabled: !!threadId && nodeMatches && connection === "connected", retry: false });
   const refreshQueue = useCallback(() => { void queryClient.invalidateQueries({ queryKey: ["codex-queue", token, nodeId, threadId] }); }, [queryClient, token, nodeId, threadId]);
 
@@ -63,6 +73,8 @@ function CodexConversation({ threadId: routeId, token, nodeId, boundNode }: Prop
     let failures = 0;
     let pending: CodexEvent[] = [];
     const flush = () => { flushTimer = undefined; const events = pending; pending = []; if (!abort.signal.aborted) setState((current) => events.reduce(reduceCodexEvent, current)); };
+    const stop = () => { clearTimeout(flushTimer); flush(); abort.abort(); };
+    stopLive.current = stop;
     const connect = async () => {
       setConnection(failures ? "reconnecting" : "connecting");
       try {
@@ -91,7 +103,7 @@ function CodexConversation({ threadId: routeId, token, nodeId, boundNode }: Prop
       }
     };
     void connect();
-    return () => { abort.abort(); clearTimeout(retryTimer); clearTimeout(flushTimer); pending = []; };
+    return () => { abort.abort(); if (stopLive.current === stop) stopLive.current = null; clearTimeout(retryTimer); clearTimeout(flushTimer); pending = []; };
   }, [observing, threadId, nodeMatches, token, refreshQueue]);
 
   const items = useMemo(() => codexFeedItems(state.turns, expanded, locale), [state.turns, expanded, locale]);
@@ -106,12 +118,22 @@ function CodexConversation({ threadId: routeId, token, nodeId, boundNode }: Prop
   const connected = observing && connection === "connected";
   const writable = collaborating && connected && !uncertain && !busy && queue.isSuccess && state.thread?.canAcceptDirectInput !== false;
   const directInputBlocked = (connected ? state.thread : access.data?.thread)?.canAcceptDirectInput === false;
+  const detachMessage = access.error ? "codex.detachUnknown" : access.dataUpdatedAt < detachedAt ? "codex.detachChecking"
+    : access.data?.queueWorkerActive ? "codex.detachQueueActive" : (access.data?.godexConnections ?? 0) > 0 ? "codex.detachOtherViewers"
+    : access.data?.loadedInRuntime === false ? "codex.detachUnloaded" : "codex.detachRuntimeLoaded";
   const remember = (id: string) => { setUncertain(id); try { if (id) localStorage.setItem(receiptKey, id); else localStorage.removeItem(receiptKey); } catch { /* storage disabled */ } };
 
   const beginObservation = (collaborate: boolean) => {
     // Do not download/render a second history response after live hydration.
     void queryClient.cancelQueries({ queryKey: ["codex-history", token, nodeId, threadId] });
-    setWriterConflict(false); setCollaborating(collaborate); setConnection("connecting"); setObserving(true);
+    setDetachedAt(0); setWriterConflict(false); setCollaborating(collaborate); setConnection("connecting"); setObserving(true);
+  };
+  const endObservation = () => {
+    // Returning to history must also drop this viewer's native subscription,
+    // not merely disable the composer while retaining a writer-owning runtime.
+    stopLive.current?.();
+    setObserving(false); setCollaborating(false); setConnection("history"); setDetachedAt(Date.now());
+    void queryClient.invalidateQueries({ queryKey: ["codex-access", token, nodeId, threadId] });
   };
   const requestConnection = async (collaborate: boolean) => {
     if (checkingAccess || !nodeMatches) return;
@@ -206,12 +228,18 @@ function CodexConversation({ threadId: routeId, token, nodeId, boundNode }: Prop
         <Space wrap>
           <Badge status={connected ? "success" : observing ? "processing" : "default"} text={t(connected ? running ? "codex.running" : "codex.connected" : observing ? connection === "connecting" ? "codex.connecting" : "codex.reconnecting" : "codex.historySnapshot")} />
           {connected || access.data ? <Tag color={writerConflict ? "warning" : connected || access.data?.loadedInRuntime ? "green" : "default"}>{t(writerConflict ? "codex.otherRuntime" : connected || access.data?.loadedInRuntime ? "codex.loaded" : "codex.unloaded")}</Tag> : null}
-          {!observing ? <Button key="observe" aria-label={t("codex.observe")} disabled={writerConflict} loading={checkingAccess} onClick={() => void requestConnection(false)}>{t("codex.observe")}</Button> : <Button key="disconnect" aria-label={t("codex.disconnect")} onClick={() => { setObserving(false); setCollaborating(false); setConnection("history"); void access.refetch(); }}>{t("codex.disconnect")}</Button>}
-          {!collaborating ? <Button key="join" aria-label={t("codex.join")} type="primary" disabled={writerConflict || directInputBlocked} loading={checkingAccess} onClick={() => void requestConnection(true)}>{t("codex.join")}</Button> : <Button key="read-only" aria-label={t("codex.readOnly")} onClick={() => setCollaborating(false)}>{t("codex.readOnly")}</Button>}
+          {!observing ? <Button key="observe" aria-label={t("codex.observe")} title={t("codex.observeHint")} disabled={writerConflict} loading={checkingAccess} onClick={() => void requestConnection(false)}>{t("codex.observe")}</Button> : <Button key="disconnect" aria-label={t("codex.disconnect")} title={t("codex.leaveHint")} onClick={endObservation}>{t("codex.disconnect")}</Button>}
+          {!collaborating ? <Button key="join" aria-label={t("codex.join")} type="primary" disabled={writerConflict || directInputBlocked} loading={checkingAccess} onClick={() => void requestConnection(true)}>{t("codex.join")}</Button> : <Button key="read-only" aria-label={t("codex.readOnly")} title={t("codex.leaveHint")} onClick={endObservation}>{t("codex.readOnly")}</Button>}
           <Button onClick={() => Modal.info({ title: t("codex.nativeGuideTitle"), okText: t("codex.close"), content: <><p>{t("codex.nativeGuideDescription")}</p><Typography.Paragraph code copyable>{resumeCommand}</Typography.Paragraph><p>{t("codex.releaseHint")}</p></> })}>{t("codex.nativeGuide")}</Button>
           {collaborating && activeTurn ? <Button danger disabled={!connected || busy} onClick={() => void action(() => driver.interrupt(activeTurn.id))}>{t("codex.stop")}</Button> : null}
         </Space>
       </div>
+      {detachedAt && !observing ? <Alert className="codex-alert" data-testid="codex-detach-status" showIcon type={access.error || (access.data?.godexConnections ?? 0) > 0 || access.data?.queueWorkerActive ? "warning" : "info"}
+        title={t("codex.detached")}
+        description={<>
+          <div>{t(detachMessage, { count: access.data?.godexConnections ?? 0 })}</div>
+          <Button size="small" type="link" loading={access.isFetching} onClick={() => void access.refetch()}>{t("codex.checkRelease")}</Button>
+        </>} /> : null}
       {directInputBlocked ? <Alert className="codex-alert" type="info" title={t("codex.directInputBlocked")} /> : null}
       {access.error && !observing ? <Alert className="codex-alert" type="warning" title={t("codex.unknownOwner")} description={access.error.message} /> : null}
       {writerConflict ? <Alert className="codex-alert codex-writer-conflict" type="warning" showIcon title={t("codex.writerConflict")} description={<>
@@ -238,7 +266,7 @@ function CodexConversation({ threadId: routeId, token, nodeId, boundNode }: Prop
       <div className="chat-composer-area codex-composer-area">
         <CodexModelSettings token={token} nodeId={nodeId} thread={state.thread} enabled={nodeMatches && status.data?.ready === true} writable={collaborating && connected && !uncertain && !busy && !directInputBlocked} onUpdated={(thread) => setState((current) => ({ ...current, thread: current.thread ? { ...current.thread, model: thread.model, reasoningEffort: thread.reasoningEffort } : thread }))} onBusyChange={setBusy} />
         {queue.data?.data.length ? <div className="chat-queued-strip"><Typography.Text>{t("codex.queued", { count: queue.data.data.length })}</Typography.Text>{queue.data.data.map((entry) => <Typography.Paragraph key={entry.id} ellipsis={{ rows: 1 }}>{entry.input.map((block) => block.text || "").join(" ")}</Typography.Paragraph>)}{collaborating && !running ? <Button size="small" disabled={!connected || busy} onClick={() => void action(() => codexStartQueue(token, threadId))}>{t("codex.startNext")}</Button> : null}</div> : null}
-        <Space className="codex-composer-mode" wrap><Typography.Text type="secondary">{t(collaborating ? "codex.collaborationMode" : "codex.readOnlyMode")}</Typography.Text>{running ? <Select size="small" aria-label={t("codex.sendMode")} value={mode} onChange={setMode} options={[{ value: "queue", label: t("codex.queueMode") }, { value: "steer", label: t("codex.steerMode") }]} /> : null}</Space>
+        <Space className="codex-composer-mode" wrap><Typography.Text type="secondary">{t(collaborating ? "codex.collaborationMode" : observing ? "codex.readOnlyMode" : "codex.historyMode")}</Typography.Text>{running ? <Select size="small" aria-label={t("codex.sendMode")} value={mode} onChange={setMode} options={[{ value: "queue", label: t("codex.queueMode") }, { value: "steer", label: t("codex.steerMode") }]} /> : null}</Space>
         <Composer disabled={!writable} allowAttachments={driver.capabilities.attachments} placeholder={t(running && mode === "queue" ? "codex.queuePlaceholder" : "codex.placeholder")} draftScope={`codex:${nodeId || "local"}:${threadId}`} onSubmit={driver.submit} />
       </div>
     </div>

@@ -12,7 +12,7 @@ export interface CodexThread {
 export interface CodexPage<T> { data: T[]; nextCursor: string | null }
 export interface CodexApproval { id: string; method: string; params: Record<string, unknown> }
 export interface CodexSnapshot { thread: CodexThread; turns: CodexPage<CodexTurn>; sequence: number; approvals: CodexApproval[] }
-export interface CodexAccess { thread: CodexThread; loadedInRuntime: boolean }
+export interface CodexAccess { thread: CodexThread; loadedInRuntime: boolean; godexConnections?: number; queueWorkerActive?: boolean }
 export interface CodexEvent { method: string; params: Record<string, unknown>; sequence?: number }
 export interface CodexStatus { ready: boolean; reason?: string; executable?: string; socket: string; workspaceRoots: string[] }
 export interface CodexQueuedInput { id: string; clientUserMessageId: string; input: Array<{ type: string; text?: string }> }

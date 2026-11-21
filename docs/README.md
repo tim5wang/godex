@@ -56,7 +56,7 @@
 | [taskboard-plugin-design.md](./taskboard-plugin-design.md) | taskboard 插件设计与实现参照：核心看板、模板执行/PJM、协作与 reconcile 分文档演进 | baseline 已实现，剩余项查功能矩阵 |
 | [taskboard-collaboration-design.md](./taskboard-collaboration-design.md) | research 传递与路径冲突四闸门 baseline；依赖拓扑/经验回流仍 Planned | Active / Partial（2026-08-31 核对） |
 | [taskboard-reconcile-design.md](./taskboard-reconcile-design.md) | 手动 reconcile P0 已实现；自动调度、历史、dry-run/auto-recover 仍 Planned | Active / Partial（2026-08-31 核对） |
-| [work-context-desktop-design.md](./work-context-desktop-design.md) | 长期工作主线、工作桌面与委派/记忆治理完整方案，SQLite 优先与 PG 迁移边界；工作桌面已并入聊天页左侧视图切换（不再有独立路由） | Draft / UI Prototype（WD0）；后端持久化与真实委派尚未接通 |
+| [work-context-desktop-design.md](./work-context-desktop-design.md) | 聊天内工作桌面、持久工作主线、委派与记忆治理 | Implemented baseline；个人 SQLite、委派执行会话绑定、事件下钻与架构声明已落地，团队共享仍待评估 |
 | [agent-role-and-bundle-design.md](./agent-role-and-bundle-design.md) | AgentTemplate 人才市场、对话/TaskBoard/Biz/PJM 多入口设计与实现映射 | M1–M3、M4 P1、M5 P1–P3 已落地 |
 | [per-session-workspace-plan.md](./per-session-workspace-plan.md) | Per-Session 工作目录（已实施 2026-07-31） | |
 | [self-knowledge-design.md](./self-knowledge-design.md) | 自我认知：功能点以 `// godex-feature:` 注释为单一事实源，go:generate 提取编译进二进制，`godex_docs` 工具 / `godex docs` CLI 自查 | Implemented（v1.4 落地，40 个功能点覆盖 README 全部核心特性） |
@@ -81,6 +81,8 @@
 
 | 文档 | 内容 | 备注 |
 |------|------|------|
+| [godex-architecture-governance.md](./godex-architecture-governance.md) | 会话级 Agent 治理、交付、多 Agent、gmem、跨节点和 Go 包的演进计划 | Planned；以 `8d7d640` 为源码与验证基线 |
+| [godex-architecture-governance-backlog.md](./godex-architecture-governance-backlog.md) | 架构治理的任务依赖、代码范围、验收和回退 | Planned；从 A01 修复已有门禁开始 |
 | [research_of_dsh_for_godex_optimize.md](./research_of_dsh_for_godex_optimize.md) | DSH/Cordis → pluginrt/toolruntime/WASM/ACP 演进记录 | 阶段 0/A/B 与 P1–P4 已落地，C 为 MVP/演进 |
 | [p3-foundations-design.md](./p3-foundations-design.md) | Flow 画布、执行可观测性、节点库与运行时上下文的前置设计 | Draft；落地情况以功能矩阵与源码为准 |
 | [work-context-attention-economics.md](./work-context-attention-economics.md) | 工作桌面的注意力经济学：三种实践（桌面/看板/Agent Team）的成本坐标系、现有实现的杠杆缺口（收件箱不完整/缺杠杆排序/无动词/无配额）、L1-L5 增强方案与分期门禁 | Partial（2026-11-07）；§3 为代码实证基线，AE1（收件箱完整化+合批+杠杆排序）已实施见 §6.1，AE2–AE5 已实施见 §6.4–§6.6 |

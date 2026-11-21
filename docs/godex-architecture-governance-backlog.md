@@ -1,0 +1,204 @@
+# GoDex 架构治理实施任务
+
+> 状态：Planned
+> 设计与源码依据见 [架构治理与演进计划](./godex-architecture-governance.md)
+> 所有任务以独立 PR 为交付单位。编号用于建立任务依赖和复验记录。
+
+## 1. 基线和执行方式
+
+### 初始实测
+
+| 项目 | 2026-11-22 GoDex 基线 `8d7d640` |
+| --- | --- |
+| Go 测试 | Go 1.26.4，darwin/arm64。`go test -p 4 ./... -count=1` 退出码 1，唯一失败为 `TestGoFunctionComplexityBudget`，`internal/services/backend/work_context.go:Service.DelegateWork` 复杂度 41，限制 40。Agent、HTTP API、backend、Memory、WorkContext、ToolRuntime、Taskboard 测试通过。以后使用 Makefile 的显式包集，避免本地忽略目录下的 fixture 被 `./...` 纳入。 |
+| Web | `corepack pnpm run typecheck` 通过。`corepack pnpm exec vitest run --maxWorkers=4` 通过，69 文件、727 测试。 |
+| 工作桌面浏览器回归 | `CI=1 corepack pnpm exec playwright test e2e/work-desktop.spec.ts --project=chromium-desktop --reporter=line` 通过，56 项。使用 spec 内的模拟后端。 |
+| Go 静态检查 | `go vet ./cmd/... ./examples/... ./internal/...` 通过。 |
+| 文档 | 规范化已有 `codex-cache.md` 状态行后，`make docs-check` 和 `make docs-build` 通过。 |
+| 可执行文件 | `CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' ./cmd/godex` 的本机临时产物 78,557,250 字节，`--help` 正常。使用本地现有的嵌入 UI，这是本机对照值。正式基线用全新 Web build 和各平台 release 产物记录。 |
+| gmem 基线 `34d58e4` | `go test -p 4 ./memory ./recall ./sqlite ./ops -count=1` 通过。把 GoDex 的 `go.mod`/`go.sum` 复制到临时目录并替换到本地 gmem 后，这四个包在 GoDex 选定的 `modernc.org/sqlite v1.49.1` 下也通过。`memory` facade 无同目录测试，GoDex 的宿主集成仍需 fixture。 |
+| 待采集 | Provider 请求逐段 token、实际缓存用量、真实渠道长度分布、冷启动 RSS/耗时、全平台包大小、生产节点 RTT。 |
+
+### 派发和合并
+
+- 有 Go 或产品实现的任务从当前通过其前置任务的基线开分支。每次仅派发一个任务，向实施模型提供本任务、相关架构段落、指定的源码入口、通过条件及上游合约。若预定文件正在被另一个任务修改，先落契约再分派，或按表中建议串行。
+- 任务标注 S（一个局部用例与测试）、M（一个边界内的纵切）、L（含实验或迁移的里程碑）。L 为派发顺序容器，其中子任务分别开 PR。测试优先 fake clock、fake provider、临时 SQLite 和内存事件流。实机、真实 Provider、历史副本验证用单独记录。
+- 每个 PR 提交范围、行为变化、fixture、定向测试命令与结果、预期故障和回退路径。接口或持久化改动同时提交兼容回放。先用现有特性开关、部署配置或版本化适配；任何新开关应有清理任务。
+- 基线恢复后按受影响的入口跑定向测试，合并到阶段分支前跑 `make verify`。涉及跨进程、取消、异步写入及迁移时再跑相应 package 的 race 测试。涉及 Web 行为时用指定 Playwright spec，涉及发布时在临时 `DIST_DIR` 验证归档和可运行平台 smoke。
+- 低成本模型适合处理 fixture、单 adapter、UI 映射、旧调用迁移和数据转换。会话身份、授权、gmem 切写和跨节点 lease 的 PR 保留人工或更强模型的边界复核。优先由自动检查判定行为，线上样本只用于离线结果不足的指标。
+- 模型任务回执固定为五项：实现的任务 ID、实际改动文件、行为或持久化契约变化、验证命令及退出结果、可回退的动作。发现设计需要改变资源权限或写入语义时，附最小反例和受影响入口，供契约评审。
+
+### 依赖与并行顺序
+
+| 批次 | 首次按顺序派发 | 可并行任务 |
+| --- | --- | --- |
+| M0 | A01 → A02 | A03 与 A01 可并行，A04 从 A01 后开始 |
+| M1 | B01 → B02 → B03 → B04 → B05 | B06 在 B03 后可与 B04 并行，B05c 等 B06。B05 与 C02 都改桌面 Web 时串行 |
+| M2 | C01 → R02 → C02 → C03 | R01 在 A03 后可做，R02 等 R01 和 C01。C02 后 C04、C05 可分派 |
+| M3 | G01 → G02 → G03 → G04 | N01 在 B01 和 B02 后可设计，N02 在 N01 后按 Provider、工具顺序。G03 需 M1 的分区授权和观测。 |
+| M4 | P01 → P02，G05 前要过回退窗口 | P01 可在 A04 后试验。稳定发布等 turn 契约与产品纵切通过。C06 在数字员工 MVP 和跨节点试点之后按数据决定。 |
+
+下文每项列出开始所需的额外依赖。互相独立的实现与迁移共用同一份 harness、Principal 与交付契约。
+
+## 2. M0 基线与代码边界
+
+### A01 复杂度门禁与桌面委派回归 · S
+
+- [ ] 在 `internal/services/backend/work_context.go` 定位 `DelegateWork`，从已存在的职责边界提取一段校验或组装。先记录授权、重试、目录继承、冲突和卡片预留的执行顺序。加最小遗漏回归，保持旧错误类型和稳定 request ID。
+- 验收 `go test ./internal/architecture -count=1` 以及 `go test ./internal/services/backend -run 'Test(DelegateWork|WorkCollaborationDelegatesAndBindsWorker)' -count=1`。复杂度在 40 内且例外数量持平或减少。回退以独立 PR revert 完成。
+
+### A02 会话兼容回放与依赖检查 · M
+
+- [ ] 在 `backend`、`sessionstore`、`httpapi` 的现有测试留一套可跟踪 JSON 与 SQLite fixture。覆盖老 manifest、fork、活跃 turn 重放、待审批恢复、cancel、工具回执、附件和相同事件的去重。记录测试引用 ID 和后台完成时序。
+- [ ] 在 `internal/architecture/imports_test.go` 扩展可机器验证的依赖规则。优先新增中立契约和已迁移服务的约束。按具体 import path 标注有清理任务的存量例外。禁止新 feature 绕过会话和授权操作端口。
+- 验收 `go test ./internal/architecture ./internal/sessionstore ./internal/services/backend ./internal/runtime/httpapi -count=1`。同 fixture 两个存储后端的 observable snapshot 语义一致。回退移除新门禁及 fixtures，以支持旧分支交接。
+
+### A03 记录可复现的上下文、交付和发布基线 · M
+
+- [ ] 复用 `internal/core/llmcapture` 的请求指纹和前缀差异、`internal/agent/cache_stats.go` 的 usage。用单轮、20 轮稳定历史、高频进展、切 bundle 及 compaction fixture 报告 schema/系统/动态尾部 token、共享前缀、provider cache-read / input、总 token、首字延迟和完成率。按冷/热、模型与端点分组，用合成数据。 [现有诊断](./codex-cache.md)
+- [ ] 记录 Web/Wear/IM 文本预算样例，统计前端首次载入压缩体积。由相同提交和同一 Web 资产运行 release，测平台归档、实际二进制和空状态启动。固定 Go/pnpm 版本和命令。
+- 验收可用同一 fixture 重跑，并有可比的计量口径。真实模型样本需注明 Provider 缓存能力、请求参数和样本数。参考命令 `make web-bundle-check` 与 `make release DIST_DIR="$(mktemp -d)"`。回退使用现有 usage 和 release 检查。
+
+### A04 缩小 Serve 装配面 · M
+
+- [ ] 从 `cmd/godex/main.go` 迁移一组同生命周期装配至 `internal/app`，建议先节点 registry/relay 接线或 work-context 相关装配。每个 PR 只移一组，延用构造器和 close 顺序。先画清谁建立、谁持有、谁停止。
+- 验收 `go test ./cmd/godex ./internal/app ./internal/runtime/httpapi ./internal/services/relay -count=1`，二进制 `--help`、本地临时配置 serve smoke，确认钩子不会双注册。回退恢复原装配调用。
+
+## 3. M1 会话级运行时治理
+
+### B01 会话引用与 turn 入口收口 · M
+
+- [ ] 在 `internal/services/backend` 固化 SessionRef、TurnOptions、identity/entrypoint 的来源以及 replay cursor。为 HTTP 和 TUI 提供同一个会话应用入口。把 `finishAgentTurnLocked` 中一组独立的副作用迁至适合的职责内，以现有协议事件和持久化方式承载。
+- 验收用两个客户端打开同一 owner session，发起、查看回放、恢复和取消。跨 owner、失效授权、过期 cursor 都有确定结果。A02 fixture 继续过。回退切回兼容 facade 和旧 locator。
+
+### B02 统一授权操作和审计 · M
+
+- [ ] 在 `internal/core/identity`、`internal/runtime/httpapi` 和 `backend` 定义源自可信上下文的 Actor、Action、Resource、Revision、Decision。首版注册桌面架构读取、预览、提交、撤回，贯穿 HTTP 与模型调用。命令提交验证预览绑定、当前 ACL、版本和幂等键。
+- 验收同会话分别用 owner、同租户其他用户、跨租户、只读设备、lead、worker、过期 grant、错误 node 模拟。不同入口响应语义一致。拒绝后数据库、日志和事件无非预期副作用。运行 `go test ./internal/core/identity ./internal/runtime/httpapi ./internal/services/backend -count=1`。回退关闭新动作注册，旧 HTTP 写路由继续可用。
+
+### B03 会话 Overlay 和按动作投影 · M
+
+- [ ] 在 `agent/session_template.go`、`toolruntime`、`tools/tool_exchange.go` 和 `backend` 复用现有激活能力。先在 fake caller 上实现“发现 → 获取短 schema → 执行 → 按 TTL 回收”。写入覆盖项、当前版本、来源、有效期与审计引用。解析时保留模板 exact 集和旧 `tool_exchange` 行为。
+- 验收模板未许可不显示或执行目标能力。同一会话可启用、禁用、撤销、重开后恢复；另一会话不继承。加载一项时仅对应 schema 进入模型请求。现有 Job/Taskboard 的直接激活路径有针对性覆盖，进入新操作的执行时鉴权不因旧激活方式改变。测试 `go test ./internal/toolruntime ./internal/tools ./internal/agent/... ./internal/services/backend -count=1`。回退禁用投影，将旧 bundle 恢复为来源。
+
+### B04 工作桌面架构操作纵切 · M
+
+- [ ] 在 `core/workcontext/architecture.go` 和 `routes_work_contexts.go` 接 B02/B03。把 PUT 请求转接到同一服务并保持响应形状。给 Web 和新客户端加 `If-Match` 或等价字段，连同 Agent 写入一起进行原子版本比较。旧客户端的无条件 PUT 兼容只在过渡期开放，并单独计量。保存可定位 revision 和撤回补偿，复用现有架构节点校验。
+- 验收 Agent 只在当前授权桌面做读取、预览和更新。Web 刷新显示同一 revision。并行编辑会有一方看到冲突，旧版本可通过一次补偿恢复，journal 重放仍能定位修改。运行 `go test ./internal/core/workcontext ./internal/services/backend ./internal/runtime/httpapi -count=1` 和 `cd ui/web && corepack pnpm exec playwright test e2e/work-desktop.spec.ts`。回退保留旧读写格式和已写 revision，撤下新工具入口。
+
+### B05 扩展治理动作 · L
+
+- [ ] **B05a** 在 `backend/work_context_tool.go`、`routes_work_contexts.go` 接上创建桌面草稿、核准创建和绑定。对未绑定 session 提供可发现但权限受限的引导入口。
+- [ ] **B05b** 在 `internal/plugins/taskboard` 和 `backend/taskboard_executor.go` 按动作暴露读卡、预览委派和启动。用同一策略约束 actor 与 card/desktop，卡片人工验收职责继续由人持有。
+- [ ] **B05c** 在 `core/templates`、`session_template.go`、既有模板 HTTP handler 中支持 Agent 创建/修改模板草稿和申请生效。校验 schema revision、模型、Skill、工具与 ACP 内核。模板不授予额外工具权限，生效前比较变更。
+- [ ] **B05d** 建立用户入口与 Agent 授权动作的清单。按资源分批从现有 Web route、slash commands 和 tools 出发，标明每项已支持、待接入、仅人类可做的权限理由及验证入口。优先覆盖桌面、看板、模板、附件交付、MCP/Skill 与会话设置。新增动作时同步更新清单、schema 和访问矩阵。
+- B05a–c 分别验收 P0 权限矩阵、失败/重复提交、重启、同入口重放与旧 API 兼容。B05d 逐项关联 handler/工具和至少一条测试，给剩余可委托用例预留独立任务。只在工具目录或 catalog 已注册能力内提供动作。回退关闭各自注册项，草稿可继续由原客户端读取。依赖 B04，B05c 同时依赖 B06。
+
+### B06 Harness 能力与恢复合同 · M
+
+- [ ] 在 `internal/agent/harness.go`、`acp_harness.go`、`session_template.go` 及 backend turn 入口，固定 engine 选择、旧 fallback、engine session ID 和能力握手。保留独立 Codex 原生 connector，若桌面要关联它，用显式来源引用。用内建和 fake ACP 实现覆盖恢复、取消、审批及产物差异。
+- 验收旧 session 能恢复，未知请求和不支持的能力在开始前可解释，已撤销的权限在恢复路径不生效。 `go test ./internal/agent ./internal/services/backend ./internal/acp/server -count=1`。回退使用原 resolver，保留既有 engine ID。
+
+## 4. M2 交付、并行与数字员工
+
+### C01 最终交付与事件投影 · M
+
+- [ ] 在 `internal/domain/events`、`backend/turn.go`、`httpapi` 及 Web timeline adapter 添加可持久化的 delivery 记录及兼容投影。先用现有文本、工具、审批、附件和错误事件派生，逐步让 Harness 显式发出完成项。按事件类型和入口权限投影，内部诊断通过单独授权的调试入口读取。
+- 验收流式、重连和刷新选中同一最终交付，最后一个工具调用或短尾注不会替换正文，老数据还能展示。失败保留具体阻塞和现成产物。B01、A02 通过后开工。回退为现有 timeline 展示，并保留可忽略的扩展事件。
+
+### R01 性能 fixture 和前缀收敛 · M
+
+- [ ] 以 A03 的捕获和 `agent/context.go`、`system_prompt_dynamic.go`、`cache_stats.go` 为起点，固定 section/schema 顺序，对每次变化标记原因。把按轮变化且语义允许的内容放入动态尾部，减少 Tool/Skill catalog 重复说明。保持 compaction 和模型输入语义。
+- 验收 stable fixture 连续 20 轮的稳定前缀相同，重放不改变序列化顺序，角色/工具可用性变化有明确指纹。B03 接入后测 1 次按动作加载与回收。初始目标为有代表性的 fixture 中工具 schema 与 catalog token 合计中位数下降至少 25%，无授权误回归，任务通过率不降。真实缓存 hit rate 按 Provider 单独比较。回退用旧上下文组装器或关闭单项节策略。
+
+### R02 场景化回复和渠道适配 · M
+
+- [ ] 在 `backend/helpers.go`、`internal/domain/automation`、`runtime/channels`、`runtime/cron`、Wear HTTP 和 Web/TUI 展示处增加 reply policy。先接 Web 与 Wear，再接 IM/TUI/cron。策略包括详略、适用范围、可见媒体和完整内容获取路径。状态反馈与最终交付使用不同的呈现规则。
+- 验收用中文与混合文本 fixture。试行预算 Wear 首屏摘要 120 中文字符、IM 首段 300、Web/TUI 由用户指定或继续展开。超过预算保留摘要与有授权的详情链接，审批、安全提示和错误关键信息完整。用户明确要求详尽时，Web/TUI 可呈现完整正文。A03 后按实机、字符与渠道协议调整。回退以渠道开关恢复旧渲染。
+
+### C02 结构化交付与桌面交互 · M
+
+- [ ] Web `features/workdesktop` 先将 B04 的架构变更附到一条有版本的交付卡，再试用受限表单或表格。复用内部附件、`ui_card` 及组件。对照 AG-UI 的事件映射与 A2UI 的 schema，适配实现和版本放在展示边缘。
+- 验收合法组件渲染、未知组件退化为纯文本摘要、读者可从分片事件重放，表单动作检查 scope/schema/revision 并幂等。服务端给出可以访问的证据链接。Web 单测与桌面 Playwright 通过，Wear/IM 用项目内适配 fixture 对照。回退撤下 renderer 注册，保留摘要和附件。
+
+### C03 单次可恢复委派 · M
+
+- [ ] 在 `workerruntime/types.go`、本地实现、 `backend/taskboard_executor.go` 和 WorkContext 委派处先做一条稳定的 `context → card → execution → session/job → delivery` 路径。沿现有 durable store 加幂等请求、attempt、取消/预算和回执处理。选择 Taskboard 执行器作为首接入端，现有 worker sessions 兼容。
+- 验收重复触发只有一个有效执行，进程崩溃后找到已完成的回执，取消后迟到结果不能推进状态，同一工作区冲突可见，人工验收后才完成卡片。 `go test ./internal/workerruntime ./internal/plugins/taskboard ./internal/services/backend ./internal/agent -count=1` 加定向 race。依赖 B02/B06/C01，可和 R02 并行。回退关闭新适配，保留已落账 job/执行引用。
+
+### C04 具名数字员工 MVP · M
+
+- [ ] 复用 `core/templates`、WorkContext、 `runtime/cron` 和 C03。持久化员工 ID、拥有者、模板引用、交付位置、可用动作、停用状态和预算。先交付一个已绑定桌面的员工，可手动和受控定时执行同类任务。终态由 C01 交付，卡片人工验收复用现有流程。
+- 验收两次触发共享身份而各有 run ID，触发幂等，达到预算或停用后不启动新工作，审批后可续跑，平台未授权无法读或触发，消息退回原入口或已配置工作桌面。以 fake 调度器跑 e2e，依赖 C02/C03。回退停止或禁用员工触发，不删除历史与任务。
+
+### C05 FlowSession 与 LongTask 接收统一交付 · M
+
+- [ ] 先将 `flow_session_runtime.go` 映射到 C01/C03 的执行引用与取消结果，再按同一记录接 LongTask。优先保留各自业务状态与 scheduler。引入公共预算计量和可恢复结果查看。
+- 验收复用 `TestFlowSessionLLMResultBeforeCheckpointReplaysAfterRestart`、`TestFlowSessionTurnInterruptSkipsOldWorkAndFencesLateResult` 和 `TestFlowSessionServiceSideEffectReplayUsesStableIdempotencyKey`。断线、重复提交、过期 worker 通过，主 Agent 使用持久链接查看子任务证据。回退维持原本调度路径与事件格式。
+
+### C06 数字员工试点的注意力和并发评估 · M
+
+- [ ] 为 C04 小规模使用记录每个完成任务的人工唤醒次数、审批等待、无进展重复消息、失败恢复率、任务成本与证据可达性。验证资源引用有效、定时触发没有重复工作，有真实需要后再扩 IM、跨节点和 worker 并发。
+- 验收至少含手动、定时、审批卡住、预算耗尽、停用五条回放。相对相同任务的工作桌面人工委派流程，以决策/验收完成率和每任务唤醒次数判定。回退关闭对应触发和路由。
+
+## 5. M3 gmem 与跨节点资源
+
+### G01 gmem 内嵌可行性 · S
+
+- [ ] 在可丢弃的测试环境把当前 `../gmem` 作为 Go module 验证，入口为 `gmem/memory`、`store`、`sqlite`。GoDex 侧只加一层从现有 Memory 读写角色映射到 adapter 的试验，注入 fake LLM。检验 SQLite 版本选择、打开/关闭和构建大小。确定可从清洁 checkout 下载和构建的 gmem revision。
+- 验收 `go test ./internal/core/memory ./internal/core/workcontext ./internal/services/backend -count=1` 加两个不同 owner 及 desktop 的集成 fixture。核对 `NoTouching`、稳定 ID、命名空间、版本和 provenance 缺口，按设计文档 G1–G4 上游需求逐项确认。 `go.mod` 使用可复现固定版本。回退关闭 adapter 或移除试验依赖。
+
+### G02 分区映射与离线导入 · M
+
+- [ ] 明确旧 Markdown 路径、共享和 scoped memory、桌面 fact 归属与版本，设计映射、游标和 dry-run。命令输出分区、数目、缺失、冲突、状态、来源和 mapping hash。用明确的事务或持久进度使中断后可恢复，冻结输入并确认旧读兼容。
+- 验收同一份结构化 fixture 重复导入 3 次，ID/版本/审计计数相同。覆盖中文、重复正文不同来源、未审、过期、敏感分区、清理和取消。故意中止再补跑后对账一致。回退移除独立试验目标库和游标，经正常途径继续旧写入。
+
+### G03 影子召回和评估 · M
+
+- [ ] 为个人、会话 scoped、桌面各做 shadow，读取可控快照或可验证的只读调用。通过 `examples/memory-recall-eval` 扩展 corpus，覆盖 alias、过期、孤立 scope、证据引用、无答案和持续变更。
+- 验收隔离负例零命中，影子访问不影响正式召回、触达计数与 Dream。选相同反馈集比较 top-k、证据/状态正确率、无答案误报、p95、DB 大小与 LLM 用量。通过阈值在 G01 记录现有基线后冻结，发布差异报告。回退关闭 shadow 并丢弃影子投影。
+
+### G04 试点切写与反向投影 · L
+
+- [ ] **G04a** 用一个低风险试点分区演练停写、水位对账、备份、导入、切换。确保围绕 source revision 的事件有可恢复提交序列。每条旧记录只接受一个写权威。
+- [ ] **G04b** 在已迁移分区创造、改版、审阅、撤回与失效，再演练回旧读写。回退无法表达的变更进入人工协调记录，保存新库副本与原状态。
+- 验收在预写、切换、提交回执前后分别注入失败，重试与回退均能对账。至少跑同一用户两会话、同租户两用户、两租户、桌面绑定转移与 scope 更换。实际试点实施前以演练签收决定保留期，按分区选择启用。
+
+### G05 移除重复的长期记忆读写 · M
+
+- [ ] 在 G04 回退窗口结束后从已迁移入口按顺序移除 GoDex 旧的 Markdown durable read、桌面 fact 排序/索引和对应维护分支。保留必要映射、原始审计、候选和生产数据的导出入口，文档明确 gmem 对落库正文的所有权。
+- 验收 UI/工具/Dream/导出取同一写入结果，老链接与历史仍可定位，数据清理由独立运维步骤执行。回退到最后一个支持旧格式的发布，恢复已归档的迁移映射和兼容程序。
+
+### N01 统一跨入口访问与节点放置 · M
+
+- [ ] 扩展 `runtime/httpapi`、`services/relay`、`noderegistry` 的既有路由。绑定 canonical SessionRef、公认 owner、回放 cursor 和资源 node capability。保留旧 locator 与 Wear 代理入口。覆盖 transport 与 backend 两端的身份验证。
+- 验收使用两个临时 GoDex 进程，Web/HTTP 与模拟 Wear/IM 客户端读同一 live turn，并可在 Relay 重连后继续；节点不可用显示可行动状态；跨租户失败；中心只记录必要路由和审计元数据。回退使用原路由和会话引用兼容映射。
+
+### N02 独立 Provider 和工具执行节点 · L
+
+- [ ] **N02a** 在 `core/conversation` 的 Caller adapter 先把一次流式模型调用远程执行，回传 usage、取消和错误。资源密钥留在 Provider 节点。测试自托管假 Provider 以及缓存能力降级。
+- [ ] **N02b** 在 `toolruntime` 入口通过同一放置协议试用只读或幂等工具。现场用租约和引用重放验证断线，在远端执行前重新校验 workspace 与权限。可写扩展在独立新任务里过取消恢复和并发故障门禁。
+- 验收 N01 拓扑之外，增加独立 Provider/工具进程。每个角色日志明确 run id/attempt 与 actor，未授权节点不可调用，过期响应被丢弃或记录为人工待处理，断线前后避免副作用重复。测试各步可用时与不可用时的降级。回退切回本地 adapter，保留已完成回执。
+
+## 6. M4 复用、发布和清理
+
+### P01 外部程序使用 Go Agent 核心 · M
+
+- [ ] 在 A04 后试验公开的最小 ReAct 包。注入 Caller、Tool、事件 sink、取消与可选快照；外部临时 module 仅使用公开 import 路径。稳定命名和数据类型前用 B01/B06 的实际消费者确认接口语义。
+- 验收外部 `go test` 能注册 fake 工具、执行一轮、取消并恢复。用 `go list -deps` 检查不会拉入 Web、渠道或平台服务及非必需 SDK，并报告最小程序构建体积。回退停用公开 wrapper，宿主通过既有接口运行。
+
+### P02 逐步收敛包依赖与轻量分发 · M
+
+- [ ] 在 `internal/architecture` 增加 P01 对外兼容和依赖约束，按实际用例继续拆 turn、storage、tool 和 delivery 模块。在 `Makefile` 与现有 release 脚本中承接体积测试，保留平台清单和完整二进制。外部发布前由项目所有者决定许可证，随包提供依赖许可、最小示例和版本兼容说明。移除旧桥接以客户端迁移和持久化兼容证明为准。
+- 验收 `make verify`、本机 smoke 和 `make release DIST_DIR="$(mktemp -d)"`。对 A03 记录的可比平台，二进制大小增幅超过 5% 或冷启动 p95 增幅超过 10% 要标出主要依赖或资产与去留决策，作为试行门槛。回退到上一个可发布的兼容构建。
+
+## 7. 跨里程碑验收场景
+
+| 场景 | 关键断言 | 最迟验收 |
+| --- | --- | --- |
+| 控制桌面 | owner 利用 TUI 请求更新桌面架构，模型仅加载需要的 schema，Web 展示预览和结果，能按 revision 回退。第二用户无法读取或写入。 | M1 |
+| 双端交付 | Web 从活跃 turn 断线后继续，Wear 看到同一交付的有界摘要。失败、审批、最终答案和产物各有可定位状态。 | M2 |
+| 并行委派 | 先重试同一个请求，再中止节点并恢复。工作目录与预算隔离，迟到结果不覆盖新 attempt，用户可以验收有证据的成果。 | M2/M3 |
+| 记忆迁移 | 候选、失效、已审和 scoped 数据按原权限读，影子不影响正式状态，迁移后跨用户或桌面的引用无泄漏，回退可验证。 | M3 |
+| 四个节点角色 | 默认一体化通过。在入口、owner、Provider、工具分离后同一 Session 能执行与重放，凭据留在对应资源节点。 | M3 |
+| 产品与包 | 从干净 module 使用最小 Go 核心；全量单二进制依旧能通过同一发布验证，数字员工任务的审计可回放。 | M4 |

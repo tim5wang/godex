@@ -68,6 +68,9 @@ type Store = {
   attentionActions: Record<string, { context_id: string; kind: string; verb: string; until_at: string; reason: string; actor_id: string; created_at: string; updated_at: string }>;
   eventDetails?: Record<string, Record<string, unknown>>;
   checkpointHistory: Record<string, unknown[]>;
+  // The DECLARED architecture, per stream. Absent means the stream has never declared one,
+  // which the blueprint must render as "derived" rather than as an empty map.
+  architectures: Record<string, { nodes: { id: string; name: string; kind: string; parent_id: string; paths: string[]; note: string }[]; revision: number; updated_at: string }>;
   writes: string[];
   failNextPatch: boolean;
 };
@@ -107,7 +110,7 @@ function baseContext(overrides: Partial<Ctx> & { id: string; title: string }): C
 }
 
 function newStore(seed: Partial<Store> = {}): Store {
-  return { contexts: [], resources: [], relations: [], facts: [], sessions: {}, delegations: [], cards: {}, events: {}, todos: [], seen: {}, runningSessions: [], queuedTurns: [], chatMessages: CHAT_MESSAGES, coldStart: false, resident: [], aged: [], nudgesToday: 0, attentionActions: {}, checkpointHistory: {}, writes: [], failNextPatch: false, ...seed };
+  return { contexts: [], resources: [], relations: [], facts: [], sessions: {}, delegations: [], cards: {}, events: {}, todos: [], seen: {}, runningSessions: [], queuedTurns: [], chatMessages: CHAT_MESSAGES, coldStart: false, resident: [], aged: [], nudgesToday: 0, attentionActions: {}, checkpointHistory: {}, architectures: {}, writes: [], failNextPatch: false, ...seed };
 }
 
 function checkpoint(body: Record<string, unknown>, revision: number) {
@@ -160,6 +163,9 @@ function handleWorkContext(store: Store) {
       relations: store.relations.filter((relation) => relation.from_id === context.id || relation.to_id === context.id),
       events: store.events[context.id] ?? [],
       todos: store.todos.filter((todo) => todo.context_id === context.id),
+      // Rides on the detail, exactly like the server does it, so the overview's first card
+      // does not paint empty and then jump once the tree arrives.
+      architecture: store.architectures[context.id] ?? { nodes: [], revision: 0, updated_at: "" },
     });
 
     if (method !== "GET") store.writes.push(`${method} ${path}`);
@@ -457,6 +463,24 @@ function handleWorkContext(store: Store) {
       const sub = ctxMatch[2] ?? "";
       if (sub === "/memory/issues" && method === "GET") return json([]);
       if (!sub && method === "GET") return json(detail(ctx));
+      // Declared architecture: one document per stream, replaced wholesale (PUT), mirroring
+      // the server. The mock validates NOTHING on purpose — validation is the backend's job
+      // and has its own Go tests; here the point is that the editor's save actually reaches
+      // the endpoint and the map redraws from the declared tree afterwards.
+      if (sub === "/architecture") {
+        if (method === "GET") return json(store.architectures[ctx.id] ?? { nodes: [], revision: 0, updated_at: "" });
+        if (method === "PUT") {
+          const input = body();
+          const previous = store.architectures[ctx.id];
+          store.architectures[ctx.id] = {
+            nodes: (input.nodes as { id: string; name: string; kind: string; parent_id: string; paths: string[]; note: string }[]) ?? [],
+            revision: (previous?.revision ?? 0) + 1,
+            updated_at: NOW,
+          };
+          store.events[ctx.id] = [{ id: `e-${Date.now()}`, context_id: ctx.id, kind: "architecture_saved", title: "架构更新", source: "desktop", created_at: NOW }, ...(store.events[ctx.id] ?? [])];
+          return json(store.architectures[ctx.id]);
+        }
+      }
       if (!sub && method === "PATCH") {
         const input = body();
         if (store.failNextPatch) { store.failNextPatch = false; return json({ error: "work context: version conflict; reload before saving" }, 409); }
@@ -1376,6 +1400,59 @@ test("the blueprint degrades to a plain sentence when nothing is delegated", asy
 
   await expect(boards(page).locator('[data-testid="wd-blueprint-viewport"]')).toHaveCount(0);
   await expect(boards(page).getByText("还没有可画的委派任务。委派工作后，任务、执行会话和涉及模块会出现在这里。", { exact: true })).toBeVisible();
+});
+
+test("edits the declared architecture in a table and redraws the map from it", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  const store = await install(page, seededStore());
+  await openSection(page, "概览");
+
+  // Derived first: nothing is declared yet, so the map says so and offers the freeze action.
+  const origin = boards(page).locator('[data-testid="wd-blueprint-origin"]');
+  await expect(origin).toHaveAttribute("data-origin", "derived");
+
+  await boards(page).getByTestId("wd-blueprint-edit").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+
+  // Start from the derived map (one click), so the table arrives with real rows rather than
+  // asking the author to retype a structure the app already inferred.
+  await dialog.getByRole("button", { name: "新增节点" }).click();
+  const nameInputs = dialog.locator(".ant-table-tbody input").filter({ hasNot: page.locator("[type=hidden]") });
+  await expect(nameInputs.first()).toBeVisible();
+
+  // Fill the single row and save. The id is prefilled by the editor, so only the name and the
+  // claimed path need to be typed — that is the whole point of the table.
+  await dialog.locator(".ant-table-tbody textarea").first().fill("internal/plugins");
+  await dialog.locator(".ant-table-tbody input").first().fill("插件层");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+
+  // The save is a real PUT of the whole document, and the detail is invalidated so the map
+  // redraws from what the server stored rather than from the editor's own copy.
+  await expect.poll(() => store.writes.filter((entry) => entry.includes("/architecture")).length).toBeGreaterThan(0);
+  await expect.poll(() => store.architectures["ctx-1"]?.nodes.length ?? 0).toBeGreaterThan(0);
+  await expect(origin).toHaveAttribute("data-origin", "declared");
+  // The declared frame is painted: pele really drew boxes from the authored tree.
+  await expect(boards(page).locator('[data-testid="wd-blueprint-viewport"] g.pele-node')).not.toHaveCount(0);
+});
+
+test("refuses an invalid architecture before it reaches the server", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  const store = await install(page, seededStore());
+  await openSection(page, "概览");
+  await boards(page).getByTestId("wd-blueprint-edit").click();
+  const dialog = page.getByRole("dialog");
+
+  // A node with no name and no id is refused IN THE EDITOR. The backend would reject it too,
+  // but a round trip to learn that is a worse experience than being told immediately.
+  await dialog.getByRole("button", { name: "新增节点" }).click();
+  await dialog.locator(".ant-table-tbody input").first().fill("");
+
+  const before = store.writes.filter((entry) => entry.includes("/architecture")).length;
+  await expect(dialog.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+  await expect(dialog.getByText(/缺少名称|缺少节点 id/).first()).toBeVisible();
+  // And nothing was sent: a disabled save must not fire a request.
+  expect(store.writes.filter((entry) => entry.includes("/architecture")).length).toBe(before);
 });
 
 test("scopes the attention inbox and jumps to the board that resolves the item", async ({ page }) => {

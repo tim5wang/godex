@@ -806,3 +806,16 @@
 .wd-blueprint-gx-completed { background: #43a015; }
 .wd-blueprint-gx-failed { background: #f44a4c; }
 .wd-blueprint-gx-pending { background: #7f7f7f; }
+
+/* ---------------------------------------------------------------------------
+   Architecture editor (ArchitectureEditorModal)
+
+   A TABLE, not the map: pele derives node positions from the Mermaid source, so a node's
+   coordinates are an output rather than an input — dragging a box would edit a number
+   nobody stores. What an author actually decides is structure and path ownership, and both
+   are text-shaped, so they get a table.
+   --------------------------------------------------------------------------- */
+.wd-arch-intro { margin-bottom: 12px; }
+.wd-arch-issues { margin-bottom: 12px; }
+.wd-arch-issue-list { margin: 0; padding-left: 18px; max-height: 120px; overflow: auto; }
+.wd-arch-depth { font-size: 11px; white-space: nowrap; }

@@ -21,6 +21,7 @@ import { WorkMemoryPanel } from "./WorkMemoryPanel";
 import { InlineEdit } from "./workDesktopInline";
 import { DelegationCard } from "./DelegationCard";
 import { BlueprintView } from "./BlueprintView";
+import { ArchitectureEditorModal } from "./ArchitectureEditorModal";
 import { FoldCard } from "./workDesktopFold";
 import { LinkSessionPicker } from "./LinkSessionPicker";
 import { OverviewPanel } from "./OverviewPanel";
@@ -61,6 +62,10 @@ function SectionHead(props: { icon: ReactNode; title: string; hint?: ReactNode; 
  */
 export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesktopData }) {
   const [showArchivedFacts, setShowArchivedFacts] = useState(false);
+  // The architecture editor edits a whole DOCUMENT, so its open state lives here rather than
+  // in the shared store: nothing else opens it, and a store-held modal would survive a stream
+  // switch and then save onto the wrong stream.
+  const [architectureEditorOpen, setArchitectureEditorOpen] = useState(false);
   const { data } = props;
   const {
     tr, trLabel, selected, readOnly, contextId, contexts,
@@ -297,11 +302,29 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
           // Freezing the derived skeleton is what turns the map into an authored artifact;
           // the mutation replaces the whole document and the detail invalidation redraws it.
           onDeclare={(nodes) => data.architectureMutation.mutate(nodes)}
+          onEdit={() => setArchitectureEditorOpen(true)}
           // Clicking a task in the module panel opens the board that owns it. The card
           // itself is not opened from here: its detail (evidence, acceptance) lives in the
           // 委派 board, so switching there keeps ONE place where a card is read and acted on.
           onOpenCard={() => setSection("delegations")}
           onOpenSession={(sessionId) => void openConversation(sessionId)}
+          tr={tr}
+          trLabel={trLabel}
+        />
+        {/* Lives inside the fold, next to the map it edits: the editor is only meaningful in
+            the context of this stream's architecture. */}
+        <ArchitectureEditorModal
+          open={architectureEditorOpen}
+          architecture={architecture}
+          saving={data.architectureMutation.isPending}
+          onCancel={() => setArchitectureEditorOpen(false)}
+          onSave={(nodes) => {
+            // Close on submit rather than on success: the save is optimistic from the user's
+            // point of view, and a modal that lingers through a slow round trip reads as "it
+            // did nothing". A failure still surfaces through the mutation's own error toast.
+            setArchitectureEditorOpen(false);
+            data.architectureMutation.mutate(nodes);
+          }}
           tr={tr}
           trLabel={trLabel}
         />

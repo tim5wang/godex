@@ -85,12 +85,20 @@ export function BlueprintView(props: {
    * path would exist but be unreachable, and the picture would keep reshuffling.
    */
   onDeclare?: (nodes: WorkArchitecture["nodes"]) => void;
+  /**
+   * Open the tree editor.
+   *
+   * Kept apart from `onDeclare`: freezing is a one-click conversion of what is already on
+   * screen, while editing is a whole-document form. Conflating them would drag a table into
+   * the map's own state.
+   */
+  onEdit?: () => void;
   onOpenCard?: (cardId: string) => void;
   onOpenSession?: (sessionId: string) => void;
   tr: (key: string, vars?: Record<string, string | number>) => string;
   trLabel: (prefix: string, value: string) => string;
 }) {
-  const { streamTitle, delegations, sessions, nextActions, architecture, onDeclare, onOpenCard, onOpenSession, tr, trLabel } = props;
+  const { streamTitle, delegations, sessions, nextActions, architecture, onDeclare, onEdit, onOpenCard, onOpenSession, tr, trLabel } = props;
 
   const graph: ArchGraph = useMemo(
     () => buildArchitecture({ streamTitle, delegations, sessions, nextActions, architecture }),
@@ -321,6 +329,14 @@ export function BlueprintView(props: {
               onClick={() => onDeclare(architectureFromDerived(graph).nodes)}
             >
               {tr("blueprintDeclare")}
+            </Button>
+          ) : null}
+          {/* Editing is offered in BOTH modes: a declared tree needs maintenance as work moves,
+              and a derived map is the starting point most authors will want to correct rather
+              than freeze verbatim. */}
+          {onEdit ? (
+            <Button size="small" type="link" data-testid="wd-blueprint-edit" onClick={onEdit}>
+              {tr("blueprintEdit")}
             </Button>
           ) : null}
         </Space>

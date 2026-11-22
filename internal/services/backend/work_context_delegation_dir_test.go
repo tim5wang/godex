@@ -2,8 +2,10 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tim5wang/godex/internal/contracts/protocol"
@@ -175,6 +177,24 @@ func TestDelegateWorkRejectsExplicitDirectoryOutsideProject(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("an explicit work_dir outside the project was accepted")
+	}
+}
+
+func TestDelegateWorkAcceptanceBlanksAreRejectedBeforeProjectLookup(t *testing.T) {
+	service, _, scope, stream := delegationFixture(t)
+	ctx := context.Background()
+
+	_, err := service.DelegateWork(ctx, scope, stream.ID, WorkDelegationInput{
+		RequestID:  "blank-acceptance",
+		Title:      "缺少验收",
+		ProjectID:  "missing-project",
+		Acceptance: []string{" "},
+	})
+	if !errors.Is(err, workcontext.ErrInvalid) {
+		t.Fatalf("expected ErrInvalid, got %v", err)
+	}
+	if want := "blank or oversized acceptance"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("error %q does not mention %q", err, want)
 	}
 }
 

@@ -135,19 +135,8 @@ func (s *Service) DelegateWork(ctx context.Context, scope workcontext.Scope, con
 	if detail.Context.Status == "archived" {
 		return WorkDelegationResult{}, workcontext.ErrArchived
 	}
-	input.RequestID = strings.TrimSpace(input.RequestID)
-	input.Title = strings.TrimSpace(input.Title)
-	input.ProjectID = strings.TrimSpace(input.ProjectID)
-	input.TemplateID = strings.TrimSpace(input.TemplateID)
-	input.WorkDir = strings.TrimSpace(input.WorkDir)
-	if input.RequestID == "" || len(input.RequestID) > 160 || input.Title == "" || len(input.Title) > 640 || len(input.Description) > 20000 || len(input.Acceptance) == 0 || len(input.Acceptance) > 50 {
-		return WorkDelegationResult{}, fmt.Errorf("%w: request_id, title and acceptance are required", workcontext.ErrInvalid)
-	}
-	for i, v := range input.Acceptance {
-		input.Acceptance[i] = strings.TrimSpace(v)
-		if input.Acceptance[i] == "" || len(v) > 4000 {
-			return WorkDelegationResult{}, fmt.Errorf("%w: blank or oversized acceptance", workcontext.ErrInvalid)
-		}
+	if err := normalizeWorkDelegationInput(&input); err != nil {
+		return WorkDelegationResult{}, err
 	}
 	ledger := s.TaskboardLedger()
 	if ledger == nil {
@@ -249,6 +238,24 @@ func (s *Service) DelegateWork(ctx context.Context, scope workcontext.Scope, con
 		return WorkDelegationResult{}, err
 	}
 	return WorkDelegationResult{Delegation: reservation, Card: card}, nil
+}
+
+func normalizeWorkDelegationInput(input *WorkDelegationInput) error {
+	input.RequestID = strings.TrimSpace(input.RequestID)
+	input.Title = strings.TrimSpace(input.Title)
+	input.ProjectID = strings.TrimSpace(input.ProjectID)
+	input.TemplateID = strings.TrimSpace(input.TemplateID)
+	input.WorkDir = strings.TrimSpace(input.WorkDir)
+	if input.RequestID == "" || len(input.RequestID) > 160 || input.Title == "" || len(input.Title) > 640 || len(input.Description) > 20000 || len(input.Acceptance) == 0 || len(input.Acceptance) > 50 {
+		return fmt.Errorf("%w: request_id, title and acceptance are required", workcontext.ErrInvalid)
+	}
+	for i, v := range input.Acceptance {
+		input.Acceptance[i] = strings.TrimSpace(v)
+		if input.Acceptance[i] == "" || len(v) > 4000 {
+			return fmt.Errorf("%w: blank or oversized acceptance", workcontext.ErrInvalid)
+		}
+	}
+	return nil
 }
 
 func workActor(scope workcontext.Scope) string {

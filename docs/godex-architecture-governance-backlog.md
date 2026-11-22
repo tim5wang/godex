@@ -44,7 +44,7 @@
 
 ### A01 复杂度门禁与桌面委派回归 · S
 
-- [ ] 在 `internal/services/backend/work_context.go` 定位 `DelegateWork`，从已存在的职责边界提取一段校验或组装。先记录授权、重试、目录继承、冲突和卡片预留的执行顺序。加最小遗漏回归，保持旧错误类型和稳定 request ID。
+- [x] `DelegateWork` 的输入归一化和校验已提取为一个函数。复杂度由 41 降到 32。新增回归用例验证空白验收项优先于无效项目报错。保留授权、目录继承、重试与卡片预留的原有顺序。
 - 验收 `go test ./internal/architecture -count=1` 以及 `go test ./internal/services/backend -run 'Test(DelegateWork|WorkCollaborationDelegatesAndBindsWorker)' -count=1`。复杂度在 40 内且例外数量持平或减少。回退以独立 PR revert 完成。
 
 ### A02 会话兼容回放与依赖检查 · M

@@ -6,8 +6,7 @@ import (
 )
 
 func (s *Service) ListSubagents(ctx context.Context, sessionID string) ([]agent.DurableSubagentJobView, error) {
-	_ = ctx
-	session, err := s.requireSession(sessionID)
+	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -16,8 +15,7 @@ func (s *Service) ListSubagents(ctx context.Context, sessionID string) ([]agent.
 
 // GetSubagent returns one durable subagent job scoped to a session.
 func (s *Service) GetSubagent(ctx context.Context, sessionID, jobID string) (agent.DurableSubagentJobView, error) {
-	_ = ctx
-	session, err := s.requireSession(sessionID)
+	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return agent.DurableSubagentJobView{}, err
 	}

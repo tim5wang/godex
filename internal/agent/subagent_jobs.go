@@ -97,6 +97,7 @@ type subagentJob struct {
 	RuntimeContext    automation.SessionContext `json:"runtime_context,omitempty"`
 	Prompt            string                    `json:"prompt"`
 	BasePrompt        string                    `json:"base_prompt"`
+	InputOnly         bool                      `json:"input_only,omitempty"`
 	ToolNames         []string                  `json:"tool_names"`
 	WriteScope        []string                  `json:"write_scope,omitempty"`
 	DefaultBundles    []string                  `json:"default_bundles,omitempty"`
@@ -325,6 +326,7 @@ type subagentStartOptions struct {
 	PackageName       string
 	Prompt            string
 	BasePrompt        string
+	InputOnly         bool
 	ToolNames         []string
 	WriteScope        []string
 	PreviewJobIDs     []string

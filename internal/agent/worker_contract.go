@@ -29,6 +29,7 @@ func workerRequestFromSubagentStartOptions(start subagentStartOptions) workerrun
 		MaxTurns:       start.MaxTurns,
 		JobTimeoutMS:   start.JobTimeoutMS,
 		Capabilities: workerruntime.CapabilitySet{
+			InputOnly:         start.InputOnly,
 			ToolNames:         append([]string{}, start.ToolNames...),
 			RequiredBundles:   append([]string{}, start.RequiredBundles...),
 			RequiredTools:     append([]string{}, start.RequiredTools...),
@@ -55,6 +56,7 @@ func subagentStartOptionsFromWorkerRequest(req workerruntime.JobRequest, maxConc
 		PackageName:       req.PackageName,
 		Prompt:            req.Prompt,
 		BasePrompt:        req.BasePrompt,
+		InputOnly:         req.Capabilities.InputOnly,
 		ToolNames:         append([]string{}, req.Capabilities.ToolNames...),
 		WriteScope:        append([]string{}, req.Capabilities.WriteScope...),
 		PreviewJobIDs:     append([]string{}, req.PreviewJobIDs...),
@@ -110,6 +112,7 @@ func workerHandleFromSubagentJob(job *subagentJob) workerruntime.JobHandle {
 		FinishedAt:      job.FinishedAt,
 		MergedAt:        job.MergedAt,
 		Capabilities: workerruntime.CapabilitySet{
+			InputOnly:         job.InputOnly,
 			ToolNames:         append([]string{}, job.ToolNames...),
 			DefaultBundles:    append([]string{}, job.DefaultBundles...),
 			BundleOverrides:   append([]string{}, job.BundleOverrides...),

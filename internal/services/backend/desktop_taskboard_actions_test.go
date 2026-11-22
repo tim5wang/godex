@@ -108,7 +108,7 @@ func TestDesktopTaskboardComposesReadPreviewAndIdempotentStart(t *testing.T) {
 	turn := submitCapabilityTestTurn(t, ctx, service, leadID, "Read the planned card and start its approved work.")
 	snapshot := waitForBackendSnapshot(t, service, leadID, func(s Snapshot) bool { return !s.Running })
 	capabilities := turnRecordByID(snapshot.Turns, turn.TurnID).Capabilities
-	if capabilities == nil || capabilities.PolicyVersion != desktopActionsPolicy || capabilities.CallsStarted != 4 ||
+	if capabilities == nil || capabilities.PolicyVersion != desktopWorkerActionsPolicy || capabilities.CallsStarted != 4 ||
 		len(capabilities.Receipts) != 4 {
 		t.Fatalf("taskboard capability accounting = %+v", capabilities)
 	}

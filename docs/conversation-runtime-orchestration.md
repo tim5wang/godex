@@ -69,6 +69,12 @@ Web 从同一草稿面板确认发布或撤回。发布要求桌面仍处于草�
 
 本机操作员从 Web 或 TUI 在桌面主会话发起新回合时，Agent 可以按需检查模板版本，并准备新建或编辑的草稿。新建内建模板可以选择登记的只读工具。编辑受原模板工具及工作区限制，并沿用原内核。新建 ACP 模板只能引用已配置内核，其工具范围由内核配置管理。Web 回执展示字段差异。操作员通过 `POST /agent-template-drafts/{id}/approve` 确认后发布，旧编辑导致版本冲突时保留草稿，重复确认返回原发布版本。排队消息与恢复回合沿用原有能力；模板提案资格由新的可信发起操作取得。 [用户入口与 Agent 授权动作](./agent-runtime-action-matrix.md)
 
+### C03 只读并行评审
+
+桌面 lead 获准评审时，`task_capabilities` 可发现 `desktop_architecture_review`。主 Agent 可以直接读取并起草，也可以选择评审动作，按发布 revision 把互不重叠的节点分成最多两组。每组只传所选节点及其问题。worker 沿用本地 durable Job，运行一轮模型请求，最多 512 输出 tokens、30 秒，工具和工作区均为空。
+
+Job 绑定原 turn 和评审槽位。相同请求重放读取已有 Job，已中断的 Job 保留状态，新的工作由新回合授权。主 Agent 收到各 Job 的状态和发现，同轮可用草稿预览交付。动作回执记录首个 Job 的引用，各 Job 均可按原会话查询。撤销评审动作会取消未完成的 Job，交付前重新检查 lead 绑定与引用的架构版本。
+
 ### Agent Step 项目读取试点
 
 在内建 GoDex Kernel 的 Agent 模板上设置 `step_task_actions`，可选 `read_file`、`find`、`grep`、`ls`。业务密钥绑定该模板，并配置独立的本地 `project_dir`。该目录必须与 GoDex 运行数据及会话存储分离。模板编辑页提供「Step 按需动作」选项。

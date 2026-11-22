@@ -89,6 +89,9 @@ type TaskCapabilities struct {
 	authorize  func(context.Context, string) bool
 	control    Tool
 	checkpoint func() error
+	// Some read actions must discard results when their grant is revoked
+	// during execution, even though the action was admitted earlier.
+	discardRevokedResults map[string]bool
 	// Registered actions reuse the current handler's declarations and permission
 	// chain. Their scope is the complete tool surface for the run.
 	registered map[string]uint64
@@ -123,6 +126,15 @@ func (s *TaskCapabilities) Resume(previous TaskCapabilitySummary) bool {
 
 // SetCheckpoint installs the host's durable receipt writer before execution.
 func (s *TaskCapabilities) SetCheckpoint(checkpoint func() error) { s.checkpoint = checkpoint }
+
+// DiscardResultOnRevocation opts an action into a final check at receipt commit.
+// Set it before opening the scope.
+func (s *TaskCapabilities) DiscardResultOnRevocation(name string) {
+	if s.discardRevokedResults == nil {
+		s.discardRevokedResults = make(map[string]bool)
+	}
+	s.discardRevokedResults[name] = true
+}
 
 func NewTaskCapabilities(resource, policyVersion, authorization string, limit int, authorize func(context.Context, string) bool, actions ...Tool) *TaskCapabilities {
 	scope := &TaskCapabilities{
@@ -255,7 +267,9 @@ func (s *TaskCapabilities) executeAction(ctx context.Context, receipt int, execu
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		status = "unknown"
 	}
-	s.finishReceipt(receipt, status, result)
+	if !s.finishReceipt(receipt, status, result) {
+		return ToolResult{}, errors.Join(fmt.Errorf("task capability was revoked before delivery"), s.checkpointReceipts())
+	}
 	return result, errors.Join(err, s.checkpointReceipts())
 }
 
@@ -274,10 +288,15 @@ func (s *TaskCapabilities) checkpointReceipts() error {
 	return nil
 }
 
-func (s *TaskCapabilities) finishReceipt(index int, status string, result ToolResult) {
+func (s *TaskCapabilities) finishReceipt(index int, status string, result ToolResult) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	receipt := &s.summary.Receipts[index]
+	if status == "completed" && s.discardRevokedResults[receipt.Action] &&
+		(s.summary.State != "open" || slices.Contains(s.summary.RevokedActions, receipt.Action)) {
+		receipt.Status = "failed"
+		return false
+	}
 	receipt.Status = status
 	receipt.Ref, _ = result.Metadata[TaskCapabilityReceiptRef].(string)
 	if delivery, ok := result.Metadata[TaskCapabilityReceiptDelivery].(protocol.DeliveryRef); ok && status == "completed" &&
@@ -287,6 +306,7 @@ func (s *TaskCapabilities) finishReceipt(index int, status string, result ToolRe
 			receipt.Ref = delivery.ID
 		}
 	}
+	return true
 }
 
 func (s *TaskCapabilities) Snapshot() TaskCapabilitySummary {

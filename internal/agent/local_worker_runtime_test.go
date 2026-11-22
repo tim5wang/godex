@@ -145,6 +145,37 @@ func TestLocalWorkerRuntimeDispatchResumesInterruptedIdempotentJob(t *testing.T)
 	}
 }
 
+func TestLocalWorkerRuntimeInputOnlyReplayPreservesInterruptedGrant(t *testing.T) {
+	a := newTestAgent(t, 4096)
+	request := workerruntime.JobRequest{
+		IdempotencyKey: "readonly:turn:slot", SessionID: "desktop", ParentTurnID: "turn",
+		RoleID: "review", Prompt: "Read only the supplied evidence.",
+		Capabilities: workerruntime.CapabilitySet{InputOnly: true},
+	}
+	options := subagentStartOptionsFromWorkerRequest(request, 1)
+	if err := a.validateWorkerCapabilities(&options); err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := a.subagentJobs.StartWithOptions(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.subagentJobs = newSubagentJobStore(a.subagentJobs.dir)
+	runtime := a.WorkerRuntime()
+	handle, err := runtime.Dispatch(t.Context(), request)
+	if err != nil || handle.JobID != seeded.ID || handle.Status != workerruntime.StatusInterrupted ||
+		!handle.Capabilities.InputOnly || len(handle.Capabilities.ToolNames) != 0 {
+		t.Fatalf("interrupted job widened or restarted: %+v, %v", handle, err)
+	}
+	if _, err := runtime.Resume(t.Context(), workerruntime.JobRef{JobID: seeded.ID}); err == nil {
+		t.Fatal("unscoped resume bypassed the original grant")
+	}
+	request.Prompt = "Different evidence."
+	if _, err := runtime.Dispatch(t.Context(), request); err == nil {
+		t.Fatal("a different input reused the same worker budget slot")
+	}
+}
+
 func TestLocalWorkerRuntimeReviewAndMerge(t *testing.T) {
 	a := newTestAgent(t, 4096)
 	initGitRepo(t, a.cfg.WorkspaceDir)

@@ -844,30 +844,16 @@ func (s flowSessionSubagentProgressSink) Emit(event events.Event) {
 }
 
 func (a *Agent) waitForFlowSessionSubagent(ctx context.Context, jobID string) (*subagentJob, error) {
-	updates, unsubscribe := a.subagentJobs.Watch()
-	defer unsubscribe()
-	for {
-		if err := ctx.Err(); err != nil {
-			_, cancelErr := a.WorkerRuntime().Cancel(context.Background(), workerruntime.JobRef{
-				JobID: jobID, WorkerID: localGoDexWorkerID,
-			})
-			if cancelErr != nil {
-				_, _ = a.subagentJobs.Cancel(jobID)
-			}
-			return nil, err
-		}
-		job, err := a.subagentJobs.Get(jobID)
-		if err != nil {
-			return nil, err
-		}
-		if subagentStatusTerminal(job.Status) || job.Status == subagentStatusPendingApproval {
-			return job, nil
-		}
-		select {
-		case <-ctx.Done():
-		case <-updates:
+	job, err := a.waitForDurableWorker(ctx, workerruntime.JobRef{JobID: jobID})
+	if ctx.Err() != nil {
+		_, cancelErr := a.WorkerRuntime().Cancel(context.Background(), workerruntime.JobRef{
+			JobID: jobID, WorkerID: localGoDexWorkerID,
+		})
+		if cancelErr != nil {
+			_, _ = a.subagentJobs.Cancel(jobID)
 		}
 	}
+	return job, err
 }
 
 func flowSessionStepIdempotencyKey(rec flowSessionRecord, event FlowSessionEvent, nodeID string, attempt int) string {

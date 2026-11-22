@@ -274,7 +274,7 @@ func (s *subagentJobStore) normalizeLoadedJob(job *subagentJob) {
 	if strings.TrimSpace(job.BasePrompt) == "" {
 		job.BasePrompt = durableSubagentPromptForRole(job.AgentType, job.WriteScope)
 	}
-	if len(job.ToolNames) == 0 {
+	if len(job.ToolNames) == 0 && !job.InputOnly {
 		job.ToolNames = subagentToolNames(job.AgentType)
 	}
 	job.Identity = NormalizeAgentIdentity(job.Identity, time.Now().UTC(), job.SessionID, "subagent", subagentIdentityName(job), capabilitySummaryForTools(job.ToolNames, job.WriteScope))
@@ -388,6 +388,7 @@ func (s *subagentJobStore) StartOrGetWithOptions(opts subagentStartOptions) (*su
 		RuntimeContext:    opts.RuntimeContext.Clone(),
 		Prompt:            strings.TrimSpace(opts.Prompt),
 		BasePrompt:        basePrompt,
+		InputOnly:         opts.InputOnly,
 		ToolNames:         append([]string{}, opts.ToolNames...),
 		WriteScope:        normalizedScope,
 		PreviewJobIDs:     normalizeWorkflowStrings(opts.PreviewJobIDs),
@@ -425,7 +426,7 @@ func (s *subagentJobStore) StartOrGetWithOptions(opts subagentStartOptions) (*su
 	if job.Prompt == "" {
 		return nil, false, fmt.Errorf("missing prompt")
 	}
-	if len(job.ToolNames) == 0 {
+	if len(job.ToolNames) == 0 && !job.InputOnly {
 		job.ToolNames = subagentToolNames(job.AgentType)
 	}
 	if job.MaxTurns <= 0 {
@@ -446,6 +447,9 @@ func (s *subagentJobStore) StartOrGetWithOptions(opts subagentStartOptions) (*su
 		}
 		if id := s.idempotency[idempotencyKey]; id != "" {
 			if existing := s.jobs[id]; existing != nil {
+				if (job.InputOnly || existing.InputOnly) && !sameInputOnlyWorkerRequest(existing, job) {
+					return nil, false, fmt.Errorf("input-only worker idempotency key is already bound to a different request")
+				}
 				return cloneSubagentJob(existing), false, nil
 			}
 			delete(s.idempotency, idempotencyKey)
@@ -479,6 +483,13 @@ func (s *subagentJobStore) StartOrGetWithOptions(opts subagentStartOptions) (*su
 	}
 	s.notifyWatchersLocked()
 	return cloneSubagentJob(job), true, nil
+}
+
+func sameInputOnlyWorkerRequest(existing, requested *subagentJob) bool {
+	return existing.InputOnly && requested.InputOnly && existing.SessionID == requested.SessionID &&
+		existing.ParentTurnID == requested.ParentTurnID && existing.RoleID == requested.RoleID &&
+		existing.Prompt == requested.Prompt && existing.BasePrompt == requested.BasePrompt &&
+		existing.MaxTurns == requested.MaxTurns && existing.JobTimeoutMS == requested.JobTimeoutMS
 }
 
 func (s *subagentJobStore) RegisterTarget(id string, target subagentEventTarget) {
@@ -690,6 +701,9 @@ func (s *subagentJobStore) ResumeWithLimit(id string, maxConcurrent int) (*subag
 	if job == nil {
 		return nil, fmt.Errorf("subagent job not found: %s", id)
 	}
+	if job.InputOnly {
+		return nil, fmt.Errorf("input-only worker %s requires a fresh authorized turn", id)
+	}
 	if _, ok := s.cancels[job.ID]; ok {
 		return nil, fmt.Errorf("subagent job %s is already running", job.ID)
 	}
@@ -773,6 +787,9 @@ func (s *subagentJobStore) ReopenForIterationWithUpdate(id string, feedback []pr
 	job := s.jobs[strings.TrimSpace(id)]
 	if job == nil {
 		return nil, fmt.Errorf("subagent job not found: %s", id)
+	}
+	if job.InputOnly {
+		return nil, fmt.Errorf("input-only worker %s has immutable inputs", id)
 	}
 	switch job.Status {
 	case subagentStatusCompleted, subagentStatusError:
@@ -922,6 +939,9 @@ func (s *subagentJobStore) UpdateMessages(id string, messages []protocol.Message
 	if job == nil {
 		return fmt.Errorf("subagent job not found: %s", id)
 	}
+	if job.InputOnly && job.Status != subagentStatusRunning {
+		return nil
+	}
 	job.Messages = protocol.CloneMessages(messages)
 	job.UpdatedAt = time.Now().UTC()
 	if err := s.saveMessagesLocked(job); err != nil {
@@ -944,6 +964,9 @@ func (s *subagentJobStore) AppendPendingInputs(id string, inputs []protocol.Mess
 	job := s.jobs[strings.TrimSpace(id)]
 	if job == nil {
 		return nil, fmt.Errorf("subagent job not found: %s", id)
+	}
+	if job.InputOnly {
+		return nil, fmt.Errorf("input-only worker %s has immutable inputs", id)
 	}
 	if subagentStatusTerminal(job.Status) {
 		return nil, fmt.Errorf("subagent job %s already finished (%s)", id, job.Status)
@@ -989,6 +1012,9 @@ func (s *subagentJobStore) AppendProgress(id string, progress subagentProgressEv
 	job := s.jobs[strings.TrimSpace(id)]
 	if job == nil {
 		return nil, fmt.Errorf("subagent job not found: %s", id)
+	}
+	if job.InputOnly && job.Status != subagentStatusRunning {
+		return nil, nil
 	}
 	if progress.Time.IsZero() {
 		progress.Time = time.Now().UTC()

@@ -18,18 +18,14 @@ func (r localGoDexWorkerRuntime) Dispatch(ctx context.Context, req workerruntime
 		return workerruntime.JobHandle{}, fmt.Errorf("local worker runtime unavailable")
 	}
 	req = req.Clone()
+	if req.Capabilities.InputOnly && ctx.Err() != nil {
+		return workerruntime.JobHandle{}, ctx.Err()
+	}
 	if err := validateLocalWorkerID(req.WorkerID); err != nil {
 		return workerruntime.JobHandle{}, err
 	}
 	start := subagentStartOptionsFromWorkerRequest(req, a.subagentMaxConcurrentJobs())
-	if err := a.validateSubagentRequiredCapabilities(start.RequiredBundles, start.RequiredTools, start.WriteScope); err != nil {
-		return workerruntime.JobHandle{}, err
-	}
-	start.ToolNames = appendRequiredSubagentTools(start.ToolNames, start.RequiredBundles, start.RequiredTools, start.WriteScope)
-	// 与创建路径一致：无写 scope 时收窄写工具，避免 Dispatch 重建时把
-	// core_code 等 bundle 的写工具重新加回（4.5 写 scope 在 bundle 层统一管理）。
-	start.ToolNames = narrowSubagentWriteTools(start.ToolNames, start.WriteScope)
-	if err := a.validateSubagentToolInheritance(start.ToolNames); err != nil {
+	if err := a.validateWorkerCapabilities(&start); err != nil {
 		return workerruntime.JobHandle{}, err
 	}
 	start.WorkerID = localGoDexWorkerID
@@ -41,6 +37,9 @@ func (r localGoDexWorkerRuntime) Dispatch(ctx context.Context, req workerruntime
 	a.subagentJobs.RegisterTarget(job.ID, target)
 	target.emitIdentity(job)
 	if !created {
+		if job.InputOnly {
+			return workerHandleFromSubagentJob(job), nil
+		}
 		switch job.Status {
 		case subagentStatusInterrupted, subagentStatusCanceled:
 			job, err = a.subagentJobs.ResumeWithLimit(job.ID, a.subagentMaxConcurrentJobs())
@@ -87,6 +86,27 @@ func (r localGoDexWorkerRuntime) Dispatch(ctx context.Context, req workerruntime
 	return workerHandleFromSubagentJob(job), nil
 }
 
+func (a *Agent) validateWorkerCapabilities(start *subagentStartOptions) error {
+	if start.InputOnly {
+		if start.SessionID == "" || start.ParentTurnID == "" || start.IdempotencyKey == "" ||
+			len(start.ToolNames)+len(start.RequiredTools)+len(start.RequiredBundles)+len(start.WriteScope)+
+				len(start.ToolPolicy)+len(start.DefaultBundles)+len(start.BundleOverrides)+len(start.PreviewJobIDs) != 0 || start.SandboxID != "" {
+			return fmt.Errorf("input-only worker requires a session turn, idempotency key, and no tool or workspace grants")
+		}
+		start.MaxTurns = 1
+		if start.JobTimeoutMS <= 0 || start.JobTimeoutMS > 30000 {
+			start.JobTimeoutMS = 30000
+		}
+		return nil
+	}
+	if err := a.validateSubagentRequiredCapabilities(start.RequiredBundles, start.RequiredTools, start.WriteScope); err != nil {
+		return err
+	}
+	start.ToolNames = appendRequiredSubagentTools(start.ToolNames, start.RequiredBundles, start.RequiredTools, start.WriteScope)
+	start.ToolNames = narrowSubagentWriteTools(start.ToolNames, start.WriteScope)
+	return a.validateSubagentToolInheritance(start.ToolNames)
+}
+
 func (r localGoDexWorkerRuntime) Resume(ctx context.Context, ref workerruntime.JobRef) (workerruntime.JobHandle, error) {
 	a := r.agent
 	if a == nil || a.subagentJobs == nil {
@@ -123,6 +143,11 @@ func (r localGoDexWorkerRuntime) Cancel(ctx context.Context, ref workerruntime.J
 	}
 	if err := validateLocalWorkerID(ref.WorkerID); err != nil {
 		return workerruntime.JobHandle{}, err
+	}
+	if ref.SessionID != "" {
+		if _, err := a.getDurableSubagentForSession(ref.SessionID, ref.JobID); err != nil {
+			return workerruntime.JobHandle{}, err
+		}
 	}
 	job, err := a.subagentJobs.Cancel(ref.JobID)
 	if err != nil {

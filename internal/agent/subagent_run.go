@@ -508,7 +508,7 @@ func (a *Agent) maybeCompactSubagentMessages(ctx context.Context, job *subagentJ
 
 func (a *Agent) runSubagentJob(ctx context.Context, id string, target subagentEventTarget) {
 	job, err := a.subagentJobs.Get(id)
-	if err != nil {
+	if err != nil || job.Status != subagentStatusRunning {
 		return
 	}
 	if strings.TrimSpace(job.SessionID) != "" {
@@ -552,8 +552,7 @@ func (a *Agent) runSubagentJob(ctx context.Context, id string, target subagentEv
 		LoopGuardMode:              conversation.LoopGuardMode(loopGuard.Mode),
 		BuildRequest: func(ctx context.Context) (protocol.Request, error) {
 			messages = a.maybeCompactSubagentMessages(ctx, job, messages, target)
-			schemas := task.schemas(ctx, a.toolHandler.ActiveSchemas(job.ToolNames...))
-			req := conversation.NewRequest(a.cfg.Model, a.cfg.MaxTokens, a.cfg.ReasoningEffort, prompts.Build(), messages, schemas)
+			req := a.subagentModelRequest(ctx, job, task, prompts, messages)
 			if sid := strings.TrimSpace(job.SessionID); sid != "" {
 				req.PromptCacheKey = clampCacheKey(sid + ":" + job.ID)
 				req.PromptCacheRetention = protocol.CacheRetentionShort
@@ -697,7 +696,21 @@ func (a *Agent) runSubagentJob(ctx context.Context, id string, target subagentEv
 		return
 	}
 	finished, _ := a.subagentJobs.Finish(id, subagentStatusCompleted, output, "")
-	target.emit(finished, string(subagentStatusCompleted), subagentFinishMessage(subagentStatusCompleted), "", "", "", output)
+	if finished != nil && finished.Status == subagentStatusCompleted {
+		target.emit(finished, string(subagentStatusCompleted), subagentFinishMessage(subagentStatusCompleted), "", "", "", finished.Result)
+	}
+}
+
+func (a *Agent) subagentModelRequest(ctx context.Context, job *subagentJob, task *subagentTaskScope, prompts conversation.PromptLayers, messages []protocol.Message) protocol.Request {
+	if job.InputOnly {
+		maxTokens := 512
+		if a.cfg.MaxTokens > 0 {
+			maxTokens = min(a.cfg.MaxTokens, maxTokens)
+		}
+		return conversation.NewRequest(a.cfg.Model, maxTokens, a.cfg.ReasoningEffort, prompts.Build(), messages, nil)
+	}
+	schemas := task.schemas(ctx, a.toolHandler.ActiveSchemas(job.ToolNames...))
+	return conversation.NewRequest(a.cfg.Model, a.cfg.MaxTokens, a.cfg.ReasoningEffort, prompts.Build(), messages, schemas)
 }
 
 func (a *Agent) subagentMaxTurnsErrorText(id string, job *subagentJob, result *conversation.Result) string {
@@ -763,6 +776,9 @@ func (a *Agent) subagentMaxTurnsErrorText(id string, job *subagentJob, result *c
 func (a *Agent) prepareSubagentWorkspace(job *subagentJob) (*subagentJob, error) {
 	if job == nil {
 		return nil, fmt.Errorf("missing subagent job")
+	}
+	if job.InputOnly {
+		return job, nil
 	}
 	root := strings.TrimSpace(a.subagentJobs.dir)
 	if root == "" && a.cfg != nil {

@@ -77,7 +77,7 @@ func (s *Store) RunArchitecture(ctx context.Context, actor identity.Actor, resou
 		return ArchitectureResult{}, decision, err
 	}
 	if actor.SessionID != "" {
-		if err := loadArchitectureRole(ctx, tx, resource, &actor, false); err != nil {
+		if err := loadArchitectureRole(ctx, tx, resource, &actor, false, time.Time{}); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				decision = identity.Denied(identity.ReasonBindingChanged)
 				err = architectureDenial(decision)
@@ -175,19 +175,33 @@ func (s *Store) ArchitectureActionAllowed(ctx context.Context, actor identity.Ac
 	if actor.SessionID == "" || (action != identity.ArchitectureRead && action != identity.ArchitecturePreview) {
 		return false
 	}
-	if err := loadArchitectureRole(ctx, s.db, resource, &actor, action == identity.ArchitecturePreview); err != nil {
+	if err := loadArchitectureRole(ctx, s.db, resource, &actor, action == identity.ArchitecturePreview, time.Time{}); err != nil {
 		return false
 	}
 	return identity.AuthorizeOperation(actor, action, resource, "", 0, now).Allowed
 }
 
-func loadArchitectureRole(ctx context.Context, db rowQueryer, resource identity.Resource, actor *identity.Actor, activeOnly bool) error {
+// ArchitectureReviewAllowed requires a lead grant that has survived since
+// the turn opened. Restoring a desktop or relinking the lead takes a new turn.
+func (s *Store) ArchitectureReviewAllowed(ctx context.Context, actor identity.Actor, resource identity.Resource, startedAt, now time.Time) bool {
+	if actor.SessionID == "" || startedAt.IsZero() || loadArchitectureRole(ctx, s.db, resource, &actor, true, startedAt) != nil {
+		return false
+	}
+	return identity.AuthorizeOperation(actor, identity.ArchitecturePreview, resource, "", 0, now).Allowed
+}
+
+func loadArchitectureRole(ctx context.Context, db rowQueryer, resource identity.Resource, actor *identity.Actor, activeOnly bool, startedAt time.Time) error {
+	stamp := ""
+	if !startedAt.IsZero() {
+		stamp = formatStamp(startedAt)
+	}
 	return db.QueryRowContext(ctx, `
 		SELECT l.role FROM wc_session_bindings b
 		JOIN wc_context_sessions l ON b.tenant_id=l.tenant_id AND b.context_id=l.context_id AND b.session_id=l.session_id
 		JOIN wc_contexts c ON c.tenant_id=b.tenant_id AND c.id=b.context_id AND c.owner_id=b.owner_id
-		WHERE b.tenant_id=? AND b.owner_id=? AND b.context_id=? AND b.session_id=? AND (NOT ? OR c.status<>?)`,
-		resource.TenantID, resource.OwnerID, resource.ID, actor.SessionID, activeOnly, statusArchived).Scan(&actor.Role)
+		WHERE b.tenant_id=? AND b.owner_id=? AND b.context_id=? AND b.session_id=? AND (NOT ? OR c.status<>?)
+		AND (?='' OR (l.created_at<=? AND c.archived_at<?))`,
+		resource.TenantID, resource.OwnerID, resource.ID, actor.SessionID, activeOnly, statusArchived, stamp, stamp, stamp).Scan(&actor.Role)
 }
 
 func previewArchitecture(ctx context.Context, tx *sql.Tx, actor identity.Actor, resource identity.Resource, command ArchitectureCommand, current Architecture, now time.Time) (ArchitectureResult, error) {
@@ -242,7 +256,7 @@ func finishArchitecture(ctx context.Context, tx *sql.Tx, actor identity.Actor, r
 	}
 	if !undo && change.committed == "" && actor.SessionID == "" && change.sessionID != "" {
 		origin := identity.Actor{SessionID: change.sessionID}
-		err := loadArchitectureRole(ctx, tx, resource, &origin, false)
+		err := loadArchitectureRole(ctx, tx, resource, &origin, false, time.Time{})
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && origin.Role != "lead") {
 			decision = identity.Denied(identity.ReasonBindingChanged)
 			return ArchitectureResult{}, decision, architectureDenial(decision)

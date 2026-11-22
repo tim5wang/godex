@@ -23,6 +23,7 @@ const (
 	previewDesktopArchitecture = "desktop_architecture_preview"
 	desktopArchitecturePolicy  = "desktop-architecture/v1"
 	desktopActionsPolicy       = "desktop-actions/v2"
+	desktopWorkerActionsPolicy = "desktop-actions/v3"
 	priorOutcomeUnknown        = "prior_outcome_unknown"
 	desktopTaskCallLimit       = 4
 )
@@ -191,6 +192,7 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 	})
 	operatorTurn, _ := ctx.Value(templateDraftAuthorityKey{}).(bool)
 	allowTemplateDrafts := previous == nil && operatorTurn && desktopLeadMatches(ctx, store, binding, desktopID, session.id)
+	started, _ := session.getTurnRecord(turnID)
 	authorize := func(runCtx context.Context, name string) bool {
 		usage, _ := conversation.UsageContextFromContext(runCtx)
 		if usage.SessionID != session.id || usage.TurnID != turnID || usage.JobID != "" ||
@@ -199,6 +201,10 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 		}
 		if isDesktopTaskboardAction(name) {
 			return session.agent.AllowsDesktopTaskboardActions() && desktopLeadMatches(runCtx, store, binding, desktopID, session.id)
+		}
+		if name == reviewDesktopArchitecture {
+			return session.agent.AllowsDesktopTaskboardActions() &&
+				store.ArchitectureReviewAllowed(runCtx, actor, resource, started.StartedAt, s.now())
 		}
 		if templateDraftAction(name) {
 			return allowTemplateDrafts && desktopLeadMatches(runCtx, store, binding, desktopID, session.id)
@@ -226,26 +232,43 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 	if store.ArchitectureActionAllowed(ctx, actor, resource, identity.ArchitecturePreview, s.now()) {
 		actions = append(actions, preview)
 	}
-	version := desktopArchitecturePolicy
-	if previous != nil && previous.PolicyVersion == desktopActionsPolicy {
-		version = desktopActionsPolicy
-	}
-	if (previous == nil || previous.PolicyVersion == desktopActionsPolicy) && session.agent.AllowsDesktopTaskboardActions() &&
-		desktopLeadMatches(ctx, store, binding, desktopID, session.id) {
-		if delegation := s.desktopTaskboardActions(session, store, binding, desktopID, turnID); len(delegation) != 0 {
-			actions = append(actions, delegation...)
-			version = desktopActionsPolicy
-		}
-	}
-	if allowTemplateDrafts {
-		actions = append(actions, s.templateDraftActions(session, turnID, resource.NodeID)...)
-		version = desktopActionsPolicy
-	}
+	extra, version := s.desktopExtraActions(ctx, session, store, binding, desktopID, turnID, resource.NodeID, previous, allowTemplateDrafts, authorize)
+	actions = append(actions, extra...)
 	scope := toolruntime.NewTaskCapabilities("work_context://"+desktopID, version, "desktop_session_role", desktopTaskCallLimit, authorize, actions...)
+	scope.DiscardResultOnRevocation(reviewDesktopArchitecture)
 	if uncertainPreview {
 		scope.HoldAction(previewDesktopArchitecture, priorOutcomeUnknown)
 	}
 	return scope
+}
+
+func (s *Service) desktopExtraActions(ctx context.Context, session *sessionState, store *workcontext.Store, binding workcontext.Scope, desktopID, turnID, nodeID string, previous *toolruntime.TaskCapabilitySummary, allowTemplateDrafts bool, authorize func(context.Context, string) bool) ([]toolruntime.Tool, string) {
+	version := desktopArchitecturePolicy
+	if previous != nil {
+		version = previous.PolicyVersion
+		if version != desktopActionsPolicy && version != desktopWorkerActionsPolicy {
+			return nil, desktopArchitecturePolicy
+		}
+	}
+	var actions []toolruntime.Tool
+	if session.agent.AllowsDesktopTaskboardActions() && desktopLeadMatches(ctx, store, binding, desktopID, session.id) {
+		if delegation := s.desktopTaskboardActions(session, store, binding, desktopID, turnID); len(delegation) != 0 {
+			actions = append(actions, delegation...)
+			if previous == nil {
+				version = desktopWorkerActionsPolicy
+			}
+		}
+		if version == desktopWorkerActionsPolicy {
+			actions = append(actions, s.desktopArchitectureReviewAction(session, desktopID, turnID, authorize))
+		}
+	}
+	if allowTemplateDrafts {
+		actions = append(actions, s.templateDraftActions(session, turnID, nodeID)...)
+		if version == desktopArchitecturePolicy {
+			version = desktopActionsPolicy
+		}
+	}
+	return actions, version
 }
 
 func (s *sessionState) openTurnCapabilities(turnID string, scope *toolruntime.TaskCapabilities) bool {
@@ -343,6 +366,9 @@ func (s *Service) revokeTurnCapabilities(ctx context.Context, sessionID, turnID,
 		return summary, err
 	}
 	s.emitTurnCapabilitiesChanged(session, turnID)
+	if summary.PolicyVersion == desktopWorkerActionsPolicy && (action == "" || action == reviewDesktopArchitecture) {
+		return summary, session.agent.CancelInputOnlyWorkers(context.WithoutCancel(ctx), sessionID, turnID, reviewDesktopArchitecture)
+	}
 	return summary, nil
 }
 

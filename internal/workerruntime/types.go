@@ -31,6 +31,8 @@ func (s Status) Terminal() bool {
 }
 
 type CapabilitySet struct {
+	// InputOnly runs against the supplied prompt without tools or a workspace.
+	InputOnly         bool     `json:"input_only,omitempty"`
 	ToolNames         []string `json:"tool_names,omitempty"`
 	RequiredBundles   []string `json:"required_bundles,omitempty"`
 	RequiredTools     []string `json:"required_tools,omitempty"`
@@ -44,6 +46,7 @@ type CapabilitySet struct {
 
 func (c CapabilitySet) Clone() CapabilitySet {
 	return CapabilitySet{
+		InputOnly:         c.InputOnly,
 		ToolNames:         cloneStrings(c.ToolNames),
 		RequiredBundles:   cloneStrings(c.RequiredBundles),
 		RequiredTools:     cloneStrings(c.RequiredTools),

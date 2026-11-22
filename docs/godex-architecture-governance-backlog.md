@@ -166,7 +166,9 @@
 
 - [x] 桌面预览派工在启动模型前将 worker 回合 ID 与 execution 原子写入任务板。重复提交同一预览返回原执行和回合。worker 忙时，新派工返回 busy，可在空闲后重新预览派工。
 - [x] 成功交付落入会话后关联到原 execution。任务板 reconcile 可从 JSON 或 SQLite 补写丢失的关联，校验会话拥有者并匹配原回合。取消或失败的执行拒绝覆盖，同卡后来发生的会话回合各自保留交付。工作卡的验收仍走既有流程。
-- [ ] 在 `workerruntime/types.go`、本地实现、`backend/taskboard_executor.go` 和 WorkContext 委派处先做一条稳定的 `context → card → execution → session/job → delivery` 路径。把已受权的只读 worker 放入 B03 可选能力视图，主 Agent 可自行选择直接处理或派工。向 worker 传更窄的资源和预算，沿现有 durable store 记录幂等请求、attempt、取消和回执。
+- [x] 已授权的桌面 lead 可在 B03 选择架构直接读取或 `desktop_architecture_review`。评审沿用本地 durable worker，每轮最多两个并行 Job，每个仅接收选定发布版本的至多八个节点、400 字的评审问题和 12 KB 输入。每个 Job 只有一轮模型请求、最多 512 输出 tokens 和 30 秒预算，以原 turn 及稳定槽位去重。
+- [x] 复验直接起草与并行评审后起草，分别验证 schema 按需披露、工作区和工具隔离、跨 owner 拒绝、重复调用复用、重开找回 Job 和回执。撤销本轮评审会取消其未完成的 Job，发布版本变化会阻止旧评审交付。
+- [ ] 将只读 durable Job 接入已有任务板 execution 引用，贯通 `context → card → execution → job → delivery` 的卡片派工和人工验收。
 - [x] 为首个预览派工的 worker 保存启动前检查点。对账确认已登记的回合尚未被接受时，关闭该执行并释放卡片供重新预览。新执行通过 `retry_of` 保留来源。已接收记录、在途提交和较新的会话检查点均不会触发此类关闭。缺少可验证的会话检查点时保留原记录。
 - [x] 任务板可取消已接收的执行，涵盖在线回合、等待审批和重启后尚未打开的会话。先关闭指定执行，再向在线回合发停止信号。新预览派工保留 `retry_of`，原回合仅允许在授权有效时显式续跑。
 - [x] worker 移卡和交付写回使用同一桌面授权校验，校验会话链接及归档时间。同一会话解绑重绑、桌面归档后恢复，都不能让先前的执行重新取得权限。取消及撤权保留已有执行历史。

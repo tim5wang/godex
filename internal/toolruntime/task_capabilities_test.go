@@ -46,6 +46,31 @@ func TestTaskCapabilitiesRevokeOnePreparedAction(t *testing.T) {
 	}
 }
 
+func TestTaskCapabilitiesDiscardResultRevokedDuringExecution(t *testing.T) {
+	handler := NewToolHandler()
+	const action = "review"
+	var scope *TaskCapabilities
+	tool := NewTypedTool(NewToolSpec(action, "Review one input.", map[string]any{"type": "object"}, nil),
+		func(_ context.Context, _ struct{}) (ToolResult, error) {
+			scope.RevokeAction(action)
+			return ToolResult{Text: "late result"}, nil
+		})
+	scope = NewTaskCapabilities("desktop", "v1", "role", 1, func(context.Context, string) bool { return true }, tool)
+	scope.DiscardResultOnRevocation(action)
+	ctx := handler.WithTaskCapabilities(t.Context(), scope)
+	if _, err := handler.Handle(ctx, taskCapabilitiesTool, map[string]any{"action": "select", "name": action}); err != nil {
+		t.Fatal(err)
+	}
+	handler.TaskCapabilitySchemas(ctx)
+	result, err := handler.HandleResult(ctx, action, map[string]any{})
+	if err == nil || result.Text != "" || !strings.Contains(err.Error(), "revoked before delivery") {
+		t.Fatalf("late result was delivered: %+v, %v", result, err)
+	}
+	if summary := scope.Snapshot(); !slices.Equal(summary.Receipts, []TaskCapabilityReceipt{{Action: action, Status: "failed", CallUnits: 1}}) {
+		t.Fatalf("late result changed accounting: %+v", summary)
+	}
+}
+
 func TestReadOnlyTaskCapabilitiesInvalidateReplacedRegistration(t *testing.T) {
 	handler := NewToolHandler()
 	spec := fakeTool{name: "read"}.Spec()

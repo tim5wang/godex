@@ -22,7 +22,7 @@ func (a *Agent) executeSubagentToolForJob(ctx context.Context, name string, inpu
 	if strings.TrimSpace(job.SandboxID) != "" {
 		ctx = tools.WithSandboxID(ctx, job.SandboxID)
 	}
-	if !subagentJobAllowsTool(job.ToolNames, name) {
+	if job.InputOnly || !subagentJobAllowsTool(job.ToolNames, name) {
 		return conversation.ToolExecutionResult{}, fmt.Errorf("capability denied: subagent %s is not allowed to call tool:%s", job.ID, strings.TrimSpace(name))
 	}
 	if err := enforceSubagentWriteScope(name, input, job.WriteScope); err != nil {

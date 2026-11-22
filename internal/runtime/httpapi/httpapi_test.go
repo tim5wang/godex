@@ -607,6 +607,7 @@ func TestRetryTurnEndpointReplaysCanceledTurn(t *testing.T) {
 
 func TestResumeTurnEndpointContinuesInterruptedCheckpoint(t *testing.T) {
 	cfg := newTestConfig(t)
+	cfg.Control.NodeID = "resume-http-node"
 	manager := newTestManager(t, cfg)
 	caller := &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("continued")}}}}
 	service := backend.NewService(cfg, agent.NewSharedDependenciesWithCaller(cfg, caller), commands.NewService(cfg))
@@ -671,9 +672,16 @@ func TestResumeTurnEndpointContinuesInterruptedCheckpoint(t *testing.T) {
 		t.Fatalf("write turns: %v", err)
 	}
 
-	opened := createSessionWithLocator(t, server.URL, map[string]string{"channel": "web", "key": "resume-turn"})
-	if opened.SessionID != sessionID {
-		t.Fatalf("expected fixture session id %s, got %s", sessionID, opened.SessionID)
+	ref := backend.SessionRef{OwnerNodeID: cfg.Control.NodeID, SessionID: sessionID}
+	openResp := postJSON(t, server.URL+"/sessions", map[string]any{"ref": ref})
+	defer openResp.Body.Close()
+	if openResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(openResp.Body)
+		t.Fatalf("open fixture by reference: status %d: %s", openResp.StatusCode, body)
+	}
+	var opened backend.OpenedSession
+	if err := json.NewDecoder(openResp.Body).Decode(&opened); err != nil || opened.Ref == nil || *opened.Ref != ref {
+		t.Fatalf("expected fixture ref %+v, got %+v, err=%v", ref, opened, err)
 	}
 	resumeResp := postJSON(t, server.URL+"/sessions/"+opened.SessionID+"/turns/"+turnID+"/resume", map[string]string{})
 	if resumeResp.StatusCode != http.StatusAccepted {

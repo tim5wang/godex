@@ -83,9 +83,17 @@ type SessionLocator struct {
 	SkipLatestSessionLookup bool `json:"-"`
 }
 
+// SessionRef identifies a session on its owner node. The node is assigned by
+// the backend. Tenant and user authorization come from the request context.
+type SessionRef struct {
+	OwnerNodeID string `json:"owner_node_id"`
+	SessionID   string `json:"session_id"`
+}
+
 // SessionManifest is the persisted session metadata file.
 type SessionManifest struct {
 	MemoryOwner            memory.Owner        `json:"memory_owner,omitempty"`
+	OwnerNodeID            string              `json:"owner_node_id,omitempty"`
 	SessionID              string              `json:"session_id"`
 	Locator                SessionLocator      `json:"locator"`
 	Identity               agent.AgentIdentity `json:"identity,omitempty"`
@@ -162,6 +170,7 @@ type ListedSession struct {
 // OpenedSession describes one opened or resumed session.
 type OpenedSession struct {
 	SessionID              string         `json:"session_id"`
+	Ref                    *SessionRef    `json:"ref,omitempty"`
 	Locator                SessionLocator `json:"locator"`
 	ModelProfileID         string         `json:"model_profile_id,omitempty"`
 	ReasoningEffort        string         `json:"reasoning_effort,omitempty"`
@@ -370,6 +379,9 @@ type Service struct {
 	store    sessionstore.Store
 	storeErr error
 
+	sessionNodeOnce sync.Once
+	sessionNodeID   string
+
 	workContextOnce     sync.Once
 	workContextStore    *workcontext.Store
 	workContextErr      error
@@ -416,6 +428,7 @@ type sessionLoad struct {
 
 type sessionState struct {
 	memoryOwner            memory.Owner
+	ownerNodeID            string
 	workContextScope       workcontext.Scope
 	workContextID          string
 	id                     string
@@ -485,6 +498,8 @@ type EventReplayOptions struct {
 	// It takes precedence over ActiveOnly.
 	TurnID string
 	Limit  int
+	// After resumes strictly after this cursor in the retained replay window.
+	After ReplayCursor
 }
 
 type persistentTimelineSink struct {

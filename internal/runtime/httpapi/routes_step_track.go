@@ -3,11 +3,9 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/tim5wang/godex/internal/contracts/protocol"
@@ -57,7 +55,8 @@ func registerStepTrackRoutes(mux *http.ServeMux, usageService *usage.Service, se
 // serveSessionEventStream streams a session's runtime events as SSE (shared by
 // GET /sessions/{id}/events and GET /v1/agent-steps/{id}/events).
 // ?replay=active replays only the current active turn; ?turn_id filters to one
-// turn. A 20s heartbeat keeps the connection alive through proxy read timeouts.
+// turn. Last-Event-ID resumes after a retained event in that window. A 20s
+// heartbeat keeps the connection alive through proxy read timeouts.
 func serveSessionEventStream(w http.ResponseWriter, r *http.Request, service *backend.Service, sessionID string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -65,38 +64,40 @@ func serveSessionEventStream(w http.ResponseWriter, r *http.Request, service *ba
 		return
 	}
 
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	eventCh := make(chan events.Event, 16)
+	ready := make(chan backend.SessionRef, 1)
+	done := make(chan error, 1)
+	query := r.URL.Query()
+	replay := backend.EventReplayOptions{
+		ActiveOnly: strings.EqualFold(strings.TrimSpace(query.Get("replay")), "active"),
+		TurnID:     strings.TrimSpace(query.Get("turn_id")),
+		After:      backend.ReplayCursor(strings.TrimSpace(r.Header.Get("Last-Event-ID"))),
+	}
+	go func() {
+		done <- service.SubscribeReplayWithReady(ctx, sessionID, events.SinkFunc(func(event events.Event) {
+			select {
+			case <-ctx.Done():
+			case eventCh <- event:
+			}
+		}), replay, func(ref backend.SessionRef) { ready <- ref })
+	}()
+
+	var ref backend.SessionRef
+	select {
+	case <-ctx.Done():
+		return
+	case err := <-done:
+		writeError(w, statusForSessionError(err), err)
+		return
+	case ref = <-ready:
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	_, _ = fmt.Fprint(w, ": connected\n\n")
 	flusher.Flush()
-
-	ctx := r.Context()
-	eventCh := make(chan events.Event, 16)
-	var subscribeOnce sync.Once
-	go func() {
-		replay := backend.EventReplayOptions{}
-		if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("replay")), "active") {
-			replay.ActiveOnly = true
-		}
-		if turnID := strings.TrimSpace(r.URL.Query().Get("turn_id")); turnID != "" {
-			replay.TurnID = turnID
-		}
-		err := service.SubscribeReplay(ctx, sessionID, events.SinkFunc(func(event events.Event) {
-			select {
-			case <-ctx.Done():
-			case eventCh <- event:
-			}
-		}), replay)
-		subscribeOnce.Do(func() {
-			close(eventCh)
-		})
-		if err != nil && !errors.Is(err, context.Canceled) {
-			subscribeOnce.Do(func() {
-				close(eventCh)
-			})
-		}
-	}()
 
 	heartbeat := time.NewTicker(20 * time.Second)
 	defer heartbeat.Stop()
@@ -108,13 +109,15 @@ func serveSessionEventStream(w http.ResponseWriter, r *http.Request, service *ba
 		case <-heartbeat.C:
 			_, _ = fmt.Fprint(w, ": keepalive\n\n")
 			flusher.Flush()
-		case event, ok := <-eventCh:
-			if !ok {
-				return
-			}
+		case <-done:
+			return
+		case event := <-eventCh:
 			data, marshalErr := json.Marshal(event)
 			if marshalErr != nil {
 				continue
+			}
+			if cursor := backend.EventCursor(ref, event); cursor != "" {
+				_, _ = fmt.Fprintf(w, "id: %s\n", cursor)
 			}
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
 			flusher.Flush()

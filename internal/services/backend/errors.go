@@ -6,14 +6,16 @@ import (
 )
 
 var (
-	ErrSessionNotFound    = errors.New("session not found")
-	ErrAttachmentNotFound = errors.New("attachment not found")
-	ErrSessionCorrupt     = errors.New("corrupt session state")
-	ErrSessionBusy        = errors.New("session is running")
-	ErrTurnNotFound       = errors.New("turn not found")
-	ErrTurnNotRetryable   = errors.New("turn is not retryable")
-	ErrTurnNotResumable   = errors.New("turn is not resumable")
-	ErrTurnCanceled       = errors.New("turn canceled")
+	ErrSessionNotFound     = errors.New("session not found")
+	ErrAttachmentNotFound  = errors.New("attachment not found")
+	ErrSessionCorrupt      = errors.New("corrupt session state")
+	ErrSessionBusy         = errors.New("session is running")
+	ErrTurnNotFound        = errors.New("turn not found")
+	ErrTurnNotRetryable    = errors.New("turn is not retryable")
+	ErrTurnNotResumable    = errors.New("turn is not resumable")
+	ErrTurnCanceled        = errors.New("turn canceled")
+	ErrInvalidReplayCursor = errors.New("invalid replay cursor")
+	ErrReplayCursorExpired = errors.New("replay cursor is outside the retained window")
 	// ErrInvalidWorkspaceDir marks a caller-supplied per-session working
 	// directory that failed boundary validation (missing, not a
 	// directory, unresolvable).  The HTTP layer maps it to 400.

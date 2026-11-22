@@ -85,6 +85,7 @@ func (s *Service) persistSession(session *sessionState, updatedAt time.Time) err
 	session.identity = identity
 	manifest := SessionManifest{
 		MemoryOwner:            session.memoryOwner,
+		OwnerNodeID:            session.ownerNodeID,
 		SessionID:              session.id,
 		Locator:                session.locator,
 		Identity:               identity,

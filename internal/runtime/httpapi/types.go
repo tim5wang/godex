@@ -16,6 +16,7 @@ import (
 
 type openSessionRequest struct {
 	Locator backend.SessionLocator `json:"locator"`
+	Ref     *backend.SessionRef    `json:"ref,omitempty"`
 	// WorkspaceDir optionally pins this session's tool execution to an
 	// explicit working directory.  It is folded into the locator's
 	// project_dir metadata before the backend validates and hashes it.

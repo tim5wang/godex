@@ -44,22 +44,26 @@ func (s *Service) Submit(ctx context.Context, sessionID string, envelope message
 // SubmitAsync appends an inbound envelope, immediately returns the accepted turn,
 // and continues the agent turn on a service-owned background context.
 func (s *Service) SubmitAsync(ctx context.Context, sessionID string, envelope message.Envelope, options ...SubmitOptions) (*SubmitResult, error) {
-	_ = ctx
 	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
+	var queueMode QueueMode
+	if len(options) > 0 {
+		queueMode = options[0].QueueMode
+	}
+	return s.submitAsync(session, envelope, queueMode)
+}
+
+func (s *Service) submitAsync(session *sessionState, envelope message.Envelope, queueMode QueueMode) (*SubmitResult, error) {
+	sessionID := session.id
 	release, ok := session.tryAcquire()
 	if !ok {
 		// Session is busy: every inbound message goes to the queue and shows in
 		// the chat's queued strip. Steering is explicit — the user picks the
 		// "_↑" button on a queued message (SteerQueuedTurn) to inject it into
 		// the running turn; it is never done implicitly at submit time.
-		mode := QueueModeFollowUp
-		if len(options) > 0 && strings.TrimSpace(string(options[0].QueueMode)) != "" {
-			mode = normalizeQueueMode(options[0].QueueMode)
-		}
-		return s.enqueueTurn(session, envelope, mode)
+		return s.enqueueTurn(session, envelope, normalizeQueueMode(queueMode))
 	}
 	released := false
 	defer func() {
@@ -902,41 +906,7 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 		})
 	}
 
-	session.events.Emit(events.Event{
-		SessionID: sessionID,
-		TurnID:    turnID,
-		Type:      events.EventSnapshotReady,
-		Timestamp: updatedAt,
-		Payload: events.SnapshotPayload{
-			UpdatedAt: updatedAt,
-			Running:   false,
-		},
-	})
-
-	// Persist the desktop event before notifying clients to refresh their panels,
-	// otherwise a fast turn_completed listener can re-read the old timeline.
-	s.recordWorkContextSessionTurn(session, turnID, status)
-	session.events.Emit(events.Event{
-		SessionID: sessionID,
-		TurnID:    turnID,
-		Type:      events.EventTurnCompleted,
-		Timestamp: updatedAt,
-		Payload:   events.TurnPayload{Status: status},
-	})
-	s.captureTurnMemories(session, updatedAt, turnID, status, priorMessageCount)
-	_ = s.writeSessionTimeline(session)
-
-	// The turn reached a terminal status and the last persist above captured
-	// the full timeline into a durable checkpoint. Rotate the append-only
-	// event journal so it only carries crash-recovery deltas since the last
-	// completed turn instead of growing unboundedly. Rotation is best-effort:
-	// a stale journal is harmless (events deduplicate on replay), so a failure
-	// here never fails the turn itself.
-	if isTerminalTurnStatus(status) && persistErr == nil {
-		if rotateErr := s.rotateSessionEventJournal(session); rotateErr != nil {
-			// best-effort: ignore
-		}
-	}
+	s.publishTurnCompletion(session, turnID, status, updatedAt, priorMessageCount, persistErr == nil)
 
 	return &SubmitResult{
 		SessionID:        sessionID,

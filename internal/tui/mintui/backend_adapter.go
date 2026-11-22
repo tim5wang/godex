@@ -3,6 +3,7 @@ package mintui
 import (
 	"context"
 
+	"github.com/tim5wang/godex/internal/domain/message"
 	rtbackend "github.com/tim5wang/godex/internal/services/backend"
 )
 
@@ -17,9 +18,7 @@ import (
 // (MintuiListLongTasks / MintuiGetLongTask / MintuiCancelLongTask)
 // that the adapter forwards to.
 //
-// The other 16 Backend methods (OpenSession, Snapshot, Submit,
-// …) are inherited from the embedded *rtbackend.Service so we
-// do not have to repeat them here.
+// Most session methods are inherited from the shared *rtbackend.Service.
 //
 // One-line wire-up in cmd/godex/main.go:
 //
@@ -32,6 +31,16 @@ type BackendAdapter struct {
 // returns a value that satisfies mintui.Backend.
 func NewBackendAdapter(s *rtbackend.Service) *BackendAdapter {
 	return &BackendAdapter{Service: s}
+}
+
+// SubmitAsync marks interactive terminal input before passing it to the
+// shared application turn entry point.
+func (a *BackendAdapter) SubmitAsync(ctx context.Context, sessionID string, envelope message.Envelope, options ...rtbackend.SubmitOptions) (*rtbackend.SubmitResult, error) {
+	opts := rtbackend.TurnOptions{Entrypoint: rtbackend.TurnEntrypointTUI}
+	if len(options) > 0 {
+		opts.QueueMode = options[0].QueueMode
+	}
+	return a.Service.SubmitTurn(ctx, rtbackend.SessionRef{SessionID: sessionID}, envelope, opts)
 }
 
 // ListLongTasks implements Backend by delegating to the

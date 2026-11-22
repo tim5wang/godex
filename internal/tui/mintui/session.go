@@ -64,7 +64,7 @@ type Backend interface {
 	PendingPermissions(context.Context, string) ([]tools.PendingPermission, error)
 	ApprovePermission(context.Context, string, string, tools.PermissionGrantScope) (tools.PermissionResolution, error)
 	DenyPermission(context.Context, string, string, string) (tools.PermissionResolution, error)
-	AttachSink(string, events.Sink) (func(), error)
+	AttachSessionSink(context.Context, string, events.Sink) (func(), error)
 	Models(context.Context, string) (rtbackend.ModelsView, error)
 	SetSessionModelProfile(context.Context, string, string) (rtbackend.ModelsView, error)
 	SetSessionACPAgentReasoningEffort(context.Context, string, string) (rtbackend.ModelsView, error)
@@ -356,7 +356,7 @@ func (s *Session) Run(ctx context.Context, locator rtbackend.SessionLocator) err
 	// Subscribe to backend events. The sink handler writes
 	// assistant text deltas to the TUI output area and updates
 	// the status bar on phase changes.
-	unsubscribe, err := s.backend.AttachSink(opened.SessionID, events.SinkFunc(s.handleEvent))
+	unsubscribe, err := s.backend.AttachSessionSink(ctx, opened.SessionID, events.SinkFunc(s.handleEvent))
 	if err != nil {
 		return fmt.Errorf("attach event sink: %w", err)
 	}
@@ -779,7 +779,7 @@ func (s *Session) handleReasoningSelect(ctx *minitui.CommandContext) {
 // to resume. Sessions from the current workspace are listed first,
 // sorted by most recent activity (newest first).
 func (s *Session) handleResumeSelect(ctx *minitui.CommandContext) {
-	allSessions, err := s.backend.ListSessions(context.Background(), rtbackend.SessionListFilter{})
+	allSessions, err := s.backend.ListSessions(s.requestContext(), rtbackend.SessionListFilter{})
 	if err != nil {
 		ctx.Write("Error: failed to list sessions: " + err.Error() + "\n")
 		return
@@ -864,7 +864,7 @@ func (s *Session) handleResumeSelect(ctx *minitui.CommandContext) {
 		Metadata:                chosen.Locator.Metadata,
 		SkipLatestSessionLookup: true,
 	}
-	if err := s.switchSession(context.Background(), locator); err != nil {
+	if err := s.switchSession(s.requestContext(), locator); err != nil {
 		ctx.Write("Error: failed to switch session: " + err.Error() + "\n")
 		return
 	}
@@ -874,12 +874,12 @@ func (s *Session) handleResumeSelect(ctx *minitui.CommandContext) {
 // handleNewSession creates a new session and switches to it.
 func (s *Session) handleNewSession(ctx *minitui.CommandContext) {
 	ctx.Write("Creating new session...\n")
-	locator, err := s.backend.CreateNewSession(context.Background())
+	locator, err := s.backend.CreateNewSession(s.requestContext())
 	if err != nil {
 		ctx.Write("Error: failed to create new session: " + err.Error() + "\n")
 		return
 	}
-	if err := s.switchSession(context.Background(), locator); err != nil {
+	if err := s.switchSession(s.requestContext(), locator); err != nil {
 		ctx.Write("Error: failed to switch to new session: " + err.Error() + "\n")
 		return
 	}
@@ -890,7 +890,7 @@ func (s *Session) handleNewSession(ctx *minitui.CommandContext) {
 // key, or title) and switches to it if a unique match is found. If multiple
 // matches are found, it lists them.
 func (s *Session) handleResumeArgs(ctx *minitui.CommandContext, query string) {
-	allSessions, err := s.backend.ListSessions(context.Background(), rtbackend.SessionListFilter{})
+	allSessions, err := s.backend.ListSessions(s.requestContext(), rtbackend.SessionListFilter{})
 	if err != nil {
 		ctx.Write("Error: " + err.Error() + "\n")
 		return
@@ -920,7 +920,7 @@ func (s *Session) handleResumeArgs(ctx *minitui.CommandContext, query string) {
 			Metadata:                chosen.Locator.Metadata,
 			SkipLatestSessionLookup: true,
 		}
-		if err := s.switchSession(context.Background(), locator); err != nil {
+		if err := s.switchSession(s.requestContext(), locator); err != nil {
 			ctx.Write("Error: " + err.Error() + "\n")
 			return
 		}
@@ -989,7 +989,7 @@ func (s *Session) switchSession(ctx context.Context, locator rtbackend.SessionLo
 	}
 
 	// Subscribe to new session events
-	unsub, err := s.backend.AttachSink(opened.SessionID, events.SinkFunc(s.handleEvent))
+	unsub, err := s.backend.AttachSessionSink(ctx, opened.SessionID, events.SinkFunc(s.handleEvent))
 	if err != nil {
 		return fmt.Errorf("attach event sink: %w", err)
 	}
@@ -1059,7 +1059,7 @@ func (s *Session) cancelActiveTurn() bool {
 	if turnID == "" {
 		return false
 	}
-	_, err := s.backend.CancelTurn(context.Background(), s.sessionID, turnID)
+	_, err := s.backend.CancelTurn(s.requestContext(), s.sessionID, turnID)
 	return err == nil
 }
 
@@ -1816,8 +1816,15 @@ func (s *Session) replayUserTurn(text string) {
 
 // ── snapshot & status bar ────────────────────────────────────────
 
+func (s *Session) requestContext() context.Context {
+	if s.runCtx != nil {
+		return s.runCtx
+	}
+	return context.Background()
+}
+
 func (s *Session) refreshSnapshot() {
-	snap, err := s.backend.Snapshot(context.Background(), s.sessionID)
+	snap, err := s.backend.Snapshot(s.requestContext(), s.sessionID)
 	if err != nil {
 		return
 	}

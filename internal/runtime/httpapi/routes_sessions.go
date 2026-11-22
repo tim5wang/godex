@@ -23,28 +23,7 @@ func registerSessionRoutes(mux *http.ServeMux, service *backend.Service, protect
 	// requireCenterExecution, so driving a remote node from the center still works.
 	gated := requireCenterExecution(protected)
 	mux.Handle("POST /sessions", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req openSessionRequest
-		if err := decodeJSON(r, &req); err != nil {
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-		// Fold the optional workspace_dir into the locator's project_dir
-		// metadata so the backend sees a single source of truth.  An
-		// explicit locator metadata entry wins when both are set.
-		if dir := strings.TrimSpace(req.WorkspaceDir); dir != "" {
-			if req.Locator.Metadata == nil {
-				req.Locator.Metadata = map[string]string{}
-			}
-			if strings.TrimSpace(req.Locator.Metadata["project_dir"]) == "" {
-				req.Locator.Metadata["project_dir"] = dir
-			}
-		}
-		opened, err := service.OpenSession(r.Context(), req.Locator)
-		if err != nil {
-			writeError(w, statusForSessionError(err), err)
-			return
-		}
-		writeJSON(w, http.StatusOK, opened)
+		handleOpenSession(w, r, service)
 	})))
 	mux.Handle("GET /sessions", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		list, err := service.ListSessions(r.Context(), backend.SessionListFilter{
@@ -279,4 +258,35 @@ func sessionContextUsageHandler(service *backend.Service) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, usage)
 	}
+}
+
+func handleOpenSession(w http.ResponseWriter, r *http.Request, service *backend.Service) {
+	var req openSessionRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	// Fold the optional workspace_dir into the locator's project_dir
+	// metadata so the backend sees a single source of truth.  An
+	// explicit locator metadata entry wins when both are set.
+	if dir := strings.TrimSpace(req.WorkspaceDir); dir != "" {
+		if req.Locator.Metadata == nil {
+			req.Locator.Metadata = map[string]string{}
+		}
+		if strings.TrimSpace(req.Locator.Metadata["project_dir"]) == "" {
+			req.Locator.Metadata["project_dir"] = dir
+		}
+	}
+	var opened *backend.OpenedSession
+	var err error
+	if req.Ref != nil {
+		opened, err = service.OpenSessionRef(r.Context(), *req.Ref)
+	} else {
+		opened, err = service.OpenSession(r.Context(), req.Locator)
+	}
+	if err != nil {
+		writeError(w, statusForSessionError(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, opened)
 }

@@ -72,8 +72,10 @@
 
 ### B01 会话引用与 turn 入口收口 · M
 
-- [ ] 在 `internal/services/backend` 固化 SessionRef、TurnOptions、identity/entrypoint 的来源以及 replay cursor。为 HTTP 和 TUI 提供同一个会话应用入口。把 `finishAgentTurnLocked` 中一组独立的副作用迁至适合的职责内，以现有协议事件和持久化方式承载。
-- 验收用两个客户端打开同一 owner session，发起、查看回放、恢复和取消。跨 owner、失效授权、过期 cursor 都有确定结果。A02 fixture 继续过。回退切回兼容 facade 和旧 locator。
+- [x] `SessionRef` 含 owner node 和 canonical session ID。HTTP `POST /sessions` 接受 `ref` 或既有 locator。引用由后端解析，owner 权限来自可信上下文。历史会话从当前节点解析缺失的 owner node，并在后续写入时保存。终端仍支持本机 locator。
+- [x] HTTP 和 TUI 经 `SubmitTurn` 写入入口与请求身份。会话、turn、事件格式延用现有存储。`publishTurnCompletion` 按原顺序发布快照、记录桌面进展、发布终态并维护事件日志。
+- [x] SSE 为可重放事件提供 `id`。重连可用 `Last-Event-ID` 取保留窗口中游标之后的事件。无效格式返回 400，窗口外返回 409，客户端可用会话快照恢复。流式文本与思考片段随现有规则合并或丢弃。
+- 验收覆盖 HTTP 与 TUI 共享会话、发起回合、恢复中断回合、取消和事件重连，以及 JSON/SQLite 重开、跨 owner 拒绝和无效凭据。客户端通过同一后端实例时共享活跃回合。跨进程访问使用后续网关工作。回退切回旧 locator、`SubmitAsync` 和无游标 SSE。
 
 ### B02 统一授权操作和审计 · M
 

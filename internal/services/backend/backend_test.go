@@ -4400,6 +4400,11 @@ func TestSteerQueuedTurnInjectsIntoRunningTurn(t *testing.T) {
 		t.Fatal("timed out waiting for second model call after steering")
 	}
 
+	// The stub signals started before recording its request.
+	finished := waitForBackendSnapshot(t, service, sessionID, func(snapshot Snapshot) bool {
+		return !snapshot.Running && len(snapshot.QueuedTurns) == 0
+	})
+
 	var secondReq protocol.Request
 	func() {
 		caller.mu.Lock()
@@ -4438,9 +4443,6 @@ func TestSteerQueuedTurnInjectsIntoRunningTurn(t *testing.T) {
 		t.Fatalf("steering message not framed as interruption in model request: %+v", secondReq.Messages)
 	}
 
-	finished := waitForBackendSnapshot(t, service, sessionID, func(snapshot Snapshot) bool {
-		return !snapshot.Running && len(snapshot.QueuedTurns) == 0
-	})
 	seenSteer := false
 	for _, msg := range finished.Messages {
 		if strings.Contains(protocol.MessageText(msg), "task B") {

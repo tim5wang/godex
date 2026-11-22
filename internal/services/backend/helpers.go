@@ -146,9 +146,12 @@ func (s *Service) describeSession(session *sessionState) *OpenedSession {
 	session.mu.RLock()
 	defer session.mu.RUnlock()
 
+	locator := session.locator
+	locator.Metadata = cloneStringMap(locator.Metadata)
 	return &OpenedSession{
 		SessionID:              session.id,
-		Locator:                session.locator,
+		Ref:                    session.sessionRef(),
+		Locator:                locator,
 		ModelProfileID:         strings.TrimSpace(session.modelProfileID),
 		ReasoningEffort:        normalizeSessionReasoningEffort(session.reasoningEffort),
 		ParentSessionID:        strings.TrimSpace(session.parentSessionID),
@@ -243,6 +246,7 @@ func (s *Service) writeManifestForSession(session *sessionState) {
 	session.mu.RLock()
 	manifest := SessionManifest{
 		MemoryOwner:            session.memoryOwner,
+		OwnerNodeID:            session.ownerNodeID,
 		SessionID:              session.id,
 		Locator:                session.locator,
 		Identity:               session.identity,

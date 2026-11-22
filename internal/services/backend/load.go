@@ -47,6 +47,10 @@ func (s *Service) workContextToolEnabled(sessionID, templateID string) bool {
 }
 
 func (s *Service) loadSession(sessionID string, locator SessionLocator, owners ...memory.Owner) (*sessionState, error) {
+	return s.loadSessionForNode(sessionID, locator, "", owners...)
+}
+
+func (s *Service) loadSessionForNode(sessionID string, locator SessionLocator, requiredNodeID string, owners ...memory.Owner) (*sessionState, error) {
 	now := s.now()
 	session := &sessionState{
 		id:         sessionID,
@@ -65,8 +69,7 @@ func (s *Service) loadSession(sessionID string, locator SessionLocator, owners .
 		return nil, err
 	}
 	manifest, state := snapshot.Manifest, snapshot.State
-	session.memoryOwner, err = resolveSessionMemoryOwner(sessionID, manifest, owners)
-	if err != nil {
+	if err := s.bindSessionOwner(session, manifest, requiredNodeID, owners); err != nil {
 		return nil, err
 	}
 	session.graph = snapshot.Graph

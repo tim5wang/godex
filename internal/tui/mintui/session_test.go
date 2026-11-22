@@ -153,7 +153,7 @@ func (f *fakeBackend) ApprovePermission(ctx context.Context, id, p string, s too
 func (f *fakeBackend) DenyPermission(ctx context.Context, id, p, r string) (tools.PermissionResolution, error) {
 	return tools.PermissionResolution{}, nil
 }
-func (f *fakeBackend) AttachSink(id string, sink events.Sink) (func(), error) {
+func (f *fakeBackend) AttachSessionSink(ctx context.Context, id string, sink events.Sink) (func(), error) {
 	return func() {}, nil
 }
 func (f *fakeBackend) Models(ctx context.Context, id string) (rtbackend.ModelsView, error) {

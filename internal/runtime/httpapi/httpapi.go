@@ -782,7 +782,7 @@ func statusForSessionError(err error) int {
 	if errors.Is(err, backend.ErrTurnNotRetryable) {
 		return http.StatusConflict
 	}
-	if errors.Is(err, backend.ErrTurnNotResumable) {
+	if errors.Is(err, backend.ErrTurnNotResumable) || errors.Is(err, backend.ErrReplayCursorExpired) {
 		return http.StatusConflict
 	}
 	if errors.Is(err, backend.ErrSessionBusy) {
@@ -797,7 +797,7 @@ func statusForSessionError(err error) int {
 	if errors.Is(err, skill.ErrSkillInvalidRequest) {
 		return http.StatusBadRequest
 	}
-	if errors.Is(err, backend.ErrInvalidWorkspaceDir) {
+	if errors.Is(err, backend.ErrInvalidWorkspaceDir) || errors.Is(err, backend.ErrInvalidReplayCursor) {
 		return http.StatusBadRequest
 	}
 	if errors.Is(err, skill.ErrSkillConflict) {

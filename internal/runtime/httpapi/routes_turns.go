@@ -39,22 +39,15 @@ func registerTurnRoutes(
 		if strings.TrimSpace(envelope.Text) == "" && strings.TrimSpace(req.Text) != "" {
 			envelope = message.NewRuntimeEnvelope(message.SourceGateway, r.PathValue("id"), req.Sender, req.Text, time.Now(), nil)
 		}
-		if envelope.Source == "" {
-			envelope.Source = message.SourceGateway
-		}
 		if strings.TrimSpace(envelope.BodyText()) == "" && len(envelope.Attachments) == 0 {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("message text or attachments required"))
 			return
 		}
-		var (
-			result *backend.SubmitResult
-			err    error
-		)
-		if queueMode := strings.TrimSpace(req.QueueMode); queueMode != "" {
-			result, err = service.SubmitAsync(r.Context(), r.PathValue("id"), envelope, backend.SubmitOptions{QueueMode: backend.QueueMode(queueMode)})
-		} else {
-			result, err = service.SubmitAsync(r.Context(), r.PathValue("id"), envelope)
-		}
+		ref := backend.SessionRef{SessionID: r.PathValue("id")}
+		result, err := service.SubmitTurn(r.Context(), ref, envelope, backend.TurnOptions{
+			Entrypoint: backend.TurnEntrypointHTTP,
+			QueueMode:  backend.QueueMode(req.QueueMode),
+		})
 		if err != nil {
 			writeError(w, statusForSessionError(err), err)
 			return

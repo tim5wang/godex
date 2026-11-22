@@ -256,17 +256,22 @@ func (s *Service) OpenSession(ctx context.Context, locator SessionLocator) (*Ope
 		}
 	}
 
+	return s.openResolvedSession(ctx, SessionRef{SessionID: sessionID}, normalized)
+}
+
+func (s *Service) openResolvedSession(ctx context.Context, ref SessionRef, locator SessionLocator) (*OpenedSession, error) {
+	sessionID := ref.SessionID
 	s.mu.Lock()
 	if s.deleting[sessionID] {
 		s.mu.Unlock()
 		return nil, newSessionBusyError(sessionID)
 	}
 	if existing := s.sessions[sessionID]; existing != nil {
-		if !sessionMemoryOwnerMatches(ctx, existing) {
+		if !existing.matchesSessionRef(ref) || !sessionMemoryOwnerMatches(ctx, existing) {
 			s.mu.Unlock()
 			return nil, newSessionNotFoundError(sessionID)
 		}
-		if profile := strings.TrimSpace(normalized.Metadata["agent_profile"]); profile != "" {
+		if profile := strings.TrimSpace(locator.Metadata["agent_profile"]); profile != "" {
 			existing.mu.Lock()
 			if existing.locator.Metadata == nil {
 				existing.locator.Metadata = map[string]string{}
@@ -286,7 +291,7 @@ func (s *Service) OpenSession(ctx context.Context, locator SessionLocator) (*Ope
 			if pending.err != nil {
 				return nil, pending.err
 			}
-			if !sessionMemoryOwnerMatches(ctx, pending.session) {
+			if !pending.session.matchesSessionRef(ref) || !sessionMemoryOwnerMatches(ctx, pending.session) {
 				return nil, newSessionNotFoundError(sessionID)
 			}
 			return s.describeSession(pending.session), nil
@@ -300,11 +305,11 @@ func (s *Service) OpenSession(ctx context.Context, locator SessionLocator) (*Ope
 	s.mu.Unlock()
 
 	owner, _ := memory.OwnerFromContext(ctx)
-	loaded, err := s.loadSession(sessionID, normalized, owner)
+	loaded, err := s.loadSessionForNode(sessionID, locator, ref.OwnerNodeID, owner)
 	if err != nil {
-		if s.cfg != nil && s.cfg.Runtime.Recovery.AutoRepairSessions {
+		if ref.OwnerNodeID == "" && s.cfg != nil && s.cfg.Runtime.Recovery.AutoRepairSessions {
 			if report, repairErr := s.RepairSessions(ctx, sessionrepair.Request{SessionID: sessionID}); repairErr == nil && report.Changed {
-				loaded, err = s.loadSession(sessionID, normalized, owner)
+				loaded, err = s.loadSession(sessionID, locator, owner)
 			}
 		}
 	}
@@ -1031,6 +1036,12 @@ func (s *Service) Subscribe(ctx context.Context, sessionID string, sink events.S
 // events before streaming new events. Live events that arrive during replay are
 // buffered and delivered after replay, so reconnects do not miss the current turn.
 func (s *Service) SubscribeReplay(ctx context.Context, sessionID string, sink events.Sink, replay EventReplayOptions) error {
+	return s.SubscribeReplayWithReady(ctx, sessionID, sink, replay, nil)
+}
+
+// SubscribeReplayWithReady notifies a transport after authorization and cursor
+// validation, before emitting replay or live events.
+func (s *Service) SubscribeReplayWithReady(ctx context.Context, sessionID string, sink events.Sink, replay EventReplayOptions, ready func(SessionRef)) error {
 	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return err
@@ -1047,9 +1058,20 @@ func (s *Service) SubscribeReplay(ctx context.Context, sessionID string, sink ev
 	}))
 	defer unsubscribe()
 
-	replayed := make(map[string]struct{})
-	for _, event := range session.replayEvents(replay) {
+	ref := SessionRef{OwnerNodeID: session.ownerNodeID, SessionID: session.id}
+	entries := session.replayEvents(replay)
+	first, err := replayStart(ref, entries, replay.After)
+	if err != nil {
+		return err
+	}
+	if ready != nil {
+		ready(ref)
+	}
+	replayed := make(map[string]struct{}, len(entries))
+	for _, event := range entries {
 		replayed[eventReplayKey(event)] = struct{}{}
+	}
+	for _, event := range entries[first:] {
 		sink.Emit(event)
 	}
 
@@ -1084,7 +1106,13 @@ func (s *Service) emitSkillRefresh(session *sessionState, updatedAt time.Time) {
 
 // AttachSink registers a live in-process sink and returns an unsubscribe function.
 func (s *Service) AttachSink(sessionID string, sink events.Sink) (func(), error) {
-	session, err := s.requireSession(sessionID)
+	return s.AttachSessionSink(context.Background(), sessionID, sink)
+}
+
+// AttachSessionSink attaches a live in-process consumer with the session's
+// owner check. Clients that need replay use SubscribeReplay.
+func (s *Service) AttachSessionSink(ctx context.Context, sessionID string, sink events.Sink) (func(), error) {
+	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}

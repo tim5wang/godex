@@ -39,6 +39,7 @@ type contextBaselineRow struct {
 	SystemTokens            int                      `json:"system_estimated_tokens"`
 	MessageTokens           int                      `json:"message_estimated_tokens"`
 	SchemaTokens            int                      `json:"schema_estimated_tokens"`
+	ToolCatalogTokens       int                      `json:"tool_catalog_estimated_tokens"`
 	RuntimeTailTokens       int                      `json:"runtime_tail_estimated_tokens"`
 	TotalTokens             int                      `json:"total_estimated_tokens"`
 	ContextSources          []protocol.ContextSource `json:"context_sources"`
@@ -191,6 +192,13 @@ func runRuntimeContextBaseline(t *testing.T, model, cacheMode string) {
 		if phase.name == "bundle_after" && diagnostics.ToolsHash == records[i-1].Diagnostics.ToolsHash {
 			t.Fatal("bundle activation left the tools fingerprint unchanged")
 		}
+		if strings.HasPrefix(phase.name, "append_") {
+			previous := records[i-1].Diagnostics
+			if diagnostics.SystemHash != previous.SystemHash || diagnostics.ToolsHash != previous.ToolsHash ||
+				diagnostics.SettingsHash != previous.SettingsHash || diagnostics.CommonPrefixItems != len(previous.InputHashes) {
+				t.Fatalf("%s: append-only turn changed the preceding request prefix", phase.name)
+			}
+		}
 		logRuntimeContextBaseline(t, i+1, phase.name, record, timing)
 	}
 }
@@ -220,7 +228,12 @@ func logRuntimeContextBaseline(t *testing.T, turn int, phase string, record *llm
 		Completed:           true,
 	}
 	for _, message := range request.Messages {
-		row.MessageTokens += estimateMessage(protocol.Message{Role: message.Role, Content: message.Content})
+		captured := protocol.Message{Role: message.Role, Content: message.Content}
+		row.MessageTokens += estimateMessage(captured)
+		if _, availability, found := strings.Cut(protocol.MessageText(captured), "# Tool Availability\n"); found {
+			section, _, _ := strings.Cut(availability, "\n\n# ")
+			row.ToolCatalogTokens += compress.CountTokens("# Tool Availability\n" + section)
+		}
 	}
 	row.TotalTokens = row.SystemTokens + row.MessageTokens + row.SchemaTokens + row.RuntimeTailTokens
 	data, err := json.Marshal(row)

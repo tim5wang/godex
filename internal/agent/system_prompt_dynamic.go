@@ -473,14 +473,14 @@ func buildToolAvailabilityPrompt(catalog tools.ToolCatalog) string {
 		lines = append(lines, "Use active web_search/web_fetch for normal web work. Shell is allowed only after a reported fetch failure with a fallback_hint explicitly requiring it and an active shell tool; it remains subject to shell/network/approval policy.")
 	}
 
-	if active := formatBundleSummary(catalog.Bundles, true); active != "" {
+	if active := formatBundleNames(catalog.Bundles, true); active != "" {
 		lines = append(lines, "- Active bundles: "+active)
 	}
 	if activeTools := formatActiveToolNames(catalog); activeTools != "" {
 		lines = append(lines, "- Active tools: "+activeTools)
 	}
 	if hasToolExchange {
-		if available := formatBundleSummary(catalog.Bundles, false); available != "" {
+		if available := formatBundleNames(catalog.Bundles, false); available != "" {
 			lines = append(lines, "- Available bundles: "+available)
 		}
 	}
@@ -519,7 +519,7 @@ func buildToolAvailabilityPromptForProfile(catalog tools.ToolCatalog, profile st
 	if forbidden := activeReplacementForbiddenTools(catalog); forbidden != "" {
 		lines = append(lines, "Use active "+forbidden+" during normal operation. For a reported web_fetch failure, shell fallback is allowed only when the returned fallback_hint explicitly requires it and shell is active; existing network/approval policy still applies.")
 	}
-	if active := formatBundleSummary(catalog.Bundles, true); active != "" {
+	if active := formatBundleNames(catalog.Bundles, true); active != "" {
 		lines = append(lines, "- Active bundles: "+active)
 	}
 	if activeTools := formatActiveToolNames(catalog); activeTools != "" {
@@ -691,36 +691,20 @@ func appendBudgetedCatalogLine(lines *[]string, line string) bool {
 	return true
 }
 
-func formatBundleSummary(items []tools.BundleCatalogItem, active bool) string {
-	parts := make([]string, 0, len(items))
+func formatBundleNames(items []tools.BundleCatalogItem, active bool) string {
+	names := make([]string, 0, len(items))
 	for _, item := range items {
 		if item.Active != active {
 			continue
 		}
-		if item.Name == tools.BundleAlwaysOn && !active {
-			continue
+		name := item.Name
+		if name == tools.BundleAlwaysOn {
+			if !active {
+				continue
+			}
+			name += " [template-pinned]"
 		}
-		part := item.Name
-		if item.Name == tools.BundleAlwaysOn {
-			part += " [template-pinned]"
-		}
-		if strings.TrimSpace(item.Summary) != "" {
-			part += " (" + item.Summary + ")"
-		}
-		parts = append(parts, part)
-	}
-	return strings.Join(parts, ", ")
-}
-
-func formatBundleNames(items []tools.BundleCatalogItem, active bool) string {
-	names := make([]string, 0, len(items))
-	for _, item := range items {
-		if item.Name == tools.BundleAlwaysOn && !active {
-			continue
-		}
-		if item.Active == active {
-			names = append(names, item.Name)
-		}
+		names = append(names, name)
 	}
 	return strings.Join(names, ", ")
 }

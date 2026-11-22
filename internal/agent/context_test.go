@@ -914,10 +914,13 @@ func TestBuildContextPreloadsWebForWeatherQueries(t *testing.T) {
 	if _, ok := schemaByName(build.ToolSchemas, "web_fetch"); !ok {
 		t.Fatalf("expected web_fetch schema for weather query, got %+v", build.ToolSchemas)
 	}
-	if strings.Contains(build.System, "web (current information lookup and page fetching)") {
+	if strings.Contains(build.System, "- Active bundles:") {
 		t.Fatalf("did not expect active web bundle state in system prompt, got %q", build.System)
 	}
-	if got := runtimePromptStateText(build.Messages); !strings.Contains(got, "web (current information lookup and page fetching)") {
+	got := runtimePromptStateText(build.Messages)
+	_, active, _ := strings.Cut(got, "- Active bundles: ")
+	active, _, _ = strings.Cut(active, "\n")
+	if !slices.Contains(strings.Split(active, ", "), "web") {
 		t.Fatalf("expected runtime prompt state to show active web bundle, got %q", got)
 	}
 }
@@ -1109,8 +1112,8 @@ func TestBuildContextIncludesToolAvailabilityPrompt(t *testing.T) {
 		"Use tool_exchange with a short query to discover or change bundle state when needed.",
 		"Shell is allowed only after a reported fetch failure with a fallback_hint explicitly requiring it",
 		"Keep the active tool workspace tidy: use disable_bundles for active bundles that this conversation no longer needs.",
-		"- Active bundles: always_on [template-pinned] (Host-resident meta tools (memory, skills, compression, session management, tool exchange, ...)), core_code (workspace shell commands and code file access), lsp (LSP code intelligence (definitions, references, hover, diagnostics, completions)), mcp (configured MCP resource servers), planning (lightweight todo planning and progress tracking), task_board (persistent task board operations), web (current information lookup and page fetching)",
-		"- Available bundles: background (long-running command execution and status checks), desktop (local desktop screenshots, clipboard, keyboard, mouse, and window inspection), external_agents (external ACP agent delegation over stdio), packages (declaration-only package and prompt ecosystem), subagent (isolated delegated exploration or implementation work), team (teammate inbox, messaging, and approval workflows)",
+		"- Active bundles: always_on [template-pinned], core_code, lsp, mcp, planning, task_board, web",
+		"- Available bundles: background, desktop, external_agents, packages, subagent, team",
 	} {
 		if strings.Contains(build.System, want) {
 			t.Fatalf("did not expect tool availability prompt %q in system prompt, got %q", want, build.System)

@@ -1,10 +1,27 @@
 package agent
 
-import "github.com/tim5wang/godex/internal/tools"
+import (
+	"slices"
+
+	"github.com/tim5wang/godex/internal/core/templates"
+	"github.com/tim5wang/godex/internal/tools"
+)
 
 // bundleWorkContext groups the work desktop ledger capability. It is its own
 // bundle (not always_on) so tool_exchange can load and unload it on demand.
 const bundleWorkContext = "work_context"
+
+// AllowsDesktopTaskActions checks the template baseline and the effective set.
+// A legacy bundle activation must not restore access removed by an exact template.
+func (a *Agent) AllowsDesktopTaskActions() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.templateID != "" && a.templateID != templates.BuiltinDefault &&
+		(!slices.Contains(a.templateToolBaseline, "work_context") || !slices.Contains(a.templateToolBaseline, "tool_exchange")) {
+		return false
+	}
+	return a.sessionMode != SessionModeMinimal && a.toolHandler.IsActive("work_context") && a.toolHandler.IsActive("tool_exchange")
+}
 
 // SetWorkContextTool installs the session-bound application capability. The
 // backend supplies the implementation so the Agent does not import its service.

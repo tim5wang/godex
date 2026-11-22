@@ -3,6 +3,7 @@ package toolruntime
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 
@@ -432,6 +433,11 @@ func (h *ToolHandler) PrepareReadOnlyResult(ctx context.Context, name string, ar
 }
 
 func (h *ToolHandler) prepareResult(ctx context.Context, name string, args map[string]interface{}, requireReadOnly bool) (func(context.Context) (ToolResult, error), error) {
+	if scope := h.taskCapabilities(ctx); scope != nil {
+		if tool := scope.tool(name); tool != nil {
+			return h.prepareTaskResult(ctx, scope, tool, args, requireReadOnly)
+		}
+	}
 	h.mu.RLock()
 	tool, ok := h.tools[name]
 	if !ok {
@@ -452,19 +458,31 @@ func (h *ToolHandler) prepareResult(ctx context.Context, name string, args map[s
 		h.mu.RUnlock()
 		return nil, fmt.Errorf("tool %q is not declared safe for parallel reads", name)
 	}
-	schema := tool.Spec().ToolSchema().InputSchema
-	aliases := tool.Spec().Aliases
 	before := append([]BeforeInterceptor{}, h.before...)
 	after := append([]AfterInterceptor{}, h.after...)
 	h.mu.RUnlock()
+	return prepareRegisteredTool(ctx, tool, args, before, after)
+}
+
+func prepareRegisteredTool(ctx context.Context, tool Tool, args map[string]any, before []BeforeInterceptor, after []AfterInterceptor) (func(context.Context) (ToolResult, error), error) {
+	spec := tool.Spec()
 	// Apply aliases before validation so legacy parameter names (e.g. "todos"
 	// → "items") pass schema-required checks. The map mutation is safe because
 	// prepare() applies aliases idempotently.
-	applyAliases(args, aliases)
-	if err := validateToolInputSchema(name, args, schema); err != nil {
+	applyAliases(args, spec.Aliases)
+	if err := validateToolInputSchema(spec.Name, args, spec.InputSchema); err != nil {
 		return nil, err
 	}
 	return prepareToolRuntimeResult(ctx, tool, args, before, after)
+}
+
+func (h *ToolHandler) TaskCapabilitySchemas(ctx context.Context) []protocol.ToolSchema {
+	scope := h.taskCapabilities(ctx)
+	if scope == nil || h.Get(taskCapabilitiesTool) != nil {
+		return nil
+	}
+	schemas := scope.projectedSchemas(ctx)
+	return slices.DeleteFunc(schemas, func(schema protocol.ToolSchema) bool { return h.Get(schema.Name) != nil })
 }
 
 // Schemas returns registered tool schemas, optionally filtered by name.

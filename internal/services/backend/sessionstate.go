@@ -148,6 +148,14 @@ func (s *sessionState) seedTurns(records []TurnRecord) {
 	s.turnsMu.Lock()
 	defer s.turnsMu.Unlock()
 	s.turns = normalizeTurnRecords(records)
+	for i := range s.turns {
+		if current := s.turns[i].Capabilities; current != nil && current.State == "open" {
+			summary := current.Clone()
+			summary.State = "interrupted"
+			summary.Active = nil
+			s.turns[i].Capabilities = &summary
+		}
+	}
 }
 
 func (s *sessionState) seedQueue(items []QueuedTurn) {
@@ -507,6 +515,9 @@ func (s *sessionState) turnRecords(limit int) []TurnRecord {
 	s.turnsMu.RLock()
 	defer s.turnsMu.RUnlock()
 	records := cloneTurnRecords(s.turns)
+	if idx := turnRecordIndex(records, s.capabilityRun.turnID); idx >= 0 {
+		records[idx] = s.withTurnCapabilities(records[idx])
+	}
 	if limit <= 0 || len(records) <= limit {
 		return records
 	}
@@ -526,7 +537,7 @@ func (s *sessionState) getTurnRecord(turnID string) (TurnRecord, error) {
 	if idx < 0 {
 		return TurnRecord{}, newTurnNotFoundError(turnID)
 	}
-	return cloneTurnRecord(s.turns[idx]), nil
+	return s.withTurnCapabilities(cloneTurnRecord(s.turns[idx])), nil
 }
 
 func (s *sessionState) queuedTurns(limit int) []QueuedTurn {

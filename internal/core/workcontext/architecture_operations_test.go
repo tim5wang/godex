@@ -111,6 +111,11 @@ func TestArchitectureOperationsRecheckRevisionAndBinding(t *testing.T) {
 	if _, err := store.LinkSession(ctx, scope, desktop.ID, SessionLink{SessionID: worker.SessionID, Role: "worker"}); err != nil {
 		t.Fatal(err)
 	}
+	if !store.ArchitectureActionAllowed(ctx, lead, resource, identity.ArchitecturePreview, now) ||
+		!store.ArchitectureActionAllowed(ctx, worker, resource, identity.ArchitectureRead, now) ||
+		store.ArchitectureActionAllowed(ctx, worker, resource, identity.ArchitecturePreview, now) {
+		t.Fatal("discovery did not filter actions by persisted role")
+	}
 	if _, _, err := store.RunArchitecture(ctx, worker, resource, ArchitectureCommand{Action: identity.ArchitectureRead}, now); err != nil {
 		t.Fatalf("worker could not read its desktop: %v", err)
 	}
@@ -140,6 +145,9 @@ func TestArchitectureOperationsRecheckRevisionAndBinding(t *testing.T) {
 	}
 	if err := store.UnlinkSession(ctx, scope, desktop.ID, link.SessionID); err != nil {
 		t.Fatal(err)
+	}
+	if store.ArchitectureActionAllowed(ctx, lead, resource, identity.ArchitectureRead, now) {
+		t.Fatal("discovery retained access to a detached desktop")
 	}
 	commit.PreviewID = second.PreviewID
 	if _, decision, err := store.RunArchitecture(ctx, actor, resource, commit, now); !errors.Is(err, ErrArchitectureDenied) || decision.Reason != identity.ReasonBindingChanged {

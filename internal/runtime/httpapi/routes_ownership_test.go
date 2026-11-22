@@ -126,6 +126,7 @@ func TestStaticRoutePatternsHaveSingleOwner(t *testing.T) {
 		},
 		"routes_turns.go": {
 			"POST /sessions/{id}/messages", "GET /sessions/{id}/turns/{turnID}",
+			"POST /sessions/{id}/turns/{turnID}/capabilities/revoke",
 			"POST /sessions/{id}/turns/{turnID}/cancel", "POST /sessions/{id}/queued/{queueID}/cancel",
 			"POST /sessions/{id}/queued/{queueID}/steer", "POST /sessions/{id}/turns/{turnID}/retry",
 			"POST /sessions/{id}/turns/{turnID}/resume", "POST /sessions/{id}/attachments",

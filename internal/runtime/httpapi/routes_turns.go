@@ -62,6 +62,14 @@ func registerTurnRoutes(
 		}
 		writeJSON(w, http.StatusOK, record)
 	})))
+	mux.Handle("POST /sessions/{id}/turns/{turnID}/capabilities/revoke", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		summary, err := service.RevokeTurnCapabilities(r.Context(), r.PathValue("id"), r.PathValue("turnID"))
+		if err != nil {
+			writeError(w, statusForSessionError(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, summary)
+	})))
 	mux.Handle("POST /sessions/{id}/turns/{turnID}/cancel", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		result, err := service.CancelTurn(r.Context(), r.PathValue("id"), r.PathValue("turnID"))
 		if err != nil {

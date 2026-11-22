@@ -1,0 +1,98 @@
+package toolruntime
+
+import (
+	"context"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestTaskCapabilitiesProjectionAndPreparedExecution(t *testing.T) {
+	handler := NewToolHandler()
+	var authorized atomic.Bool
+	authorized.Store(true)
+	scope := NewTaskCapabilities("desktop", "v1", "session-role", 1, func(context.Context, string) bool {
+		return authorized.Load()
+	}, fakeTool{name: "read_draft"})
+	ctx := handler.WithTaskCapabilities(t.Context(), scope)
+	selectAction := func() {
+		t.Helper()
+		if _, err := handler.Handle(ctx, taskCapabilitiesTool, map[string]any{"action": "select", "name": "read_draft"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prepare := func() func(context.Context) (ToolResult, error) {
+		t.Helper()
+		execute, err := handler.PrepareResult(ctx, "read_draft", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return execute
+	}
+
+	selectAction()
+	if _, err := handler.PrepareResult(ctx, "read_draft", nil); err == nil {
+		t.Fatal("an action was callable before a model request projected its schema")
+	}
+	if schemas := handler.TaskCapabilitySchemas(ctx); len(schemas) != 2 || schemas[1].Name != "read_draft" {
+		t.Fatalf("selected action did not enter the request: %+v", schemas)
+	}
+	stale := prepare()
+	if _, err := handler.Handle(ctx, taskCapabilitiesTool, map[string]any{"action": "release", "name": "read_draft"}); err != nil {
+		t.Fatal(err)
+	}
+	selectAction()
+	handler.TaskCapabilitySchemas(ctx)
+	if _, err := stale(ctx); err == nil {
+		t.Fatal("a prepared call survived release and reselection")
+	}
+	checkPermission := prepare()
+	authorized.Store(false)
+	if _, err := checkPermission(ctx); err == nil {
+		t.Fatal("a prepared call survived loss of authorization")
+	}
+	authorized.Store(true)
+	if _, err := prepare()(t.Context()); err == nil {
+		t.Fatal("a prepared call accepted a different execution context")
+	}
+	first, second := prepare(), prepare()
+	if _, err := first(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second(ctx); err == nil || !strings.Contains(err.Error(), "call limit") {
+		t.Fatalf("second prepared call bypassed the quota: %v", err)
+	}
+	if schemas := handler.TaskCapabilitySchemas(ctx); len(schemas) != 1 || schemas[0].Name != taskCapabilitiesTool {
+		t.Fatalf("an exhausted action stayed projected: %+v", schemas)
+	}
+	if handler.IsActive("read_draft") || len(handler.TaskCapabilitySchemas(t.Context())) != 0 {
+		t.Fatal("scoped action leaked into an unrelated request")
+	}
+}
+
+func TestTaskCapabilitiesRevokePreparedCall(t *testing.T) {
+	handler := NewToolHandler()
+	scope := NewTaskCapabilities("desktop", "v1", "session-role", 4, func(context.Context, string) bool { return true }, fakeTool{name: "read_draft"})
+	ctx := handler.WithTaskCapabilities(t.Context(), scope)
+	if _, err := handler.Handle(ctx, taskCapabilitiesTool, map[string]any{"action": "select", "name": "read_draft"}); err != nil {
+		t.Fatal(err)
+	}
+	handler.TaskCapabilitySchemas(ctx)
+	execute, err := handler.PrepareResult(ctx, "read_draft", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		scope.Revoke()
+		close(done)
+	}()
+	<-done
+	if _, err := execute(ctx); err == nil {
+		t.Fatal("revoked call reached its body")
+	}
+	scope.Release()
+	if summary := scope.Snapshot(); summary.State != "revoked" || len(summary.Active) != 0 || summary.CallsStarted != 0 {
+		t.Fatalf("revocation summary = %+v", summary)
+	}
+}

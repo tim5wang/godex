@@ -28,6 +28,7 @@ import (
 	"github.com/tim5wang/godex/internal/pluginrt"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/services/sessionadmin"
+	"github.com/tim5wang/godex/internal/toolruntime"
 	"github.com/tim5wang/godex/internal/tools"
 )
 
@@ -591,6 +592,7 @@ type RunOptions struct {
 	EmitRunnerPhases   bool
 	Sink               events.Sink
 	RuntimeContext     automation.SessionContext
+	TaskCapabilities   *toolruntime.TaskCapabilities
 	Checkpoint         func()
 	DrainInjections    func(context.Context, int) (conversation.InjectionDrain, error)
 	OnInjectionDrained func(conversation.InjectionDrain)
@@ -824,6 +826,7 @@ func (a *Agent) RunWithOptions(ctx context.Context, opts RunOptions) error {
 	ctx = tools.WithSessionID(ctx, opts.SessionID)
 	ctx = tools.WithSessionContext(ctx, opts.RuntimeContext)
 	ctx = conversation.WithUsageContext(ctx, a.usageContext(opts.RuntimeContext, opts.SessionID, opts.TurnID, ""))
+	ctx = a.toolHandler.WithTaskCapabilities(ctx, opts.TaskCapabilities)
 	ctx = withHistoryRecallTurnState(ctx)
 	a.registerUsageHook(opts.SessionID)
 	a.resetIdle()

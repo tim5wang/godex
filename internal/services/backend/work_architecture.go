@@ -67,7 +67,7 @@ func (s *Service) auditArchitectureOperation(actor identity.Actor, resource iden
 	})
 }
 
-func (s *Service) callWorkArchitectureTool(ctx context.Context, sessionID string, command workcontext.ArchitectureCommand) (tools.ToolResult, error) {
+func (s *Service) callWorkArchitectureTool(ctx context.Context, sessionID, expectedDesktopID string, command workcontext.ArchitectureCommand) (tools.ToolResult, error) {
 	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return tools.ToolResult{}, err
@@ -85,6 +85,9 @@ func (s *Service) callWorkArchitectureTool(ctx context.Context, sessionID string
 	scope, contextID, err := store.SessionBinding(ctx, sessionID)
 	if err != nil {
 		return tools.ToolResult{}, err
+	}
+	if expectedDesktopID != "" && contextID != expectedDesktopID {
+		return tools.ToolResult{}, fmt.Errorf("%w: desktop binding changed", workcontext.ErrArchitectureDenied)
 	}
 	owner := session.memoryOwner
 	if owner.TenantID != scope.TenantID || owner.UserID != scope.OwnerID {
@@ -127,7 +130,7 @@ func (s *Service) newWorkArchitectureTool(sessionID string) tools.Tool {
 	spec := tools.NewToolSpec("work_architecture", "Read or preview the current desktop architecture. For a preview supply if_revision and a whole draft. Give the returned preview ID to the owner. Commit and withdraw require a matching host grant.", workArchitectureToolSchema(), nil)
 	return tools.NewTypedTool(spec, func(ctx context.Context, input workArchitectureArgs) (tools.ToolResult, error) {
 		input.ArchitectureCommand.Action = architectureToolAction(input.Action)
-		return s.callWorkArchitectureTool(ctx, sessionID, input.ArchitectureCommand)
+		return s.callWorkArchitectureTool(ctx, sessionID, "", input.ArchitectureCommand)
 	})
 }
 
@@ -139,19 +142,24 @@ func workArchitectureToolSchema() map[string]any {
 			"action":      map[string]any{"type": "string", "enum": []string{"read", "preview", "commit", "withdraw"}},
 			"if_revision": map[string]string{"type": "integer"},
 			"preview_id":  text, "idempotency_key": text,
-			"draft": map[string]any{
-				"type": "object",
+			"draft": architectureDraftSchema(),
+		},
+	}
+}
+
+func architectureDraftSchema() map[string]any {
+	text := map[string]string{"type": "string"}
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"nodes": map[string]any{"type": "array", "items": map[string]any{
+				"type": "object", "required": []string{"id", "name", "kind"},
 				"properties": map[string]any{
-					"nodes": map[string]any{"type": "array", "items": map[string]any{
-						"type": "object", "required": []string{"id", "name", "kind"},
-						"properties": map[string]any{
-							"id": text, "name": text, "parent_id": text, "note": text,
-							"kind":  map[string]any{"type": "string", "enum": workcontext.ValidArchitectureKinds},
-							"paths": map[string]any{"type": "array", "items": text},
-						},
-					}},
+					"id": text, "name": text, "parent_id": text, "note": text,
+					"kind":  map[string]any{"type": "string", "enum": workcontext.ValidArchitectureKinds},
+					"paths": map[string]any{"type": "array", "items": text},
 				},
-			},
+			}},
 		},
 	}
 }

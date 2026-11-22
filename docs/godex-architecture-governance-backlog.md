@@ -89,6 +89,9 @@
 - [ ] **B03a** 从 `backend.startUserTurnLocked`、现有 SessionContext 和模板生成任务内的可选能力视图。先使用现有 turn ID，后台任务关联实际 job。保留模板 exact 集、Agent Step key overlay 和 step narrowing 语义。记录本轮有效版本、作用范围、预算及授权来源。
 - [ ] **B03b** 在 `toolruntime`、`tools/tool_exchange.go` 和 `agent/context.go` 实现最小描述检索、具体动作 schema 装载和任务结束释放。视图过滤权限与可用性，schema 只投影当前所需动作。已生成工具请求到执行时仍验权。现有 Job/Taskboard 直接激活路径纳入回归。
 - [ ] **B03c** 提供只读执行摘要及撤销路径。记录选中动作、权限与成本、等待原因和产物引用。在现有 turn 事件或快照呈现，Web 与 TUI 可查看。执行恢复按原有 turn/job 和回执，撤销由当前授权覆盖，任务临时能力不随 Session 默认继承。
+- [x] **B03 首个端到端用例** 在已绑定工作桌面的 Web、终端用户新回合中组合架构读取和草稿预览。`task_capabilities` 返回简短动作描述，Agent 选择后从下一次模型请求取得对应 schema。回合预算为 4 次动作执行，动作可单独释放。宿主撤销整个能力范围后，尚未获得执行许可的调用失效。沿用 B02 的角色、资源绑定和正式写入规则。
+- [x] `TurnRecord.capabilities` 和会话快照记录桌面引用、策略版本、授权来源、选过的动作、已开始调用数及释放状态。`POST /sessions/{id}/turns/{turnID}/capabilities/revoke` 可撤销进行中回合的临时能力。JSON 和 SQLite 重开后保留摘要。重试、中断恢复和审批续跑继续读取原始记录，本轮先关闭临时能力的续用。
+- B03 后续接入 Job 的能力视图，扩展到支持按动作授权的模板和 Step 组合，并补齐按动作的等待、成本、产物引用及 Web/TUI 展示。Taskboard 现有直接激活保留。审批续跑需要在开始时重新授权并关联原有预算和回执。
 - 验收用 fake caller 分别运行简单任务、同轮组合两种能力、并发撤销、额度耗尽和重开恢复。第二任务不继承首个任务的临时能力，下一请求没有多余 schema。测试 `go test ./internal/toolruntime ./internal/tools ./internal/agent/... ./internal/services/backend -count=1`。回退禁用任务能力视图与投影，将旧 bundle 恢复为模型请求来源。 [对话级运行时编排](./conversation-runtime-orchestration.md)
 
 ### B04 自主发现桌面能力并交付架构草稿 · L

@@ -531,12 +531,20 @@ func mergeTurnRecord(existing, next TurnRecord) TurnRecord {
 	if next.MemoryVerification != nil {
 		merged.MemoryVerification = cloneMemoryVerificationGrant(next.MemoryVerification)
 	}
+	if next.Capabilities != nil {
+		summary := next.Capabilities.Clone()
+		merged.Capabilities = &summary
+	}
 	return merged
 }
 
 func cloneTurnRecord(record TurnRecord) TurnRecord {
 	cloned := record
 	cloned.MemoryVerification = cloneMemoryVerificationGrant(record.MemoryVerification)
+	if record.Capabilities != nil {
+		summary := record.Capabilities.Clone()
+		cloned.Capabilities = &summary
+	}
 	if record.CompletedAt != nil {
 		completedAt := *record.CompletedAt
 		cloned.CompletedAt = &completedAt

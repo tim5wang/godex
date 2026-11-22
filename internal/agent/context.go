@@ -107,6 +107,7 @@ func (a *Agent) buildContext(ctx context.Context) (*BuildContextResult, error) {
 
 	triggerTokens := a.compactionTriggerTokens()
 	toolSchemas := a.activeToolSchemas(agentProfile)
+	toolSchemas = append(toolSchemas, a.toolHandler.TaskCapabilitySchemas(ctx)...)
 	preliminary := estimateContextBudget(system, history, memoryMessages, promptStateMessages, runtimeMessages, memoryIndexTokens, toolSchemas, triggerTokens)
 	compactedHistory, compacted, compactionDiag, err := a.maybeAutoCompact(ctx, history, version, system, quasiStableMessages, preliminary)
 	if err != nil {

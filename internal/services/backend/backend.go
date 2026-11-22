@@ -25,6 +25,7 @@ import (
 	"github.com/tim5wang/godex/internal/services/commands"
 	"github.com/tim5wang/godex/internal/sessiongraph"
 	"github.com/tim5wang/godex/internal/sessionstore"
+	"github.com/tim5wang/godex/internal/toolruntime"
 	"github.com/tim5wang/godex/internal/tools"
 	"io"
 	"sync"
@@ -323,6 +324,8 @@ type TurnRecord struct {
 	InjectionCount        int                      `json:"injection_count,omitempty"`
 	LastToolName          string                   `json:"last_tool_name,omitempty"`
 
+	Capabilities *toolruntime.TaskCapabilitySummary `json:"capabilities,omitempty"`
+
 	PriorMessageCount int                `json:"prior_message_count,omitempty"`
 	Envelope          *message.Envelope  `json:"envelope,omitempty"`
 	Injections        []message.Envelope `json:"injections,omitempty"`
@@ -480,6 +483,8 @@ type sessionState struct {
 	turns      []TurnRecord
 	queueMu    sync.RWMutex
 	queue      []QueuedTurn
+
+	capabilityRun turnCapabilityRun // guarded by turnsMu
 }
 
 type activeTurn struct {

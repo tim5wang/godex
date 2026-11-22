@@ -323,7 +323,15 @@ func (s *Service) LinkWorkSession(ctx context.Context, scope workcontext.Scope, 
 			return workcontext.SessionLink{}, err
 		}
 		sessionID = opened.SessionID
-		if _, err := s.RenameSession(ctx, sessionID, input.Topic); err != nil {
+		session, err := s.requireSessionFor(ownerContext, sessionID)
+		if err != nil {
+			return workcontext.SessionLink{}, err
+		}
+		session.mu.Lock()
+		session.title = input.Topic
+		session.mu.Unlock()
+		// The first SQLite turn sync needs the complete session on disk.
+		if err := s.persistSession(session, s.now()); err != nil {
 			return workcontext.SessionLink{}, err
 		}
 	}

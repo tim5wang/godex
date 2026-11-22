@@ -153,6 +153,11 @@ func (s *sessionState) seedTurns(records []TurnRecord) {
 			summary := current.Clone()
 			summary.State = "interrupted"
 			summary.Active = nil
+			for receipt := range summary.Receipts {
+				if summary.Receipts[receipt].Status == "started" {
+					summary.Receipts[receipt].Status = "unknown"
+				}
+			}
 			s.turns[i].Capabilities = &summary
 		}
 	}

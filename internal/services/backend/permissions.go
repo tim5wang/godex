@@ -20,7 +20,7 @@ func (s *Service) PendingPermissions(ctx context.Context, sessionID string) ([]t
 
 // ApprovePermission resolves one pending permission request.
 func (s *Service) ApprovePermission(ctx context.Context, sessionID, requestID string, scope tools.PermissionGrantScope) (tools.PermissionResolution, error) {
-	session, err := s.requireSession(sessionID)
+	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return tools.PermissionResolution{}, err
 	}
@@ -63,7 +63,7 @@ func (s *Service) ApprovePermission(ctx context.Context, sessionID, requestID st
 				break
 			}
 		}
-		resumeTurnID := memoryVerificationApprovalTurnID(session, resolution.Request.TurnID, session.nextTurnID(s.now()))
+		resumeTurnID := approvalResumeTurnID(session, resolution.Request.TurnID, resolvedRequestID, session.nextTurnID(s.now()))
 		resolution.ResumeTurnID = resumeTurnID
 		resumeResult, resumeErr := s.resumePendingTurnLocked(ctx, session, requestID, resumeTurnID)
 		resolution.Resumed = true
@@ -105,6 +105,17 @@ func (s *Service) ApprovePermission(ctx context.Context, sessionID, requestID st
 		_ = s.writeSessionTurns(session)
 	}
 	return resolution, nil
+}
+
+func approvalResumeTurnID(session *sessionState, original, requestID, fallback string) string {
+	record, err := session.getTurnRecord(original)
+	if err != nil {
+		return fallback
+	}
+	if record.MemoryVerification != nil || (record.Capabilities != nil && record.Status == "pending_approval" && record.PendingRequestID == requestID) {
+		return original
+	}
+	return fallback
 }
 
 func subagentJobIDFromPermissionRequest(req tools.PermissionRequest) string {

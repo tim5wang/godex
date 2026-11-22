@@ -485,6 +485,8 @@ type sessionState struct {
 	queue      []QueuedTurn
 
 	capabilityRun turnCapabilityRun // guarded by turnsMu
+	turnsWriteMu  sync.Mutex        // orders checkpoints and direct turn writes
+	storeSyncMu   sync.Mutex        // orders SQLite snapshot reads and writes
 }
 
 type activeTurn struct {

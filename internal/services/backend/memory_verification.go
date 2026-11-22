@@ -355,11 +355,3 @@ func memoryVerificationTurnStatus(status string, runErr error) string {
 	}
 	return status
 }
-
-func memoryVerificationApprovalTurnID(session *sessionState, original, fallback string) string {
-	record, err := session.getTurnRecord(original)
-	if err == nil && record.MemoryVerification != nil {
-		return original
-	}
-	return fallback
-}

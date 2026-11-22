@@ -306,7 +306,7 @@ func (s *Service) readSessionStoreData(ctx context.Context, sessionID string) (s
 	return store.Load(ctx, sessionID)
 }
 
-func (s *Service) syncSessionStoreFromJSON(ctx context.Context, sessionID string) error {
+func (s *Service) syncSessionStoreFromJSON(ctx context.Context, session *sessionState) error {
 	if err := s.sqliteSessionStoreError(); err != nil {
 		return err
 	}
@@ -314,8 +314,10 @@ func (s *Service) syncSessionStoreFromJSON(ctx context.Context, sessionID string
 	if store == nil || s == nil || s.cfg == nil {
 		return nil
 	}
+	session.storeSyncMu.Lock()
+	defer session.storeSyncMu.Unlock()
 	source := sessionstore.NewJSONStore(s.cfg.SessionsDir)
-	data, ok, err := source.Load(ctx, sessionID)
+	data, ok, err := source.Load(ctx, session.id)
 	if err != nil {
 		return err
 	}
@@ -388,7 +390,7 @@ func (s *Service) writeSessionGraph(session *sessionState) error {
 	if err := sessiongraph.NewStore(s.sessionGraphPath(sessionID)).Save(graph); err != nil {
 		return err
 	}
-	return s.syncSessionStoreFromJSON(context.Background(), sessionID)
+	return s.syncSessionStoreFromJSON(context.Background(), session)
 }
 
 // wireScreenAudit routes screener verdicts into the security audit trail
@@ -946,7 +948,7 @@ func (s *Service) appendSessionEventJournalBatch(session *sessionState, batch []
 	if closeErr != nil {
 		return closeErr
 	}
-	return s.syncSessionStoreFromJSON(context.Background(), session.id)
+	return s.syncSessionStoreFromJSON(context.Background(), session)
 }
 
 // rotateSessionEventJournal truncates the append-only event journal after a
@@ -976,7 +978,7 @@ func (s *Service) rotateSessionEventJournal(session *sessionState) error {
 		}
 		return err
 	}
-	return s.syncSessionStoreFromJSON(context.Background(), session.id)
+	return s.syncSessionStoreFromJSON(context.Background(), session)
 }
 
 func (s *Service) writeSessionTimeline(session *sessionState) error {
@@ -988,17 +990,19 @@ func (s *Service) writeSessionTimeline(session *sessionState) error {
 	if err := fsutil.WriteJSONAtomic(filepath.Join(s.sessionDir(session.id), timelineFileName), session.timeline.Entries(0), 0644); err != nil {
 		return err
 	}
-	return s.syncSessionStoreFromJSON(context.Background(), session.id)
+	return s.syncSessionStoreFromJSON(context.Background(), session)
 }
 
 func (s *Service) writeSessionTurns(session *sessionState) error {
 	if session == nil {
 		return nil
 	}
+	session.turnsWriteMu.Lock()
+	defer session.turnsWriteMu.Unlock()
 	if err := fsutil.WriteJSONAtomic(filepath.Join(s.sessionDir(session.id), turnsFileName), session.turnRecords(0), 0644); err != nil {
 		return err
 	}
-	return s.syncSessionStoreFromJSON(context.Background(), session.id)
+	return s.syncSessionStoreFromJSON(context.Background(), session)
 }
 
 func (s *Service) writeSessionQueue(session *sessionState) error {
@@ -1008,7 +1012,7 @@ func (s *Service) writeSessionQueue(session *sessionState) error {
 	if err := fsutil.WriteJSONAtomic(filepath.Join(s.sessionDir(session.id), turnQueueFileName), session.queuedTurns(0), 0644); err != nil {
 		return err
 	}
-	return s.syncSessionStoreFromJSON(context.Background(), session.id)
+	return s.syncSessionStoreFromJSON(context.Background(), session)
 }
 
 func (s *Service) recoverInterruptedTurn(session *sessionState, now time.Time) error {

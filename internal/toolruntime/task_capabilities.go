@@ -2,6 +2,7 @@ package toolruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -16,19 +17,28 @@ const taskCapabilitiesTool = "task_capabilities"
 // TaskCapabilitySummary is safe to retain in a turn record. The active
 // selections and their execution authority live only in TaskCapabilities.
 type TaskCapabilitySummary struct {
-	Resource      string   `json:"resource"`
-	PolicyVersion string   `json:"policy_version"`
-	Authorization string   `json:"authorization"`
-	CallLimit     int      `json:"call_limit"`
-	CallsStarted  int      `json:"calls_started"`
-	Selected      []string `json:"selected,omitempty"`
-	Active        []string `json:"active,omitempty"`
-	State         string   `json:"state"`
+	Resource      string                  `json:"resource"`
+	PolicyVersion string                  `json:"policy_version"`
+	Authorization string                  `json:"authorization"`
+	CallLimit     int                     `json:"call_limit"`
+	CallsStarted  int                     `json:"calls_started"`
+	Selected      []string                `json:"selected,omitempty"`
+	Active        []string                `json:"active,omitempty"`
+	State         string                  `json:"state"`
+	Receipts      []TaskCapabilityReceipt `json:"receipts,omitempty"`
+}
+
+// TaskCapabilityReceipt records admission and outcome without storing tool input or output.
+type TaskCapabilityReceipt struct {
+	Action string `json:"action"`
+	Status string `json:"status"`
+	Ref    string `json:"ref,omitempty"`
 }
 
 func (s TaskCapabilitySummary) Clone() TaskCapabilitySummary {
 	s.Selected = slices.Clone(s.Selected)
 	s.Active = slices.Clone(s.Active)
+	s.Receipts = slices.Clone(s.Receipts)
 	return s
 }
 
@@ -40,16 +50,40 @@ type taskSelection struct {
 // TaskCapabilities holds host-supplied actions for one run. An action cannot
 // be acquired through the ordinary session catalog or bundle operations.
 type TaskCapabilities struct {
-	actions   map[string]Tool
-	names     []string
-	authorize func(context.Context, string) bool
-	control   Tool
+	actions    map[string]Tool
+	names      []string
+	authorize  func(context.Context, string) bool
+	control    Tool
+	checkpoint func() error
 
 	mu         sync.Mutex
 	summary    TaskCapabilitySummary
 	selected   map[string]taskSelection
 	generation uint64
 }
+
+// Resume restores accounting for the same scope. Selections require a new
+// discovery and projection. The caller supplies the current authorization.
+func (s *TaskCapabilities) Resume(previous TaskCapabilitySummary) bool {
+	if previous.Resource != s.summary.Resource || previous.PolicyVersion != s.summary.PolicyVersion ||
+		previous.Authorization != s.summary.Authorization || previous.State == "revoked" ||
+		previous.CallLimit <= 0 || previous.CallsStarted < 0 || previous.CallsStarted > previous.CallLimit {
+		return false
+	}
+	s.summary.CallLimit = min(previous.CallLimit, s.summary.CallLimit)
+	s.summary.CallsStarted = previous.CallsStarted
+	s.summary.Selected = slices.Clone(previous.Selected)
+	s.summary.Receipts = slices.Clone(previous.Receipts)
+	for i := range s.summary.Receipts {
+		if s.summary.Receipts[i].Status == "started" {
+			s.summary.Receipts[i].Status = "unknown"
+		}
+	}
+	return true
+}
+
+// SetCheckpoint installs the host's durable receipt writer before execution.
+func (s *TaskCapabilities) SetCheckpoint(checkpoint func() error) { s.checkpoint = checkpoint }
 
 func NewTaskCapabilities(resource, policyVersion, authorization string, limit int, authorize func(context.Context, string) bool, actions ...Tool) *TaskCapabilities {
 	scope := &TaskCapabilities{
@@ -101,7 +135,7 @@ func (h *ToolHandler) prepareTaskResult(ctx context.Context, scope *TaskCapabili
 	if requireReadOnly && !tool.Spec().ParallelReadOnly {
 		return nil, fmt.Errorf("tool %q is not declared safe for parallel reads", name)
 	}
-	generation, err := scope.acquire(ctx, name, 0, false)
+	generation, _, err := scope.acquire(ctx, name, 0, false)
 	if err != nil {
 		return nil, err
 	}
@@ -113,11 +147,56 @@ func (h *ToolHandler) prepareTaskResult(ctx context.Context, scope *TaskCapabili
 		if h.taskCapabilities(runCtx) != scope {
 			return ToolResult{}, fmt.Errorf("task capability %q belongs to another run", name)
 		}
-		if _, err := scope.acquire(runCtx, name, generation, prepareErr == nil); err != nil {
+		_, receipt, err := scope.acquire(runCtx, name, generation, prepareErr == nil)
+		if err != nil {
 			return ToolResult{}, err
+		}
+		if receipt >= 0 {
+			return scope.executeAction(runCtx, receipt, execute)
 		}
 		return execute(runCtx)
 	}, prepareErr
+}
+
+func (s *TaskCapabilities) executeAction(ctx context.Context, receipt int, execute func(context.Context) (ToolResult, error)) (ToolResult, error) {
+	if err := s.checkpointReceipts(); err != nil {
+		s.finishReceipt(receipt, "skipped", "")
+		return ToolResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		s.finishReceipt(receipt, "skipped", "")
+		return ToolResult{}, errors.Join(err, s.checkpointReceipts())
+	}
+	result, err := execute(ctx)
+	status := "completed"
+	if err != nil {
+		status = "failed"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		status = "unknown"
+	}
+	ref, _ := result.Metadata[TaskCapabilityReceiptRef].(string)
+	s.finishReceipt(receipt, status, ref)
+	return result, errors.Join(err, s.checkpointReceipts())
+}
+
+// TaskCapabilityReceiptRef is metadata supplied by the registered action.
+const TaskCapabilityReceiptRef = "task_capability_receipt_ref"
+
+func (s *TaskCapabilities) checkpointReceipts() error {
+	if s.checkpoint != nil {
+		if err := s.checkpoint(); err != nil {
+			return fmt.Errorf("persist task capability receipt: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *TaskCapabilities) finishReceipt(index int, status, ref string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.summary.Receipts[index].Status = status
+	s.summary.Receipts[index].Ref = ref
 }
 
 func (s *TaskCapabilities) Snapshot() TaskCapabilitySummary {
@@ -144,12 +223,19 @@ func (s *TaskCapabilities) Revoke() { s.close("revoked") }
 
 func (s *TaskCapabilities) Release() { s.close("released") }
 
+func (s *TaskCapabilities) Pause() { s.close("waiting_approval") }
+
 func (s *TaskCapabilities) close(state string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.summary.State == "open" {
 		s.summary.State = state
 		clear(s.selected)
+		for i := range s.summary.Receipts {
+			if s.summary.Receipts[i].Status == "started" {
+				s.summary.Receipts[i].Status = "unknown"
+			}
+		}
 	}
 }
 
@@ -197,32 +283,34 @@ func (s *TaskCapabilities) projectedSchemas(ctx context.Context) []protocol.Tool
 	return schemas
 }
 
-func (s *TaskCapabilities) acquire(ctx context.Context, name string, generation uint64, start bool) (uint64, error) {
+func (s *TaskCapabilities) acquire(ctx context.Context, name string, generation uint64, start bool) (uint64, int, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return 0, -1, err
 	}
 	if !s.authorize(ctx, name) {
-		return 0, fmt.Errorf("task capability %q is unavailable in this turn", name)
+		return 0, -1, fmt.Errorf("task capability %q is unavailable in this turn", name)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.summary.State != "open" {
-		return 0, fmt.Errorf("task capabilities are %s", s.summary.State)
+		return 0, -1, fmt.Errorf("task capabilities are %s", s.summary.State)
 	}
 	if name == taskCapabilitiesTool {
-		return 0, nil
+		return 0, -1, nil
 	}
 	selected := s.selected[name]
 	if !selected.projected || (generation != 0 && selected.generation != generation) {
-		return 0, fmt.Errorf("task capability %q needs selection and a new model request", name)
+		return 0, -1, fmt.Errorf("task capability %q needs selection and a new model request", name)
 	}
 	if s.summary.CallsStarted >= s.summary.CallLimit {
-		return 0, fmt.Errorf("task capability call limit reached")
+		return 0, -1, fmt.Errorf("task capability call limit reached")
 	}
 	if start {
 		s.summary.CallsStarted++
+		s.summary.Receipts = append(s.summary.Receipts, TaskCapabilityReceipt{Action: name, Status: "started"})
+		return selected.generation, len(s.summary.Receipts) - 1, nil
 	}
-	return selected.generation, nil
+	return selected.generation, -1, nil
 }
 
 type taskCapabilityArgs struct {

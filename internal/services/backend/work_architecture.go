@@ -11,6 +11,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/identity"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/security"
+	"github.com/tim5wang/godex/internal/toolruntime"
 	"github.com/tim5wang/godex/internal/tools"
 )
 
@@ -103,7 +104,11 @@ func (s *Service) callWorkArchitectureTool(ctx context.Context, sessionID, expec
 		return tools.ToolResult{}, err
 	}
 	raw, err := json.Marshal(result)
-	return tools.ToolResult{Text: string(raw), Structured: result}, err
+	output := tools.ToolResult{Text: string(raw), Structured: result}
+	if expectedDesktopID != "" && result.PreviewID != "" {
+		output.Metadata = map[string]any{toolruntime.TaskCapabilityReceiptRef: result.PreviewID}
+	}
+	return output, err
 }
 
 func architectureToolAction(action string) identity.Action {

@@ -17,9 +17,203 @@ import (
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/services/commands"
+	"github.com/tim5wang/godex/internal/toolruntime"
+	"github.com/tim5wang/godex/internal/tools"
 )
 
 const taskCapabilitiesControl = "task_capabilities"
+
+func TestDesktopCapabilitiesContinueAfterApprovalAndRestart(t *testing.T) {
+	forEachSessionBackend(t, func(t *testing.T, cfg *config.Config) {
+		ctx, service, sessionID, turn := pauseDesktopCapabilityTurn(t, cfg)
+		summarize := protocol.Response{Content: []protocol.Block{protocol.TextBlock("Done.")}}
+		reads := make([]protocol.Block, desktopTaskCallLimit)
+		for i := range reads {
+			reads[i] = protocol.ToolUseBlock(fmt.Sprintf("resume-read-%d", i), readDesktopArchitecture, nil)
+		}
+		caller := &stubCaller{responses: []protocol.Response{
+			capabilityControlResponse("resume-status", "status", ""),
+			capabilityControlResponse("resume-select", "select", readDesktopArchitecture),
+			{Content: reads}, summarize,
+		}}
+		reopened := newTestService(cfg, caller)
+		if _, err := reopened.OpenSessionRef(ctx, SessionRef{OwnerNodeID: service.workArchitectureNode(), SessionID: sessionID}); err != nil {
+			t.Fatal(err)
+		}
+		resolution, err := reopened.ApprovePermission(ctx, sessionID, turn.PendingRequestID, tools.PermissionGrantSession)
+		if err != nil || resolution.ResumeTurnID != turn.ID || resolution.ResumeStatus != "completed" {
+			t.Fatalf("approval continuation = %+v, %v", resolution, err)
+		}
+		snapshot, err := reopened.Snapshot(ctx, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var previous toolruntime.TaskCapabilitySummary
+		if err := json.Unmarshal([]byte(capabilityToolOutput(t, snapshot, "resume-status", false)), &previous); err != nil ||
+			previous.CallsStarted != 1 || len(previous.Active) != 0 || !slices.Equal(previous.Receipts, turn.Capabilities.Receipts) {
+			t.Fatalf("restored scope = %+v, %v", previous, err)
+		}
+		if output := capabilityToolOutput(t, snapshot, "resume-read-3", true); !strings.Contains(output, "call limit reached") {
+			t.Fatalf("exhausted attempt returned %q", output)
+		}
+		final := turnRecordByID(snapshot.Turns, turn.ID).Capabilities
+		if len(snapshot.Turns) != 1 || final == nil || final.CallsStarted != desktopTaskCallLimit || len(final.Receipts) != desktopTaskCallLimit ||
+			final.Receipts[0] != turn.Capabilities.Receipts[0] || final.State != "released" {
+			t.Fatalf("final turn receipt = %+v", final)
+		}
+		caller.mu.Lock()
+		initialSchemas := taskSchemaNames(caller.requests[0])
+		finalSchemas := taskSchemaNames(caller.requests[len(caller.requests)-1])
+		caller.mu.Unlock()
+		if !slices.Equal(initialSchemas, []string{taskCapabilitiesControl}) || !slices.Equal(finalSchemas, []string{taskCapabilitiesControl}) {
+			t.Fatalf("resumed or exhausted schemas = %v, %v", initialSchemas, finalSchemas)
+		}
+	})
+}
+
+func TestDesktopCapabilitiesStayRevokedAcrossApprovalAndRestart(t *testing.T) {
+	forEachSessionBackend(t, func(t *testing.T, cfg *config.Config) {
+		ctx, service, sessionID, turn := pauseDesktopCapabilityTurn(t, cfg)
+		if revoked, err := service.RevokeTurnCapabilities(ctx, sessionID, turn.ID); err != nil || revoked.State != "revoked" {
+			t.Fatalf("revoke paused scope = %+v, %v", revoked, err)
+		}
+		caller := &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("Done.")}}}}
+		reopened := newTestService(cfg, caller)
+		if _, err := reopened.OpenSessionRef(ctx, SessionRef{OwnerNodeID: service.workArchitectureNode(), SessionID: sessionID}); err != nil {
+			t.Fatal(err)
+		}
+		peer := memory.WithOwner(t.Context(), memory.Owner{TenantID: "tenant", UserID: "peer"})
+		if _, err := reopened.ApprovePermission(peer, sessionID, turn.PendingRequestID, tools.PermissionGrantOnce); err == nil {
+			t.Fatal("peer approved the blocked turn")
+		}
+		resolution, err := reopened.ApprovePermission(ctx, sessionID, turn.PendingRequestID, tools.PermissionGrantOnce)
+		if err != nil || resolution.ResumeTurnID != turn.ID || resolution.ResumeStatus != "completed" {
+			t.Fatalf("approval continuation = %+v, %v", resolution, err)
+		}
+		record, err := reopened.GetTurn(ctx, sessionID, turn.ID)
+		if err != nil || record.Capabilities == nil || record.Capabilities.State != "revoked" || !slices.Equal(record.Capabilities.Receipts, turn.Capabilities.Receipts) {
+			t.Fatalf("revoked turn = %+v, %v", record, err)
+		}
+		if names := taskSchemaNames(caller.requests[0]); len(names) != 0 {
+			t.Fatalf("approval restored revoked schemas: %v", names)
+		}
+	})
+}
+
+func TestDesktopCapabilitiesRequireOriginalBindingOnApproval(t *testing.T) {
+	ctx, service, sessionID, turn := pauseDesktopCapabilityTurn(t, newTestConfig(t))
+	owner, _ := memory.OwnerFromContext(ctx)
+	scope := workcontext.Scope{TenantID: owner.TenantID, OwnerID: owner.UserID}
+	store, err := service.WorkContexts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UnlinkSession(ctx, scope, strings.TrimPrefix(turn.Capabilities.Resource, "work_context://"), sessionID); err != nil {
+		t.Fatal(err)
+	}
+	other, err := store.Create(ctx, scope, workcontext.ContextInput{Title: "Another desktop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.LinkWorkSession(ctx, scope, other.ID, WorkSessionInput{SessionID: sessionID, Topic: "Rebound"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := service.cfg
+	caller := &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("The desktop changed.")}}}}
+	reopened := newTestService(cfg, caller)
+	if _, err := reopened.OpenSessionRef(ctx, SessionRef{OwnerNodeID: service.workArchitectureNode(), SessionID: sessionID}); err != nil {
+		t.Fatal(err)
+	}
+	resolution, err := reopened.ApprovePermission(ctx, sessionID, turn.PendingRequestID, tools.PermissionGrantOnce)
+	if err != nil || resolution.ResumeTurnID != turn.ID || resolution.ResumeStatus != "completed" {
+		t.Fatalf("approval continuation = %+v, %v", resolution, err)
+	}
+	record, err := reopened.GetTurn(ctx, sessionID, turn.ID)
+	if err != nil || record.Capabilities == nil || record.Capabilities.State != "unavailable" || record.Capabilities.Resource != turn.Capabilities.Resource {
+		t.Fatalf("rebound turn = %+v, %v", record, err)
+	}
+	if names := taskSchemaNames(caller.requests[0]); len(names) != 0 {
+		t.Fatalf("approval transferred capability schemas to the new desktop: %v", names)
+	}
+}
+
+func TestDesktopCapabilitiesResumeInterruptedCheckpoint(t *testing.T) {
+	forEachSessionBackend(t, func(t *testing.T, cfg *config.Config) {
+		service := newTestService(cfg, &stubCaller{})
+		ctx, desktop, sessionID := taskCapabilityDesktop(t, service)
+		session, err := service.requireSessionFor(ctx, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		turnID := "turn-interrupted-capabilities"
+		now := time.Now()
+		envelope := message.NewTextEnvelope(message.SourceWeb, sessionID, "owner", "Continue from the interrupted draft.", now)
+		session.agent.AddEnvelope(envelope)
+		session.recordTurnStarted(turnID, envelope, 0, now)
+		if err := service.persistSession(session, now); err != nil {
+			t.Fatal(err)
+		}
+		// The host wrote the debit before the action. No completion had been checkpointed.
+		session.turns[0].Capabilities = &toolruntime.TaskCapabilitySummary{
+			Resource: "work_context://" + desktop.ID, PolicyVersion: "desktop-architecture/v1", Authorization: "desktop_session_role",
+			State: "open", CallLimit: desktopTaskCallLimit, CallsStarted: 1,
+			Selected: []string{previewDesktopArchitecture}, Active: []string{previewDesktopArchitecture},
+			Receipts: []toolruntime.TaskCapabilityReceipt{{Action: previewDesktopArchitecture, Status: "started"}},
+		}
+		if err := service.writeSessionTurns(session); err != nil {
+			t.Fatal(err)
+		}
+		caller := &stubCaller{responses: []protocol.Response{
+			capabilityControlResponse("discovery", "list", ""),
+			capabilityControlResponse("unknown-preview", "select", previewDesktopArchitecture),
+			capabilityControlResponse("select-read", "select", readDesktopArchitecture),
+			{Content: []protocol.Block{protocol.ToolUseBlock("resumed-read", readDesktopArchitecture, nil)}},
+			{Content: []protocol.Block{protocol.TextBlock("The original draft outcome needs review.")}},
+		}}
+		reopened := newTestService(cfg, caller)
+		if _, err := reopened.OpenSessionRef(ctx, SessionRef{OwnerNodeID: service.workArchitectureNode(), SessionID: sessionID}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reopened.ResumeTurnAsync(ctx, sessionID, turnID); err != nil {
+			t.Fatal(err)
+		}
+		snapshot := waitForBackendSnapshot(t, reopened, sessionID, func(s Snapshot) bool { return !s.Running })
+		if output := capabilityToolOutput(t, snapshot, "discovery", false); strings.Contains(output, previewDesktopArchitecture) {
+			t.Fatalf("unknown preview remained discoverable: %s", output)
+		}
+		capabilityToolOutput(t, snapshot, "unknown-preview", true)
+		capabilityToolOutput(t, snapshot, "resumed-read", false)
+		final := turnRecordByID(snapshot.Turns, turnID).Capabilities
+		if final == nil || final.CallsStarted != 2 || len(final.Receipts) != 2 || final.Receipts[0].Status != "unknown" {
+			t.Fatalf("interrupted task lost accounting: %+v", final)
+		}
+	})
+}
+
+func pauseDesktopCapabilityTurn(t *testing.T, cfg *config.Config) (context.Context, *Service, string, *TurnRecord) {
+	t.Helper()
+	caller := &stubCaller{responses: []protocol.Response{
+		capabilityControlResponse("select-preview", "select", previewDesktopArchitecture),
+		{Content: []protocol.Block{protocol.ToolUseBlock("preview", previewDesktopArchitecture, map[string]any{
+			"if_revision": 0, "draft": map[string]any{"nodes": []map[string]any{{"id": "api", "name": "API", "kind": "service"}}},
+		})}},
+		{Content: []protocol.Block{protocol.ToolUseBlock("require-approval", "tool_exchange", map[string]any{"enable_bundles": []string{"work_architecture"}})}},
+	}}
+	service := newTestService(cfg, caller)
+	ctx, _, sessionID := taskCapabilityDesktop(t, service)
+	turn := submitCapabilityTestTurn(t, ctx, service, sessionID, "Prepare an architecture draft and evaluate other options.")
+	snapshot := waitForBackendSnapshot(t, service, sessionID, func(s Snapshot) bool { return !s.Running })
+	record := turnRecordByID(snapshot.Turns, turn.TurnID)
+	var draft workcontext.ArchitectureResult
+	if err := json.Unmarshal([]byte(capabilityToolOutput(t, snapshot, "preview", false)), &draft); err != nil {
+		t.Fatal(err)
+	}
+	if record.PendingRequestID == "" || record.Capabilities == nil || record.Capabilities.State != "waiting_approval" ||
+		draft.PreviewID == "" || !slices.Equal(record.Capabilities.Receipts, []toolruntime.TaskCapabilityReceipt{{Action: previewDesktopArchitecture, Status: "completed", Ref: draft.PreviewID}}) {
+		t.Fatalf("pending turn = %+v, preview = %+v", record, draft)
+	}
+	return ctx, service, sessionID, &record
+}
 
 func TestDesktopTurnComposesAndReleasesTaskCapabilities(t *testing.T) {
 	forEachSessionBackend(t, func(t *testing.T, cfg *config.Config) {

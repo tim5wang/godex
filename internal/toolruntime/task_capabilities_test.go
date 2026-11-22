@@ -2,10 +2,37 @@ package toolruntime
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
+
+func TestTaskCapabilitiesPersistAdmissionBeforeExecution(t *testing.T) {
+	handler := NewToolHandler()
+	var executed bool
+	action := NewTypedTool(fakeTool{name: "draft"}.Spec(), func(context.Context, struct{}) (ToolResult, error) {
+		executed = true
+		return ToolResult{}, nil
+	})
+	scope := NewTaskCapabilities("desktop", "v1", "session-role", 1, func(context.Context, string) bool { return true }, action)
+	writeErr := errors.New("receipt store unavailable")
+	scope.SetCheckpoint(func() error {
+		summary := scope.Snapshot()
+		if executed || summary.CallsStarted != 1 || len(summary.Receipts) != 1 || summary.Receipts[0].Status != "started" {
+			t.Fatalf("checkpoint ran with unexpected admission state: %+v", summary)
+		}
+		return writeErr
+	})
+	ctx := handler.WithTaskCapabilities(t.Context(), scope)
+	if _, err := handler.Handle(ctx, taskCapabilitiesTool, map[string]any{"action": "select", "name": "draft"}); err != nil {
+		t.Fatal(err)
+	}
+	handler.TaskCapabilitySchemas(ctx)
+	if _, err := handler.Handle(ctx, "draft", nil); !errors.Is(err, writeErr) || executed {
+		t.Fatalf("action ran without a durable admission: executed=%v err=%v", executed, err)
+	}
+}
 
 func TestTaskCapabilitiesProjectionAndPreparedExecution(t *testing.T) {
 	handler := NewToolHandler()

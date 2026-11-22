@@ -86,7 +86,7 @@ func (s *Service) submitAsync(session *sessionState, envelope message.Envelope, 
 			s.startQueuedTurns(session)
 		}()
 		runCtx := withSessionLock(finishCtx, sessionID)
-		_, _ = s.finishAgentTurnLocked(runCtx, session, turn.TurnID, turn.Envelope, turn.RuntimeContext, turn.PriorMessageCount, true)
+		_, _ = s.finishAgentTurnLocked(runCtx, session, turn.TurnID, turn.Envelope, turn.RuntimeContext, turn.PriorMessageCount, capabilitiesFresh)
 	}()
 	released = true
 	return result, nil
@@ -280,7 +280,7 @@ func (s *Service) startQueuedTurns(session *sessionState) {
 			s.startQueuedTurns(session)
 		}()
 		runCtx := withSessionLock(finishCtx, session.id)
-		_, _ = s.finishAgentTurnLocked(runCtx, session, turn.TurnID, turn.Envelope, turn.RuntimeContext, turn.PriorMessageCount, true)
+		_, _ = s.finishAgentTurnLocked(runCtx, session, turn.TurnID, turn.Envelope, turn.RuntimeContext, turn.PriorMessageCount, capabilitiesFresh)
 	}()
 }
 
@@ -468,7 +468,7 @@ func (s *Service) RetryTurnAsync(ctx context.Context, sessionID, turnID string) 
 			s.startQueuedTurns(session)
 		}()
 		runCtx := withSessionLock(finishCtx, sessionID)
-		_, _ = s.finishAgentTurnLocked(runCtx, session, turn.TurnID, turn.Envelope, turn.RuntimeContext, turn.PriorMessageCount, false)
+		_, _ = s.finishAgentTurnLocked(runCtx, session, turn.TurnID, turn.Envelope, turn.RuntimeContext, turn.PriorMessageCount, capabilitiesDisabled)
 	}()
 	released = true
 	return result, nil
@@ -502,6 +502,10 @@ func (s *Service) ResumeTurnAsync(ctx context.Context, sessionID, turnID string)
 		return nil, err
 	}
 	runtimeCtx := s.buildRuntimeContext(sessionID, session.locator, envelope)
+	if runtimeCtx.Metadata == nil {
+		runtimeCtx.Metadata = map[string]string{}
+	}
+	runtimeCtx.Metadata["turn_id"] = record.ID
 	runtimeCtx.ProjectLedger, runtimeCtx.ProjectLedgerUpdatedAt = s.projectLedgerForRuntimeContext(sessionID)
 	now := s.now()
 	session.agent.ClearPendingResume()
@@ -539,7 +543,7 @@ func (s *Service) ResumeTurnAsync(ctx context.Context, sessionID, turnID string)
 			s.startQueuedTurns(session)
 		}()
 		runCtx := withSessionLock(finishCtx, sessionID)
-		_, _ = s.finishAgentTurnLocked(runCtx, session, record.ID, envelope, runtimeCtx, record.PriorMessageCount, false)
+		_, _ = s.finishAgentTurnLocked(runCtx, session, record.ID, envelope, runtimeCtx, record.PriorMessageCount, capabilitiesResume)
 	}()
 	released = true
 	return &SubmitResult{
@@ -563,7 +567,7 @@ func (s *Service) runUserTurnLocked(ctx context.Context, session *sessionState, 
 	if err != nil {
 		return nil, err
 	}
-	result, err := s.finishAgentTurnLocked(ctx, session, turn.TurnID, turn.Envelope, turn.RuntimeContext, turn.PriorMessageCount, true)
+	result, err := s.finishAgentTurnLocked(ctx, session, turn.TurnID, turn.Envelope, turn.RuntimeContext, turn.PriorMessageCount, capabilitiesFresh)
 	// Fire async title generation only when the turn completes cleanly (no
 	// pending permission). This avoids racing with recovery/continuation LLM
 	// calls in tests and real scenarios.
@@ -692,7 +696,7 @@ func (s *Service) startUserTurnLocked(session *sessionState, envelope message.En
 	}, nil
 }
 
-func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionState, turnID string, envelope message.Envelope, runtimeCtx automation.SessionContext, priorMessageCount int, freshTurn bool) (*SubmitResult, error) {
+func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionState, turnID string, envelope message.Envelope, runtimeCtx automation.SessionContext, priorMessageCount int, capabilityMode turnCapabilityMode) (*SubmitResult, error) {
 	sessionID := session.id
 	verification, closeVerification, verificationErr := s.beginMemoryVerification(ctx, session, turnID)
 	defer closeVerification()
@@ -818,7 +822,7 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 				}, nil
 			},
 		}
-		runErr = s.runTurnWithCapabilities(ctx, session, options, freshTurn && envelope.Metadata["recovery_of_turn_id"] == "")
+		runErr = s.runTurnWithCapabilities(ctx, session, options, capabilityMode)
 	}
 	runErr = s.finishMemoryVerificationRun(ctx, verification, runErr)
 	// Persist the external ACP session id so a later host restart can resume
@@ -1119,7 +1123,7 @@ func (s *Service) resumePendingTurnLocked(ctx context.Context, session *sessionS
 		}, now)
 	}
 	session.setTitleIfEmpty(sessionTitleFromEnvelope(envelope))
-	return s.finishAgentTurnLocked(ctx, session, turnID, envelope, pending.RuntimeContext.Clone(), resumePriorMessageCount, false)
+	return s.finishAgentTurnLocked(ctx, session, turnID, envelope, pending.RuntimeContext.Clone(), resumePriorMessageCount, capabilitiesResume)
 }
 
 func (s *Service) reconcileExpiredPermissionResume(session *sessionState, now time.Time) {

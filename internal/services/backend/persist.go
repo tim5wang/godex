@@ -65,6 +65,8 @@ func (s *Service) EnsureSessionPersisted(ctx context.Context, sessionID string) 
 }
 
 func (s *Service) persistSession(session *sessionState, updatedAt time.Time) error {
+	session.turnsWriteMu.Lock()
+	defer session.turnsWriteMu.Unlock()
 	state := session.agent.ExportStateForSession(session.id)
 
 	session.mu.Lock()
@@ -184,6 +186,8 @@ func (s *Service) saveSessionToStore(session *sessionState, manifest SessionMani
 			Queue:    queueData,
 		},
 	}
+	session.storeSyncMu.Lock()
+	defer session.storeSyncMu.Unlock()
 	if journal, exists, err := readOptionalFile(filepath.Join(s.sessionDir(sessionID), eventJournalFileName)); err == nil && exists {
 		data.EventJournal = journal
 	}

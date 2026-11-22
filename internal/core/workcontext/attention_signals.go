@@ -1,8 +1,10 @@
 package workcontext
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 )
@@ -38,7 +40,65 @@ func (s *Store) ListCandidateFacts(ctx context.Context, scope Scope, limit int) 
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	out, err := legacyCandidateFacts(ctx, tx, tenantID, ownerID, limit)
+	if err != nil {
+		return nil, err
+	}
+	pilots, err := candidateFactCutovers(ctx, tx, tenantID, ownerID)
+	if err != nil || len(pilots) == 0 {
+		return out, err
+	}
+	if err := tx.Rollback(); err != nil {
+		return nil, err
+	}
+	for _, pilot := range pilots {
+		facts, err := s.targetFacts(ctx, scope, pilot.id, pilot.operation)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range facts {
+			if f.Status == "candidate" {
+				out = append(out, CandidateFact{Fact: f, ContextTitle: pilot.title})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b CandidateFact) int {
+		if a.CreatedAt != b.CreatedAt {
+			return cmp.Compare(b.CreatedAt, a.CreatedAt)
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out[:min(len(out), limit)], nil
+}
+
+type candidateFactCutover struct{ id, title, operation string }
+
+func candidateFactCutovers(ctx context.Context, tx *sql.Tx, tenant, owner string) ([]candidateFactCutover, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT c.id,c.title,m.id
+		FROM wc_fact_cutovers m JOIN wc_contexts c ON c.tenant_id=m.tenant_id AND c.id=m.context_id AND c.owner_id=m.owner_id
+		WHERE m.tenant_id=? AND m.owner_id=? AND m.phase='gmem' AND c.status<>'archived' ORDER BY c.id`, tenant, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var active []candidateFactCutover
+	for rows.Next() {
+		var p candidateFactCutover
+		if err := rows.Scan(&p.id, &p.title, &p.operation); err != nil {
+			return nil, err
+		}
+		active = append(active, p)
+	}
+	return active, rows.Err()
+}
+
+func legacyCandidateFacts(ctx context.Context, tx *sql.Tx, tenantID, ownerID string, limit int) ([]CandidateFact, error) {
+	rows, err := tx.QueryContext(ctx, `
 		SELECT f.id, f.context_id, f.title, f.content, f.kind, f.status, f.scope, f.subject,
 		       f.predicate, f.source, f.source_excerpt, f.source_revision, f.observed_at,
 		       f.verified_at, f.provenance, f.supersedes_id, f.memory_candidate_id, f.version,
@@ -47,6 +107,8 @@ func (s *Store) ListCandidateFacts(ctx context.Context, scope Scope, limit int) 
 		JOIN wc_contexts c ON c.tenant_id = f.tenant_id AND c.id = f.context_id
 		WHERE f.tenant_id = ? AND c.owner_id = ? AND c.status <> 'archived'
 		  AND f.status = 'candidate'
+		  AND NOT EXISTS (SELECT 1 FROM wc_fact_cutovers m WHERE m.tenant_id=f.tenant_id
+		      AND m.context_id=f.context_id AND m.owner_id=c.owner_id AND m.phase='gmem')
 		ORDER BY f.created_at DESC, f.id
 		LIMIT ?`, tenantID, ownerID, limit)
 	if err != nil {

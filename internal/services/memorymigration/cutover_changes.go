@@ -107,49 +107,54 @@ func (t cutoverTrial) change(ctx context.Context, ports store.Ports, c workconte
 		if err != nil {
 			return err
 		}
-		before := facts[input.After.ID]
-		if input.IfVersion != before.Version {
-			return workcontext.ErrConflict
-		}
-		at := time.Now().UTC()
-		after, err := t.nextFact(input.After, before, at)
-		if err != nil {
-			return err
-		}
-		receipt = factChangeReceipt{InputHash: inputHash, IfVersion: input.IfVersion, Fact: after}
-		memoryID := MemoryID(t.key(), after.ID)
-		current := targets[memoryID]
-		// Candidates and withdrawn records remain in the journal. A previously
-		// indexed memory receives an invalidated version to end its recall window.
-		active := after.Current(at)
-		if active || current.version > 0 {
-			receipt.Projection = current.version + 1
-			if until, _ := time.Parse(time.RFC3339Nano, after.ValidUntil); !until.IsZero() {
-				receipt.Invalid = expirySecond(until)
-			}
-			if !active && (receipt.Invalid == 0 || receipt.Invalid > at.Unix()) {
-				receipt.Invalid = at.Unix()
-			}
-		}
-		if err := t.writeJournalEpisode(ctx, tx, id, receipt, at); err != nil {
-			return err
-		}
-		if receipt.Projection != 0 {
-			result, err := recall.NewWriter(ports).PutMemory(ctx, store.Memory{
-				ID: memoryID, Scope: store.ScopeProject, Kind: store.KindSemantic, Content: after.Content,
-				TValid: at.Unix(), TCreated: at.Unix(), TInvalid: receipt.Invalid, SourceEpisode: id,
-			})
-			if err != nil {
-				return err
-			}
-			m, err := tx.GetMemory(ctx, memoryID)
-			if err != nil || result.Version != receipt.Projection || m.TInvalid != receipt.Invalid {
-				return errors.New("gmem cannot express this lifecycle transition")
-			}
-		}
-		return t.writeJournalEpisode(ctx, tx, cutoverJournal, append(journal, id), at)
+		receipt, err = t.applyFactChange(ctx, ports, tx, journal, targets, facts[input.After.ID], input, inputHash)
+		return err
 	})
 	return receipt, err
+}
+
+func (t cutoverTrial) applyFactChange(ctx context.Context, ports store.Ports, tx store.Store, journal []string, targets map[string]targetFact, before workcontext.Fact, input factChange, inputHash string) (factChangeReceipt, error) {
+	id := "godex-g04-change:" + input.ID.String()
+	if input.IfVersion != before.Version {
+		return factChangeReceipt{}, workcontext.ErrConflict
+	}
+	at := time.Now().UTC()
+	after, err := t.nextFact(input.After, before, at)
+	if err != nil {
+		return factChangeReceipt{}, err
+	}
+	receipt := factChangeReceipt{InputHash: inputHash, IfVersion: input.IfVersion, Fact: after}
+	memoryID := MemoryID(t.key(), after.ID)
+	current := targets[memoryID]
+	// Candidates and withdrawn records remain in the journal. A previously
+	// indexed memory receives an invalidated version to end its recall window.
+	active := after.Current(at)
+	if active || current.version > 0 {
+		receipt.Projection = current.version + 1
+		if until, _ := time.Parse(time.RFC3339Nano, after.ValidUntil); !until.IsZero() {
+			receipt.Invalid = expirySecond(until)
+		}
+		if !active && (receipt.Invalid == 0 || receipt.Invalid > at.Unix()) {
+			receipt.Invalid = at.Unix()
+		}
+	}
+	if err := t.writeJournalEpisode(ctx, tx, id, receipt, at); err != nil {
+		return factChangeReceipt{}, err
+	}
+	if receipt.Projection != 0 {
+		result, err := recall.NewWriter(ports).PutMemory(ctx, store.Memory{
+			ID: memoryID, Scope: store.ScopeProject, Kind: store.KindSemantic, Content: after.Content,
+			TValid: at.Unix(), TCreated: at.Unix(), TInvalid: receipt.Invalid, SourceEpisode: id,
+		})
+		if err != nil {
+			return factChangeReceipt{}, err
+		}
+		m, err := tx.GetMemory(ctx, memoryID)
+		if err != nil || result.Version != receipt.Projection || m.TInvalid != receipt.Invalid {
+			return factChangeReceipt{}, errors.New("gmem cannot express this lifecycle transition")
+		}
+	}
+	return receipt, t.writeJournalEpisode(ctx, tx, cutoverJournal, append(journal, id), at)
 }
 
 func (t cutoverTrial) nextFact(after, before workcontext.Fact, at time.Time) (workcontext.Fact, error) {

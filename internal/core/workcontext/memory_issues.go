@@ -86,6 +86,9 @@ func (s *Store) MemoryIssues(ctx context.Context, scope Scope, id string) ([]Mem
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := requireLegacyFacts(ctx, tx, tenant, owner, id); err != nil {
+		return nil, err
+	}
 	return memoryIssuesTx(ctx, tx, tenant, id)
 }
 

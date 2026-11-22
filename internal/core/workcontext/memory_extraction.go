@@ -72,6 +72,9 @@ func (s *Store) CreateObservation(ctx context.Context, scope Scope, id string, i
 	if _, err = requireEditableContextTx(ctx, tx, tenant, owner, id); err != nil {
 		return Fact{}, false, err
 	}
+	if err := requireLegacyFacts(ctx, tx, tenant, owner, id); err != nil {
+		return Fact{}, false, err
+	}
 	f, added, err := addObservationTx(ctx, tx, tenant, owner, id, input, "candidate")
 	if err == nil {
 		err = tx.Commit()
@@ -177,6 +180,9 @@ func (s *Store) EnqueueMemoryExtraction(ctx context.Context, scope Scope, job Ex
 	if _, err = requireEditableContextTx(ctx, tx, tenant, owner, job.ContextID); err != nil {
 		return false, err
 	}
+	if err := requireLegacyFacts(ctx, tx, tenant, owner, job.ContextID); err != nil {
+		return false, err
+	}
 	r, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO wc_memory_extractions(id,tenant_id,owner_id,context_id,session_id,turn_id,input_hash,input_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, job.ID, tenant, owner, job.ContextID, job.SessionID, job.TurnID, job.InputHash, string(raw), nowRFC3339())
 	if err != nil {
 		return false, err
@@ -198,6 +204,9 @@ func (s *Store) ClaimMemoryExtraction(ctx context.Context, scope Scope, id strin
 	}
 	defer tx.Rollback()
 	if _, err = requireEditableContextTx(ctx, tx, tenant, owner, id); err != nil {
+		return nil, err
+	}
+	if err := requireLegacyFacts(ctx, tx, tenant, owner, id); err != nil {
 		return nil, err
 	}
 	var raw string
@@ -241,6 +250,9 @@ func (s *Store) FinishMemoryExtraction(ctx context.Context, scope Scope, job Ext
 	}
 	status = "completed"
 	errorText := ""
+	if runErr == nil {
+		runErr = requireLegacyFacts(ctx, tx, tenant, owner, job.ContextID)
+	}
 	if runErr != nil {
 		status = "failed"
 		errorText = textutil.TruncateRunes(runErr.Error(), 800)
@@ -306,7 +318,11 @@ func extractionFactInput(job ExtractionJob, o ExtractedObservation, sources map[
 }
 
 func (s *Store) PendingExtractionTargets(ctx context.Context, now time.Time) ([]DreamTarget, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT x.tenant_id,x.owner_id,x.context_id FROM wc_memory_extractions x JOIN wc_contexts c ON c.tenant_id=x.tenant_id AND c.id=x.context_id WHERE c.status<>'archived' AND x.attempt<3 AND (x.status='pending' OR (x.status IN ('running','failed') AND x.lease_until<=?)) LIMIT 2`, dreamTime(now))
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT x.tenant_id,x.owner_id,x.context_id
+		FROM wc_memory_extractions x JOIN wc_contexts c ON c.tenant_id=x.tenant_id AND c.id=x.context_id
+		WHERE c.status<>'archived' AND x.attempt<3 AND (x.status='pending' OR (x.status IN ('running','failed') AND x.lease_until<=?))
+		AND NOT EXISTS (SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase<>'legacy')
+		LIMIT 2`, dreamTime(now))
 	if err != nil {
 		return nil, err
 	}

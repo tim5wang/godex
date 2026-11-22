@@ -186,7 +186,17 @@ func (s *Store) changeFactCutover(ctx context.Context, scope Scope, id, operatio
 // its gmem authority. Both target mutation and reverse projection pass through
 // this fence, so a target writer cannot race a return to legacy authority.
 func (s *Store) UseFactCutover(ctx context.Context, scope Scope, id, operation string, use func(FactCutover, []Fact) error) error {
-	return s.withFactCutover(ctx, scope, id, operation, func(_ *sql.Tx, c FactCutover, facts []Fact) error {
+	return s.useFactCutover(ctx, scope, id, operation, false, use)
+}
+
+func (s *Store) useFactCutover(ctx context.Context, scope Scope, id, operation string, editable bool, use func(FactCutover, []Fact) error) error {
+	return s.withFactCutover(ctx, scope, id, operation, func(tx *sql.Tx, c FactCutover, facts []Fact) error {
+		if editable {
+			tenant, owner := scopeArgs(scope)
+			if _, err := requireEditableContextTx(ctx, tx, tenant, owner, id); err != nil {
+				return err
+			}
+		}
 		return use(c, facts)
 	})
 }

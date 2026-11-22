@@ -5,9 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/tim5wang/godex/internal/platform/retrieval"
 	"strings"
 	"time"
+
+	"github.com/tim5wang/godex/internal/platform/retrieval"
 )
 
 // CreateFact records a new fact. Facts always start as candidates; confirmation
@@ -44,24 +45,8 @@ func (s *Store) CreateFact(ctx context.Context, scope Scope, contextID string, i
 	if strings.TrimSpace(input.Title) == "" {
 		return Fact{}, fmt.Errorf("%w: title is required", ErrInvalid)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Fact{}, err
-	}
-	defer tx.Rollback()
-	if _, err := requireEditableContextTx(ctx, tx, tenantID, ownerID, contextID); err != nil {
-		return Fact{}, err
-	}
 	now := nowRFC3339()
 	supersedesID := strings.TrimSpace(input.SupersedesID)
-	// Validating the predecessor up front keeps supersession explicit: scope and
-	// subject/predicate must match, and cross-owner/context references must not
-	// resolve. The predecessor is NOT marked superseded here.
-	if supersedesID != "" {
-		if _, err := validatedPredecessorTx(ctx, tx, tenantID, contextID, supersedesID, input); err != nil {
-			return Fact{}, err
-		}
-	}
 	item := Fact{
 		ValidUntil:     input.ValidUntil,
 		ID:             newID(),
@@ -81,6 +66,38 @@ func (s *Store) CreateFact(ctx context.Context, scope Scope, contextID string, i
 		SupersedesID:   supersedesID,
 		Version:        1,
 		CreatedAt:      now,
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Fact{}, err
+	}
+	defer tx.Rollback()
+	if _, err := requireEditableContextTx(ctx, tx, tenantID, ownerID, contextID); err != nil {
+		return Fact{}, err
+	}
+	operation, phase, err := activeFactCutover(ctx, tx, tenantID, ownerID, contextID)
+	if err != nil {
+		return Fact{}, err
+	}
+	if phase == FactCutoverGmem {
+		if supersedesID != "" {
+			return Fact{}, fmt.Errorf("%w: supersession requires the legacy fact authority", ErrConflict)
+		}
+		if err := tx.Rollback(); err != nil {
+			return Fact{}, err
+		}
+		return s.changeTargetFact(ctx, scope, contextID, operation, item.ID, 0, func(Fact) (Fact, error) {
+			return item, nil
+		})
+	}
+	if phase == FactCutoverFrozen {
+		return Fact{}, fmt.Errorf("%w: desktop facts are frozen", ErrConflict)
+	}
+	// Validate the predecessor before inserting without retiring it.
+	if supersedesID != "" {
+		if _, err := validatedPredecessorTx(ctx, tx, tenantID, contextID, supersedesID, input); err != nil {
+			return Fact{}, err
+		}
 	}
 	if err := insertFactTx(ctx, tx, tenantID, ownerID, item); err != nil {
 		return Fact{}, err
@@ -119,6 +136,27 @@ func (s *Store) ReviewFact(ctx context.Context, scope Scope, contextID, factID s
 	if _, err := requireEditableContextTx(ctx, tx, tenantID, ownerID, contextID); err != nil {
 		return Fact{}, err
 	}
+	operation, phase, err := activeFactCutover(ctx, tx, tenantID, ownerID, contextID)
+	if err != nil {
+		return Fact{}, err
+	}
+	if phase == FactCutoverGmem {
+		if err := tx.Rollback(); err != nil {
+			return Fact{}, err
+		}
+		return s.changeTargetFact(ctx, scope, contextID, operation, factID, review.IfVersion, func(item Fact) (Fact, error) {
+			if item.ID == "" {
+				return Fact{}, ErrNotFound
+			}
+			if status == "confirmed" && item.SupersedesID != "" {
+				return Fact{}, fmt.Errorf("%w: supersession requires the legacy fact authority", ErrConflict)
+			}
+			return reviewedFact(item, review, status, nowRFC3339())
+		})
+	}
+	if phase == FactCutoverFrozen {
+		return Fact{}, fmt.Errorf("%w: desktop facts are frozen", ErrConflict)
+	}
 	item, err := getFactTx(ctx, tx, tenantID, contextID, factID)
 	if err != nil {
 		return Fact{}, err
@@ -126,6 +164,44 @@ func (s *Store) ReviewFact(ctx context.Context, scope Scope, contextID, factID s
 	if item.Version != review.IfVersion {
 		return Fact{}, ErrConflict
 	}
+	now := nowRFC3339()
+	item, err = reviewedFact(item, review, status, now)
+	if err != nil {
+		return Fact{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE wc_facts SET status=?, verified_at=?, version=?,source=?,observed_at=?,source_revision=?,valid_until=? WHERE tenant_id=? AND id=? AND context_id=? AND version=?`,
+		item.Status, item.VerifiedAt, item.Version, item.Source, item.ObservedAt, item.SourceRevision, item.ValidUntil, tenantID, factID, contextID, review.IfVersion); err != nil {
+		return Fact{}, err
+	}
+	// Supersession is deferred to confirmation: the earlier confirmed fact is
+	// only retired once this replacement is actually confirmed.
+	if status == "confirmed" && strings.TrimSpace(item.SupersedesID) != "" {
+		if _, err := validatedPredecessorTx(ctx, tx, tenantID, contextID, item.SupersedesID, FactInput{
+			Scope: item.Scope, Subject: item.Subject, Predicate: item.Predicate,
+		}); err != nil {
+			return Fact{}, err
+		}
+		if err := supersedeFactTx(ctx, tx, tenantID, contextID, item.SupersedesID); err != nil {
+			return Fact{}, err
+		}
+	}
+	if status == "rejected" {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM wc_facts_fts WHERE tenant_id=? AND fact_id=?`, tenantID, factID)
+	} else {
+		indexFactTx(ctx, tx, tenantID, item)
+	}
+	if err := recordEventTx(ctx, tx, tenantID, contextID, "fact_reviewed",
+		fmt.Sprintf("事实审阅：%s -> %s", item.Title, status), "store", fmt.Sprintf("fact_review:%s:%d", factID, item.Version), now); err != nil {
+		return Fact{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Fact{}, err
+	}
+	return item, nil
+}
+
+func reviewedFact(item Fact, review FactReview, status, now string) (Fact, error) {
 	if review.Source != nil {
 		item.Source = strings.TrimSpace(*review.Source)
 	}
@@ -162,50 +238,10 @@ func (s *Store) ReviewFact(ctx context.Context, scope Scope, contextID, factID s
 			return Fact{}, err
 		}
 	}
-	now := nowRFC3339()
 	item.Status = status
 	item.Version++
 	if status == "confirmed" {
 		item.VerifiedAt = now
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE wc_facts SET status=?, verified_at=?, version=?,source=?,observed_at=?,source_revision=?,valid_until=? WHERE tenant_id=? AND id=? AND context_id=? AND version=?`,
-		item.Status, item.VerifiedAt, item.Version, item.Source, item.ObservedAt, item.SourceRevision, item.ValidUntil, tenantID, factID, contextID, review.IfVersion); err != nil {
-		return Fact{}, err
-	}
-	var count int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM wc_facts WHERE tenant_id=? AND id=?`,
-		tenantID, factID).Scan(&count); err != nil {
-		return Fact{}, err
-	}
-	if count == 0 {
-		return Fact{}, ErrNotFound
-	}
-	// Supersession is deferred to confirmation: the earlier confirmed fact is
-	// only retired once this replacement is actually confirmed.
-	if status == "confirmed" && strings.TrimSpace(item.SupersedesID) != "" {
-		if _, err := validatedPredecessorTx(ctx, tx, tenantID, contextID, item.SupersedesID, FactInput{
-			Scope: item.Scope, Subject: item.Subject, Predicate: item.Predicate,
-		}); err != nil {
-			return Fact{}, err
-		}
-		if err := supersedeFactTx(ctx, tx, tenantID, contextID, item.SupersedesID); err != nil {
-			return Fact{}, err
-		}
-	}
-	// Retired facts leave the search projection so recall never surfaces them;
-	// confirmed facts stay indexed.
-	if status == "rejected" {
-		_, _ = tx.ExecContext(ctx, `DELETE FROM wc_facts_fts WHERE tenant_id=? AND fact_id=?`, tenantID, factID)
-	} else {
-		indexFactTx(ctx, tx, tenantID, item)
-	}
-	if err := recordEventTx(ctx, tx, tenantID, contextID, "fact_reviewed",
-		fmt.Sprintf("事实审阅：%s -> %s", item.Title, status), "store", fmt.Sprintf("fact_review:%s:%d", factID, item.Version), now); err != nil {
-		return Fact{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return Fact{}, err
 	}
 	return item, nil
 }
@@ -286,7 +322,7 @@ func (s *Store) recall(ctx context.Context, scope Scope, contextID, rangeScope, 
 	if len(contextIDs) == 0 {
 		return []Fact{}, nil
 	}
-	facts, err := s.factsForContexts(ctx, tenantID, contextIDs)
+	facts, err := s.factsForContexts(ctx, scope, contextIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -386,10 +422,10 @@ const recallStatusFilterSQL = `status NOT IN ('superseded','rejected','archived'
 
 // factsForContexts returns all facts in the given contexts when no query is
 // provided, excluding retired (superseded/rejected) facts.
-func (s *Store) factsForContexts(ctx context.Context, tenantID string, contextIDs []string) ([]Fact, error) {
+func (s *Store) factsForContexts(ctx context.Context, scope Scope, contextIDs []string) ([]Fact, error) {
 	out := []Fact{}
 	for _, cid := range contextIDs {
-		items, err := s.listFacts(ctx, tenantID, cid)
+		items, err := s.listFacts(ctx, scope, cid)
 		if err != nil {
 			return nil, err
 		}
@@ -489,8 +525,27 @@ func getFactTx(ctx context.Context, tx *sql.Tx, tenantID, contextID, factID stri
 }
 
 // listFacts returns all facts for one context, newest first.
-func (s *Store) listFacts(ctx context.Context, tenantID, contextID string) ([]Fact, error) {
-	return listFactsFrom(ctx, s.db, tenantID, contextID)
+func (s *Store) listFacts(ctx context.Context, scope Scope, contextID string) ([]Fact, error) {
+	tenant, owner := scopeArgs(scope)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := getContextTx(ctx, tx, tenant, owner, contextID); err != nil {
+		return nil, err
+	}
+	operation, phase, err := activeFactCutover(ctx, tx, tenant, owner, contextID)
+	if err != nil {
+		return nil, err
+	}
+	if phase == FactCutoverGmem {
+		if err := tx.Rollback(); err != nil {
+			return nil, err
+		}
+		return s.targetFacts(ctx, scope, contextID, operation)
+	}
+	return listFactsFrom(ctx, tx, tenant, contextID)
 }
 
 func listFactsFrom(ctx context.Context, db interface {

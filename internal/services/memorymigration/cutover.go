@@ -33,7 +33,7 @@ type cutoverReport struct {
 
 func runCutover(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("cutover requires prepare, commit, change, rollback, status or cancel")
+		return errors.New("cutover requires prepare, commit, change, export, rollback, status or cancel")
 	}
 	action := args[0]
 	flags := flag.NewFlagSet("godex-memory-migrate cutover "+action, flag.ContinueOnError)
@@ -66,9 +66,9 @@ func runCutover(ctx context.Context, args []string, out io.Writer) error {
 		if *dir == "" || *changePath == "" {
 			return errors.New("change requires -trial-dir and -change-file")
 		}
-	case "rollback":
+	case "rollback", "export":
 		if *dir == "" {
-			return errors.New("rollback requires -trial-dir")
+			return fmt.Errorf("%s requires -trial-dir", action)
 		}
 	case "status", "cancel":
 	default:
@@ -91,7 +91,7 @@ func runCutover(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer s.Close()
 	t := cutoverTrial{store: s, scope: workcontext.Scope{TenantID: *tenant, OwnerID: *owner}, desktop: *desktop, operation: id.String()}
-	if action == "prepare" || action == "commit" || action == "change" || action == "rollback" {
+	if action == "prepare" || action == "commit" || action == "change" || action == "rollback" || action == "export" {
 		*dir, err = filepath.Abs(*dir)
 		if err != nil {
 			return err
@@ -104,20 +104,27 @@ func runCutover(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 	}
+	return t.run(ctx, action, *expected, *changePath, out)
+}
+
+func (t cutoverTrial) run(ctx context.Context, action, expected, changePath string, out io.Writer) error {
 	var result cutoverReport
+	var err error
 	switch action {
 	case "prepare":
 		result, err = t.prepare(ctx)
 	case "commit":
-		result, err = t.commit(ctx, *expected)
+		result, err = t.commit(ctx, expected)
 	case "change":
-		return t.runChange(ctx, *changePath, out)
+		return t.runChange(ctx, changePath, out)
+	case "export":
+		return t.export(ctx, out)
 	case "rollback":
 		result.FactCutover, err = t.rollback(ctx)
 	case "status":
-		result.FactCutover, err = s.FactCutover(ctx, t.scope, t.desktop, t.operation)
+		result.FactCutover, err = t.store.FactCutover(ctx, t.scope, t.desktop, t.operation)
 	case "cancel":
-		result.FactCutover, err = s.CancelFactCutover(ctx, t.scope, t.desktop, t.operation)
+		result.FactCutover, err = t.store.CancelFactCutover(ctx, t.scope, t.desktop, t.operation)
 	}
 	if err != nil {
 		return err

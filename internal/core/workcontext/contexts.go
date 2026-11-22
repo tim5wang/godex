@@ -120,7 +120,8 @@ func createContextTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID string, 
 // Get returns the full detail (context plus every related collection) for id.
 func (s *Store) Get(ctx context.Context, scope Scope, id string) (Detail, error) {
 	tenantID, ownerID := scopeArgs(scope)
-	item, err := s.getContext(ctx, tenantID, ownerID, strings.TrimSpace(id))
+	id = strings.TrimSpace(id)
+	item, err := s.getContext(ctx, tenantID, ownerID, id)
 	if err != nil {
 		return Detail{}, err
 	}
@@ -134,7 +135,7 @@ func (s *Store) Get(ctx context.Context, scope Scope, id string) (Detail, error)
 	if detail.Delegations, err = s.listDelegations(ctx, tenantID, id); err != nil {
 		return Detail{}, err
 	}
-	if detail.Facts, err = s.listFacts(ctx, tenantID, id); err != nil {
+	if detail.Facts, err = s.listFacts(ctx, scope, id); err != nil {
 		return Detail{}, err
 	}
 	if detail.Relations, err = s.listRelations(ctx, tenantID, id); err != nil {

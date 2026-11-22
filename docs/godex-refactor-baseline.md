@@ -373,7 +373,22 @@ trial=(-desktop-db "$scratch_dir/work-contexts.sqlite" -tenant "$tenant_id" -own
 
 `rollback` 用源库写锁同步 gmem 写入与反向投影。它检查冻结摘要、变更顺序和 gmem 当前与历史版本，再在一个事务内写回事实并恢复旧写权威。无法对账的 gmem 记录会生成 `coordination-*.json`，此时冻结持续有效。冻结备份、gmem 文件和历史回执均可保留。
 
-`TestDesktopCutoverRehearsal` 覆盖两个数据库连接、备份失败、切换前目标丢失、切换和写入及回退响应丢失、失败写入的事务回滚、跨 owner 与租户隔离、两个会话的主绑定转移以及事实适用范围变更。另用独立迁移命令进程在临时副本重跑准备、切换、审阅和回退，确认冻结期间来自另一连接的旧写入被拒绝，回退后新事实可读。演练的 gmem 写入口为迁移命令。实际桌面流量切写和 G05 清理仍以试点签收及回退窗口为前提。
+`TestDesktopCutoverRehearsal` 覆盖两个数据库连接、备份失败、切换前目标丢失、切换和写入及回退响应丢失、失败写入的事务回滚、跨 owner 与租户隔离、两个会话的主绑定转移以及事实适用范围变更。另用独立迁移命令进程在临时副本重跑准备、切换、审阅和回退，确认冻结期间来自另一连接的旧写入被拒绝，回退后新事实可读。
+
+### G04 单桌面运行时演练
+
+用相同的 `gmem_probe` 构建 `godex`，在隔离实例的 `StateDir/work-contexts.sqlite` 对一个桌面执行上节的 `prepare`。为该实例设置 `GODEX_GMEM_FACT_CUTOVER`。此值为 JSON，字段 `tenant_id`、`owner_id`、`desktop_id`、`operation_id` 和 `trial_dir` 必须对应同一次准备操作。试点目录使用私有权限的绝对路径。准备完成至提交前仍可读冻结的事实。提交后，正常 HTTP 和 `work_context` 工具使用共享的事实读写入口。写入按源库回执在锁内重新确认范围与切换状态，事实和 gmem 日志同事务提交。自动召回按已确认状态与有效截止时间筛选，从 gmem 回执读取并沿用 GoDex 排序。已提交的分区在目标丢失或未配置时返回错误。
+
+已提交状态执行 `cutover export` 并传相同的 `trial` 参数，可把当前事实及可定位的历史状态导出为 `DesktopSnapshot`。按上节执行 `rollback` 后，下一次读取恢复 SQLite 权威。操作日志和 gmem 文件供对账与保留。
+
+`TestWorkContextHTTPFactCutover` 验证 HTTP 创建、确认、候选注意事项、召回、重启和回退。测试核对 export 与读取的版本，故意移走投影后确认读写都报错，并验证 owner、租户及另一桌面隔离。另以独立 `godex serve` 与迁移命令进程在空目录完成带认证的创建、审阅、召回、导出、重启和回退，重启及回退后的事实版本一致。
+
+试点保留冻结备份和审阅回执。原桌面事件时间线仅含旧事件及回退标记，试点写入回执保存在 gmem。Dream、自动采集、个人记忆提案、跨事实替代和批量核实在本次试点暂停。正式桌面启用有待签收和回退保留窗口，个人与会话的长期记忆尚未切写。
+
+```sh
+go test -tags=gmem_probe ./internal/services/memorymigration ./internal/runtime/httpapi \
+  -run '^Test(DesktopCutoverRehearsal|WorkContextHTTPFactCutover)$' -count=1
+```
 
 ## N01 跨节点会话与回放
 

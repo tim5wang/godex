@@ -77,6 +77,7 @@ var unknownScopeValues = map[string]bool{"unknown": true, "unk": true, "n/a": tr
 // (tenant_id, owner_id) scope generated from the caller identity.
 type Store struct {
 	db              *sql.DB
+	factAuthority   *scopedFactAuthority
 	recallMu        sync.Mutex
 	recallSnapshots map[string]recallSnapshot
 }
@@ -88,6 +89,12 @@ type rowQueryer interface {
 // Open opens (creating if needed) the SQLite database at path with WAL,
 // foreign_keys and a busy timeout, then applies ordered migrations.
 func Open(path string) (*Store, error) {
+	return OpenWithFactAuthority(path, Scope{}, "", "", nil)
+}
+
+// OpenWithFactAuthority installs the one desktop permitted to use the trial
+// backend. The database receipt still determines which backend is authoritative.
+func OpenWithFactAuthority(path string, scope Scope, desktop, operation string, target FactAuthority) (*Store, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, fmt.Errorf("%w: empty database path", ErrInvalid)
 	}
@@ -116,6 +123,10 @@ func Open(path string) (*Store, error) {
 		}
 	}
 	s := &Store{db: db}
+	if target != nil {
+		tenant, owner := scopeArgs(scope)
+		s.factAuthority = &scopedFactAuthority{tenant: tenant, owner: owner, desktop: desktop, operation: operation, target: target}
+	}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err

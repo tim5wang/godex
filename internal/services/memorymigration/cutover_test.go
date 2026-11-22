@@ -4,6 +4,7 @@ package memorymigration
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -111,8 +112,16 @@ func TestDesktopCutoverRehearsal(t *testing.T) {
 	if frozen.Phase != workcontext.FactCutoverFrozen || frozen.SourceHash == "" {
 		t.Fatalf("lost freeze receipt: %+v", frozen)
 	}
-	if _, err := save(owner, pilot, "blocked write", ""); err == nil || !strings.Contains(err.Error(), "partition is frozen") {
+	if _, err := save(owner, pilot, "blocked write", ""); !errors.Is(err, workcontext.ErrConflict) {
 		t.Fatalf("legacy write was not fenced: %v", err)
+	}
+	oldWriter, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldWriter.Close()
+	if _, err := oldWriter.ExecContext(ctx, "UPDATE wc_facts SET title='blocked' WHERE id=?", initial.ID); err == nil || !strings.Contains(err.Error(), "partition is frozen") {
+		t.Fatalf("legacy SQL writer bypassed the freeze trigger: %v", err)
 	}
 	if _, err := legacy.ReviewFact(ctx, owner, pilot, initial.ID, workcontext.FactReview{IfVersion: initial.Version, Status: "rejected"}); err == nil {
 		t.Fatal("legacy review was accepted while frozen")

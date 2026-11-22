@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -155,30 +156,64 @@ func (s *Store) MemoryRevision(ctx context.Context, scope Scope) string {
 	if s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT SUM(e.version) FROM wc_memory_entities e JOIN wc_contexts c ON c.tenant_id=e.tenant_id AND c.id=e.context_id WHERE c.tenant_id=? AND c.owner_id=?),0)+COALESCE((SELECT SUM(r.version) FROM wc_entity_relations r JOIN wc_contexts c ON c.tenant_id=r.tenant_id AND c.id=r.context_id WHERE c.tenant_id=? AND c.owner_id=?),0)`, tenant, owner, tenant, owner).Scan(&metadata) != nil {
 		return "unavailable"
 	}
-	return fmt.Sprintf("%d:%d:%d:%d", count, total, versions, metadata)
+	var operations string
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(GROUP_CONCAT(id, ','),'') FROM
+		(SELECT id FROM wc_fact_cutovers WHERE tenant_id=? AND owner_id=? AND phase='gmem' ORDER BY id)`,
+		tenant, owner).Scan(&operations); err != nil {
+		return "unavailable"
+	}
+	base := fmt.Sprintf("%d:%d:%d:%d:%s", count, total, versions, metadata, operations)
+	a := s.factAuthority
+	if a == nil || a.tenant != tenant || a.owner != owner || !slices.Contains(strings.Split(operations, ","), a.operation) {
+		return base
+	}
+	facts, err := s.targetFacts(ctx, scope, a.desktop, a.operation)
+	if err != nil {
+		return base + ":unavailable"
+	}
+	digest, err := factSourceHash(facts)
+	if err != nil {
+		return "unavailable"
+	}
+	return base + ":" + digest
 }
 
 func (s *Store) Fact(ctx context.Context, scope Scope, contextID, factID string) (Fact, error) {
 	tenant, owner := scopeArgs(scope)
-	if _, err := s.getContext(ctx, tenant, owner, contextID); err != nil {
-		return Fact{}, err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return Fact{}, err
 	}
 	defer tx.Rollback()
+	if _, err := getContextTx(ctx, tx, tenant, owner, contextID); err != nil {
+		return Fact{}, err
+	}
+	operation, phase, err := activeFactCutover(ctx, tx, tenant, owner, contextID)
+	if err != nil {
+		return Fact{}, err
+	}
+	if phase == FactCutoverGmem {
+		if err := tx.Rollback(); err != nil {
+			return Fact{}, err
+		}
+		facts, err := s.targetFacts(ctx, scope, contextID, operation)
+		if err != nil {
+			return Fact{}, err
+		}
+		for _, fact := range facts {
+			if fact.ID == factID {
+				return fact, nil
+			}
+		}
+		return Fact{}, ErrNotFound
+	}
 	return getFactTx(ctx, tx, tenant, contextID, factID)
 }
 
 // Facts loads only the owner's evidence, including retired history, without
 // hydrating resources, events, sessions and task projections on each write.
 func (s *Store) Facts(ctx context.Context, scope Scope, contextID string) ([]Fact, error) {
-	tenant, owner := scopeArgs(scope)
-	if _, err := s.getContext(ctx, tenant, owner, contextID); err != nil {
-		return nil, err
-	}
-	return s.listFacts(ctx, tenant, contextID)
+	return s.listFacts(ctx, scope, contextID)
 }
 
 // ConfigureDream changes scheduling, not source memory. It never dirties itself.
@@ -221,7 +256,9 @@ func (s *Store) ConfigureDreamWithTimeout(ctx context.Context, scope Scope, id s
 // job, conversation or model call is created. Expired leases can be recovered.
 func (s *Store) DueDreams(ctx context.Context, now time.Time) ([]DreamTarget, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT c.tenant_id,c.owner_id,c.id FROM wc_memory_state m JOIN wc_contexts c ON c.tenant_id=m.tenant_id AND c.id=m.context_id
- WHERE c.status='active' AND m.enabled=1 AND (m.source_seq>m.processed_seq OR m.rescan_cursor>=0) AND m.next_run_at<=? AND (m.run_id='' OR m.lease_until<=?) ORDER BY m.next_run_at,c.id LIMIT 2`, dreamTime(now), dreamTime(now))
+ WHERE c.status='active' AND m.enabled=1 AND (m.source_seq>m.processed_seq OR m.rescan_cursor>=0) AND m.next_run_at<=? AND (m.run_id='' OR m.lease_until<=?)
+ AND NOT EXISTS (SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase<>'legacy')
+ ORDER BY m.next_run_at,c.id LIMIT 2`, dreamTime(now), dreamTime(now))
 	if err != nil {
 		return nil, err
 	}
@@ -248,6 +285,9 @@ func (s *Store) BeginDream(ctx context.Context, scope Scope, id string, force, a
 	defer tx.Rollback()
 	c, err := requireEditableContextTx(ctx, tx, tenant, owner, id)
 	if err != nil {
+		return nil, MemoryState{}, err
+	}
+	if err := requireLegacyFacts(ctx, tx, tenant, owner, id); err != nil {
 		return nil, MemoryState{}, err
 	}
 	state, err := scanMemoryState(tx.QueryRowContext(ctx, `SELECT `+memoryStateColumns+` FROM wc_memory_state WHERE tenant_id=? AND context_id=?`, tenant, id))
@@ -481,6 +521,9 @@ func (s *Store) FinishDream(ctx context.Context, scope Scope, in DreamInput, res
 	}
 	if state.RunID != in.RunID {
 		return ErrConflict
+	}
+	if runErr == nil {
+		runErr = requireLegacyFacts(ctx, tx, tenant, owner, in.ContextID)
 	}
 	var skipped []DreamSkippedCandidate
 	if runErr == nil {

@@ -26,7 +26,7 @@ func (s *Service) WorkContexts() (*workcontext.Store, error) {
 			s.workContextErr = fmt.Errorf("missing state directory")
 			return
 		}
-		s.workContextStore, s.workContextErr = workcontext.Open(filepath.Join(s.cfg.StateDir, "work-contexts.sqlite"))
+		s.workContextStore, s.workContextErr = openWorkContextStore(filepath.Join(s.cfg.StateDir, "work-contexts.sqlite"))
 	})
 	return s.workContextStore, s.workContextErr
 }
@@ -365,6 +365,9 @@ func (s *Service) ProposeWorkMemory(ctx context.Context, scope workcontext.Scope
 	defer s.workContextBridgeMu.Unlock()
 	store, err := s.WorkContexts()
 	if err != nil {
+		return workcontext.Fact{}, err
+	}
+	if err := store.RequireLegacyFactWrites(ctx, scope, id); err != nil {
 		return workcontext.Fact{}, err
 	}
 	detail, err := store.Get(ctx, scope, id)

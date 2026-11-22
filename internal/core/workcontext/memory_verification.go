@@ -80,6 +80,9 @@ func (s *Store) ApplyMemoryVerification(ctx context.Context, scope Scope, id, se
 	if _, err = requireEditableContextTx(ctx, tx, tenant, owner, id); err != nil {
 		return record, err
 	}
+	if err := requireLegacyFacts(ctx, tx, tenant, owner, id); err != nil {
+		return record, err
+	}
 	now := time.Now().UTC()
 	record = MemoryVerificationRecord{ID: newID(), SessionID: sessionID, TurnID: turnID, CreatedAt: dreamTime(now)}
 	for _, op := range ops {

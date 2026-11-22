@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Descriptions, List, Modal, Space, Spin, Typography } from "antd";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Alert, Button, Descriptions, List, Modal, Popconfirm, Space, Spin, Typography } from "antd";
 import { useI18n } from "../../../i18n";
-import { getWorkArchitecturePreview } from "../../../lib/apiWorkContext";
+import { applyWorkArchitecturePreview, getWorkArchitecturePreview, workContextQueryKey, type WorkArchitecturePreview } from "../../../lib/apiWorkContext";
 import { formatTimelineTime } from "../../../lib/timelineUtils";
 import type { DeliveryRef } from "../../../lib/typesAgent";
+import { useNodeContextStore } from "../../../store/nodeContext";
 
 export function ArchitectureDeliveryButton({ token, delivery }: { token: string | null; delivery: DeliveryRef }) {
   const { t } = useI18n();
@@ -23,13 +24,30 @@ function ArchitectureDeliveryModal({ token, delivery, onClose }: {
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const nodeId = useNodeContextStore((state) => state.nodeID);
+  const queryClient = useQueryClient();
+  const previewKey = workContextQueryKey(token, nodeId, "architecture-preview", delivery.resource_id, delivery.id);
   const query = useQuery({
-    queryKey: ["work-architecture-preview", token, delivery.resource_id, delivery.id],
+    queryKey: previewKey,
     queryFn: () => getWorkArchitecturePreview(token, delivery.resource_id, delivery.id),
     gcTime: 0,
     retry: false,
   });
   const preview = query.data;
+  const apply = useMutation({
+    mutationFn: (operation: "commit" | "withdraw") =>
+      applyWorkArchitecturePreview(token, delivery.resource_id, delivery.id, operation),
+    onSuccess: (_result, operation) => {
+      queryClient.setQueryData<WorkArchitecturePreview>(previewKey, (current) => current && {
+        ...current, preview_status: operation === "commit" ? "committed" : "withdrawn",
+      });
+      void queryClient.invalidateQueries({ queryKey: workContextQueryKey(token, nodeId, "detail", delivery.resource_id) });
+    },
+  });
+  const status = preview?.preview_status ?? "draft";
+  const operation = status === "committed" ? "withdraw" : "commit";
+  const canApply = status === "committed" ||
+    (status === "draft" && preview && Date.parse(preview.expires_at) > Date.now());
   return (
     <Modal open title={t("chat.capabilities.draftTitle")} onCancel={onClose} footer={null}>
       {query.isFetching ? <Spin /> : query.isError ? (
@@ -39,6 +57,7 @@ function ArchitectureDeliveryModal({ token, delivery, onClose }: {
           <Descriptions size="small" column={1} items={[
             { key: "revision", label: t("chat.capabilities.draftBaseRevision"), children: preview.base_revision },
             { key: "expires", label: t("chat.capabilities.draftExpires"), children: formatTimelineTime(preview.expires_at) },
+            { key: "status", label: t("chat.capabilities.draftStatus"), children: t(`chat.capabilities.draftStatuses.${status}`) },
           ]} />
           <List
             size="small"
@@ -61,6 +80,16 @@ function ArchitectureDeliveryModal({ token, delivery, onClose }: {
               </List.Item>
             )}
           />
+          {canApply ? (
+            <Popconfirm
+              title={t(`chat.capabilities.confirmDraft.${operation}`)}
+              okText={t(`chat.capabilities.applyDraft.${operation}`)}
+              onConfirm={() => apply.mutate(operation)}
+            >
+              <Button type="primary" loading={apply.isPending}>{t(`chat.capabilities.applyDraft.${operation}`)}</Button>
+            </Popconfirm>
+          ) : null}
+          {apply.error ? <Alert type="error" showIcon message={apply.error.message} /> : null}
         </>
       ) : null}
     </Modal>

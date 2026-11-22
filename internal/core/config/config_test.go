@@ -205,6 +205,7 @@ func TestDefaultConfigReadsRuntimeSettingsFromEnv(t *testing.T) {
 	t.Setenv("GODEX_SUBAGENT_MAX_JOB_TIMEOUT_MS", "123456")
 	t.Setenv("GODEX_RUNTIME_RECOVERY_AUTO_RESUME_INTERRUPTED_TURNS", "true")
 	t.Setenv("GODEX_RUNTIME_RECOVERY_AUTO_REPAIR_SESSIONS", "false")
+	t.Setenv("GODEX_RUNTIME_REQUIRE_ARCHITECTURE_REVISION", "true")
 	t.Setenv("GODEX_STORAGE_SESSION_BACKEND", "sqlite")
 	t.Setenv("GODEX_STORAGE_SQLITE_PATH", filepath.Join(workspace, "session-store.sqlite"))
 	t.Setenv("GODEX_BROWSER_ENABLED", "true")
@@ -275,6 +276,9 @@ func TestDefaultConfigReadsRuntimeSettingsFromEnv(t *testing.T) {
 	}
 	if cfg.Runtime.Recovery.AutoRepairSessions {
 		t.Fatalf("expected runtime recovery auto-repair to be disabled from env")
+	}
+	if !cfg.Runtime.RequireArchitectureRevision {
+		t.Fatalf("expected conditional architecture writes from env")
 	}
 	if cfg.Storage.SessionBackend != "sqlite" || cfg.Storage.SQLitePath == "" {
 		t.Fatalf("expected storage backend env overrides, got %+v", cfg.Storage)

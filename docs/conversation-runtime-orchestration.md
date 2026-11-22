@@ -55,6 +55,10 @@ Web 从聊天的「状态 → 轮次」展开「任务能力」可查看额度�
 
 已完成的架构预览回执携带结构化交付引用 `delivery`，包含 `kind`、`resource_id` 和 `id`。Web 可在回执内打开原草稿。HTTP 使用 `GET /v1/work-contexts/{id}/architecture/previews/{previewID}` 在当前节点重新校验桌面归属与预览权限，再返回已保存的草稿、基准修订和提交有效期。提交有效期过后，获得预览授权的所有者仍能查看留存草稿。旧版桌面预览回执会用原预览 ID 生成同一种引用。
 
+Web 从同一草稿面板确认发布或撤回。发布要求桌面仍处于草稿基准修订，撤回仅能恢复本次发布前的内容，并生成新修订。重复发送同一操作时用原预览 ID 和幂等键查回执。
+
+桌面 Web 编辑器在打开时锁定基准修订，保存时通过 `PUT /v1/work-contexts/{id}/architecture` 提交完整节点列表和 `if_revision`。PUT 与预览提交共用授权入口和版本写入事务，旧修订返回 HTTP 409，编辑器保留草稿。旧客户端可在迁移期间省略 `if_revision`，这类写入在 `architecture.replace` 审计中标记为 `unconditional`。客户端迁移后设置 `runtime.require_architecture_revision: true`，无条件 PUT 将返回 HTTP 428。
+
 ### Agent Step 项目读取试点
 
 在内建 GoDex Kernel 的 Agent 模板上设置 `step_task_actions`，可选 `read_file`、`find`、`grep`、`ls`。业务密钥绑定该模板，并配置独立的本地 `project_dir`。该目录必须与 GoDex 运行数据及会话存储分离。模板编辑页提供「Step 按需动作」选项。

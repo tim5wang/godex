@@ -12,6 +12,7 @@ const (
 	ArchitecturePreview  Action = "architecture.preview"
 	ArchitectureCommit   Action = "architecture.commit"
 	ArchitectureWithdraw Action = "architecture.withdraw"
+	ArchitectureReplace  Action = "architecture.replace"
 )
 
 // Resource identifies the actual storage and ownership boundary.
@@ -94,7 +95,7 @@ func operationDecision(actor Actor, action Action, resource Resource, previewID 
 	switch action {
 	case ArchitectureRead:
 		return AllowedDecision(ReasonAllowed)
-	case ArchitecturePreview, ArchitectureCommit, ArchitectureWithdraw:
+	case ArchitecturePreview, ArchitectureCommit, ArchitectureWithdraw, ArchitectureReplace:
 	default:
 		return Denied(ReasonUnknownAction)
 	}
@@ -103,6 +104,9 @@ func operationDecision(actor Actor, action Action, resource Resource, previewID 
 	}
 	if actor.SessionID == "" && actor.JobID == "" {
 		return AllowedDecision(ReasonAllowed)
+	}
+	if action == ArchitectureReplace {
+		return Denied(ReasonGrantRequired)
 	}
 	if actor.Role != "lead" || actor.TurnID == "" || actor.JobID != "" {
 		return Denied(ReasonWrongRole)

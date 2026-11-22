@@ -43,6 +43,8 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 					status = http.StatusNotFound
 				case errors.Is(err, workcontext.ErrArchitectureDenied):
 					status = http.StatusForbidden
+				case errors.Is(err, workcontext.ErrArchitectureRevisionRequired):
+					status = http.StatusPreconditionRequired
 				case errors.Is(err, workcontext.ErrConflict), errors.Is(err, workcontext.ErrArchived), errors.Is(err, taskboard.ErrVersionConflict):
 					status = http.StatusConflict
 				case errors.Is(err, workcontext.ErrInvalid):

@@ -463,15 +463,15 @@ function handleWorkContext(store: Store) {
       const sub = ctxMatch[2] ?? "";
       if (sub === "/memory/issues" && method === "GET") return json([]);
       if (!sub && method === "GET") return json(detail(ctx));
-      // Declared architecture: one document per stream, replaced wholesale (PUT), mirroring
-      // the server. The mock validates NOTHING on purpose — validation is the backend's job
-      // and has its own Go tests; here the point is that the editor's save actually reaches
-      // the endpoint and the map redraws from the declared tree afterwards.
+      // Model the version check and reload the saved document after an edit.
       if (sub === "/architecture") {
         if (method === "GET") return json(store.architectures[ctx.id] ?? { nodes: [], revision: 0, updated_at: "" });
         if (method === "PUT") {
           const input = body();
           const previous = store.architectures[ctx.id];
+          if (input.if_revision !== (previous?.revision ?? 0)) {
+            return json({ error: "architecture revision conflict" }, 409);
+          }
           store.architectures[ctx.id] = {
             nodes: (input.nodes as { id: string; name: string; kind: string; parent_id: string; paths: string[]; note: string }[]) ?? [],
             revision: (previous?.revision ?? 0) + 1,
@@ -1453,6 +1453,22 @@ test("refuses an invalid architecture before it reaches the server", async ({ pa
   await expect(dialog.getByText(/缺少名称|缺少节点 id/).first()).toBeVisible();
   // And nothing was sent: a disabled save must not fire a request.
   expect(store.writes.filter((entry) => entry.includes("/architecture")).length).toBe(before);
+});
+
+test("keeps the architecture draft when another revision was published", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  const store = await install(page, seededStore());
+  await openSection(page, "概览");
+  await boards(page).getByTestId("wd-blueprint-edit").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "新增节点" }).click();
+  const draftName = dialog.locator(".ant-table-tbody input").first();
+  await draftName.fill("我的架构草稿");
+  store.architectures["ctx-1"] = { nodes: [], revision: 1, updated_at: NOW };
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByText("数据已被其他更改更新，请刷新后重试。")).toBeVisible();
+  await expect(draftName).toHaveValue("我的架构草稿");
+  expect(store.architectures["ctx-1"].revision).toBe(1);
 });
 
 test("scopes the attention inbox and jumps to the board that resolves the item", async ({ page }) => {

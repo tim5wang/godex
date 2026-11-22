@@ -229,10 +229,10 @@ export function useWorkDesktopData() {
   // this takes the full tree rather than a patch. The detail is invalidated so the blueprint
   // redraws from the saved document instead of the caller's optimistic copy.
   const architectureMutation = useMutation({
-    mutationFn: (nodes: WorkArchitecture["nodes"]) =>
-      saveWorkArchitecture(token || null, contextId!, { nodes, revision: 0, updated_at: "" }),
+    mutationFn: ({ nodes, revision }: Pick<WorkArchitecture, "nodes" | "revision">) =>
+      saveWorkArchitecture(token || null, contextId!, nodes, revision),
     onSuccess: () => { invalidateDetail(); void message.success(tr("architectureSaved")); },
-    onError: (error) => fail(error, "saveFailed"),
+    onError: (error) => (isConflict(error) ? void message.error(tr("conflict409")) : fail(error, "saveFailed")),
   });
 
   // Retitling an already-linked conversation reuses the same link endpoint: the

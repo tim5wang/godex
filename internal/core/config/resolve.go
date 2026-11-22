@@ -377,6 +377,9 @@ func (m *Manager) resolve(file ConfigFile) (*Config, map[string]fieldOrigin, err
 	resolveBool("runtime.recovery.auto_repair_sessions", file.Runtime.Recovery.AutoRepairSessions, "GODEX_RUNTIME_RECOVERY_AUTO_REPAIR_SESSIONS", func(v bool) {
 		current.Runtime.Recovery.AutoRepairSessions = v
 	})
+	resolveBool("runtime.require_architecture_revision", file.Runtime.RequireArchitectureRevision, "GODEX_RUNTIME_REQUIRE_ARCHITECTURE_REVISION", func(v bool) {
+		current.Runtime.RequireArchitectureRevision = v
+	})
 	resolveInt("storage.tmp_ttl_hours", file.Storage.TmpTTLHours, "GODEX_STORAGE_TMP_TTL_HOURS", func(v int) {
 		current.Storage.TmpTTLHours = positiveOrDefault(v, 72)
 	})
@@ -915,6 +918,7 @@ func resolveConfigFile(file ConfigFile, homeDir, projectDir, configFile, envFile
 			},
 		},
 		Runtime: RuntimeConfig{
+			RequireArchitectureRevision: file.Runtime.RequireArchitectureRevision,
 			Recovery: RuntimeRecoveryConfig{
 				AutoResumeInterruptedTurns: file.Runtime.Recovery.AutoResumeInterruptedTurns,
 				AutoRepairSessions:         file.Runtime.Recovery.AutoRepairSessions,

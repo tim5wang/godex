@@ -175,6 +175,7 @@ export interface WorkArchitecturePreview {
   preview_id: string;
   base_revision: number;
   expires_at: string;
+  preview_status?: "draft" | "committed" | "withdrawn";
 }
 
 // WorkTodo is a first-class plan item: unlike the free-text checkpoint lists it
@@ -392,10 +393,10 @@ export function getWorkContextBrief(token: string | null, id: string) {
  * PUT, not PATCH: an architecture is one document. Per-node patching would make it possible
  * to persist a tree with a dangling parent — i.e. a structure that cannot be drawn.
  */
-export function saveWorkArchitecture(token: string | null, id: string, architecture: WorkArchitecture) {
+export function saveWorkArchitecture(token: string | null, id: string, nodes: WorkArchitecture["nodes"], revision: number) {
   return request<WorkArchitecture>(
     `/v1/work-contexts/${encodeURIComponent(id)}/architecture`,
-    { method: "PUT", body: JSON.stringify({ nodes: architecture.nodes }) },
+    { method: "PUT", body: JSON.stringify({ nodes, if_revision: revision }) },
     token,
   );
 }
@@ -404,6 +405,14 @@ export function getWorkArchitecturePreview(token: string | null, desktopId: stri
   return request<WorkArchitecturePreview>(
     `/v1/work-contexts/${encodeURIComponent(desktopId)}/architecture/previews/${encodeURIComponent(previewId)}`,
     { method: "GET", cache: "no-store" },
+    token,
+  );
+}
+
+export function applyWorkArchitecturePreview(token: string | null, desktopId: string, previewId: string, operation: "commit" | "withdraw") {
+  return request<{ architecture: WorkArchitecture; preview_id: string; replayed?: boolean }>(
+    `/v1/work-contexts/${encodeURIComponent(desktopId)}/architecture/${operation}`,
+    { method: "POST", body: JSON.stringify({ preview_id: previewId, idempotency_key: `web-${operation}-${previewId}` }) },
     token,
   );
 }

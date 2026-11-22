@@ -13,7 +13,8 @@ import (
 )
 
 func TestWorkArchitectureHTTPOperations(t *testing.T) {
-	service := backend.NewService(newTestConfig(t), nil, nil)
+	cfg := newTestConfig(t)
+	service := backend.NewService(cfg, nil, nil)
 	t.Cleanup(func() { _ = service.CloseWorkContexts() })
 	store, err := service.WorkContexts()
 	if err != nil {
@@ -58,7 +59,7 @@ func TestWorkArchitectureHTTPOperations(t *testing.T) {
 	previewPath := "/previews/" + preview.PreviewID
 	saved := call(http.MethodGet, previewPath, nil, http.StatusOK)
 	var proposal workcontext.ArchitectureResult
-	if err := json.Unmarshal(saved.Body.Bytes(), &proposal); err != nil || proposal.PreviewID != preview.PreviewID ||
+	if err := json.Unmarshal(saved.Body.Bytes(), &proposal); err != nil || proposal.PreviewID != preview.PreviewID || proposal.PreviewStatus != "draft" ||
 		len(proposal.Architecture.Nodes) != 1 || proposal.Architecture.Nodes[0].Name != "API" {
 		t.Fatalf("saved preview = %+v, %v", proposal, err)
 	}
@@ -78,8 +79,12 @@ func TestWorkArchitectureHTTPOperations(t *testing.T) {
 	call(http.MethodGet, "", nil, http.StatusOK)
 	call(http.MethodGet, previewPath, nil, http.StatusForbidden)
 	call(http.MethodPost, "/commit", commit, http.StatusForbidden)
+	call(http.MethodPut, "", draft, http.StatusForbidden)
 	principal = owner
 	call(http.MethodPost, "/commit", commit, http.StatusOK)
+	if saved := call(http.MethodGet, previewPath, nil, http.StatusOK); json.Unmarshal(saved.Body.Bytes(), &proposal) != nil || proposal.PreviewStatus != "committed" {
+		t.Fatalf("committed preview = %s", saved.Body.String())
+	}
 	result := call(http.MethodGet, "", nil, http.StatusOK)
 	var published workcontext.Architecture
 	if err := json.Unmarshal(result.Body.Bytes(), &published); err != nil || published.Revision != 1 || len(published.Nodes) != 1 {
@@ -87,4 +92,43 @@ func TestWorkArchitectureHTTPOperations(t *testing.T) {
 	}
 	commit.IdempotencyKey = "withdraw"
 	call(http.MethodPost, "/withdraw", commit, http.StatusOK)
+	if saved := call(http.MethodGet, previewPath, nil, http.StatusOK); json.Unmarshal(saved.Body.Bytes(), &proposal) != nil || proposal.PreviewStatus != "withdrawn" {
+		t.Fatalf("withdrawn preview = %s", saved.Body.String())
+	}
+
+	replacement := func(revision int) any {
+		return map[string]any{"nodes": draft.Nodes, "if_revision": revision}
+	}
+	call(http.MethodPut, "", replacement(-1), http.StatusBadRequest)
+	call(http.MethodPut, "", replacement(1), http.StatusConflict)
+	call(http.MethodPut, "", replacement(2), http.StatusOK)
+	call(http.MethodPut, "", draft, http.StatusOK)
+	detail, err := store.Get(t.Context(), scope, desktop.ID)
+	if err != nil || detail.Architecture.Revision != 4 {
+		t.Fatalf("architecture after PUT = %+v, %v", detail.Architecture, err)
+	}
+	var conditional, legacy bool
+	for _, event := range detail.Events {
+		if event.Kind != "architecture_saved" {
+			continue
+		}
+		entry, err := store.EventDetail(t.Context(), scope, desktop.ID, event.ID)
+		if err != nil || entry.Architecture == nil {
+			t.Fatalf("architecture audit = %+v, %v", entry, err)
+		}
+		if entry.Architecture.Action == identity.ArchitectureReplace {
+			conditional = conditional || (entry.Architecture.Revision == 3 && !entry.Architecture.Unconditional)
+			legacy = legacy || (entry.Architecture.Revision == 4 && entry.Architecture.Unconditional)
+		}
+	}
+	if !conditional || !legacy {
+		t.Fatalf("PUT audit did not distinguish conditional and legacy writes")
+	}
+	strict := *cfg
+	strict.Runtime.RequireArchitectureRevision = true
+	if err := service.ApplyConfig(&strict); err != nil {
+		t.Fatal(err)
+	}
+	call(http.MethodPut, "", draft, http.StatusPreconditionRequired)
+	call(http.MethodPut, "", replacement(4), http.StatusOK)
 }

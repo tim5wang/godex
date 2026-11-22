@@ -143,6 +143,7 @@ func baseSchema() []SectionSchema {
 			Fields: []FieldSchema{
 				{Path: "runtime.recovery.auto_resume_interrupted_turns", Label: "Auto Resume Interrupted Turns", Description: "Queue a recovery turn after detecting an interrupted turn on restart.", Type: "bool", LiveApply: true, Env: "GODEX_RUNTIME_RECOVERY_AUTO_RESUME_INTERRUPTED_TURNS"},
 				{Path: "runtime.recovery.auto_repair_sessions", Label: "Auto Repair Sessions", Description: "Repair low-risk JSON/checkpoint inconsistencies when a session fails to open; startup does not repair the entire store.", Type: "bool", LiveApply: true, Env: "GODEX_RUNTIME_RECOVERY_AUTO_REPAIR_SESSIONS"},
+				{Path: "runtime.require_architecture_revision", Label: "Require Architecture Revision", Description: "Require if_revision on desktop architecture PUT requests after legacy clients have migrated.", Type: "bool", LiveApply: true, Env: "GODEX_RUNTIME_REQUIRE_ARCHITECTURE_REVISION"},
 			},
 		},
 		{

@@ -35,12 +35,21 @@ func registerWorkArchitectureRoutes(handle func(string, workContextRoute), servi
 	})
 	// PUT, not PATCH: an architecture is one document (see workcontext.Architecture), so
 	// the whole tree is replaced and validated as a unit.
-	handle("PUT /v1/work-contexts/{id}/architecture", func(r *http.Request, store *workcontext.Store, scope workcontext.Scope) (any, error) {
-		var input workcontext.Architecture
+	handle("PUT /v1/work-contexts/{id}/architecture", func(r *http.Request, _ *workcontext.Store, _ workcontext.Scope) (any, error) {
+		var input struct {
+			workcontext.Architecture
+			IfRevision *int `json:"if_revision"`
+		}
 		if err := decodeJSON(r, &input); err != nil {
 			return nil, invalidJSON(err)
 		}
-		return store.SaveArchitecture(r.Context(), scope, contextID(r), input)
+		result, err := run(r, workcontext.ArchitectureCommand{
+			Action: identity.ArchitectureReplace, Draft: &input.Architecture, IfRevision: input.IfRevision,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return result.Architecture, nil
 	})
 	registerArchitectureCommandRoute(handle, run, invalidJSON, "preview", identity.ArchitecturePreview)
 	registerArchitectureCommandRoute(handle, run, invalidJSON, "commit", identity.ArchitectureCommit)

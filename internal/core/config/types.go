@@ -284,7 +284,8 @@ type ForwardSection struct {
 }
 
 type RuntimeSection struct {
-	Recovery RuntimeRecoverySection `yaml:"recovery"`
+	Recovery                    RuntimeRecoverySection `yaml:"recovery"`
+	RequireArchitectureRevision bool                   `yaml:"require_architecture_revision"`
 }
 
 type RuntimeRecoverySection struct {

@@ -23,6 +23,12 @@ const deliveryArchitecturePreview = "architecture_preview"
 // RunWorkArchitecture runs an interactive operation as the principal already
 // authenticated by the transport. The backing node comes from the local host.
 func (s *Service) RunWorkArchitecture(ctx context.Context, principal identity.Principal, contextID string, command workcontext.ArchitectureCommand) (workcontext.ArchitectureResult, error) {
+	s.configMu.RLock()
+	requireRevision := s.cfg != nil && s.cfg.Runtime.RequireArchitectureRevision
+	s.configMu.RUnlock()
+	if requireRevision && command.Action == identity.ArchitectureReplace && command.IfRevision == nil {
+		return workcontext.ArchitectureResult{}, workcontext.ErrArchitectureRevisionRequired
+	}
 	nodeID := s.workArchitectureNode()
 	return s.runWorkArchitecture(ctx, identity.Actor{Principal: principal, NodeID: nodeID}, nodeID, contextID, command)
 }
@@ -57,12 +63,12 @@ func (s *Service) runWorkArchitecture(ctx context.Context, actor identity.Actor,
 	}
 	result, decision, err := store.RunArchitecture(ctx, actor, resource, command, s.now())
 	if !result.Replayed {
-		s.auditArchitectureOperation(actor, resource, command.Action, decision, result, err)
+		s.auditArchitectureOperation(actor, resource, command, decision, result, err)
 	}
 	return result, err
 }
 
-func (s *Service) auditArchitectureOperation(actor identity.Actor, resource identity.Resource, action identity.Action, decision identity.Decision, result workcontext.ArchitectureResult, err error) {
+func (s *Service) auditArchitectureOperation(actor identity.Actor, resource identity.Resource, command workcontext.ArchitectureCommand, decision identity.Decision, result workcontext.ArchitectureResult, err error) {
 	outcome, severity := "completed", "info"
 	if err != nil {
 		outcome, severity = "rejected", "warning"
@@ -73,12 +79,15 @@ func (s *Service) auditArchitectureOperation(actor identity.Actor, resource iden
 		"actor_id": actor.Principal.UserID, "turn_id": actor.TurnID,
 		"decision": decision.Reason, "outcome": outcome, "grant_id": decision.DelegationID,
 	}
+	if command.Action == identity.ArchitectureReplace {
+		metadata["unconditional"] = strconv.FormatBool(command.IfRevision == nil)
+	}
 	if err == nil {
 		metadata["revision"] = strconv.Itoa(result.Architecture.Revision)
 		metadata["preview_id"] = result.PreviewID
 	}
 	s.appendSecurityEvent(security.SecurityEvent{
-		Category: architectureAuditCategory, Action: string(action), Severity: severity,
+		Category: architectureAuditCategory, Action: string(command.Action), Severity: severity,
 		SessionID: actor.SessionID, Source: actor.Principal.AuthMethod,
 		Summary: "Desktop architecture operation " + outcome, Metadata: metadata,
 	})

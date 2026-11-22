@@ -106,7 +106,7 @@
 ### B04 自主发现桌面能力并交付架构草稿 · L
 
 - [ ] **B04a** 在当前桌面注册按需读取和生成图草稿的能力。复用现有架构模型及附件/产物引用，先走单 Agent。测试入口只提供用户目标、范围和证据约束，核对模型自行选择读能力和交付能力、组织结果与回收 schema。
-- [ ] **B04b** 在 `core/workcontext/architecture.go` 和 `routes_work_contexts.go` 接 B02/B03。注册正式修改的预览、提交和补偿。将旧 PUT 转到同一服务并保持响应形状。给 Web 和新客户端加 `If-Match` 或等价字段，连同 Agent 写入一起进行原子版本比较。旧客户端的无条件 PUT 兼容只在过渡期开放，并单独计量。
+- [x] **B04b** 桌面 Web 全量编辑使用 `if_revision`，冲突时保留表格草稿。旧 PUT 与 B02 的预览、提交和补偿共用授权、版本比较和审计路径，响应结构兼容。审计单独标记无条件写入，部署可开启 `runtime.require_architecture_revision` 结束兼容。B03 回执可打开原预览，由用户确认发布或撤回。
 - 验收最初指令无工具名或步骤，Agent 自选能力并交付草稿。用真实模型复验有干扰候选、主选能力不可用和替代交付三种输入，按结果和边界判定。用户授权范围内直接执行，需加授权的正式修改只暂停该动作。错版本保留草稿，重复提交可查回执，正式变更可以补偿。运行 `go test ./internal/core/workcontext ./internal/services/backend ./internal/runtime/httpapi -count=1` 和 `cd ui/web && corepack pnpm exec playwright test e2e/work-desktop.spec.ts`。回退保留旧读写格式和已写 revision，撤下新工具入口。
 
 ### B05 扩展治理动作 · L

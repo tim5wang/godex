@@ -523,6 +523,8 @@ relay:
     include_titles: {{ .Relay.Observation.IncludeTitles }}
 
 runtime:
+  # Require if_revision for desktop architecture PUT once legacy clients are migrated.
+  require_architecture_revision: {{ .Runtime.RequireArchitectureRevision }}
   recovery:
     # Automatically queue a recovery turn after detecting an interrupted turn. Environment override: GODEX_RUNTIME_RECOVERY_AUTO_RESUME_INTERRUPTED_TURNS.
     auto_resume_interrupted_turns: {{ .Runtime.Recovery.AutoResumeInterruptedTurns }}

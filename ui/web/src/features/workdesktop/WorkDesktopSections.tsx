@@ -65,7 +65,7 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
   // The architecture editor edits a whole DOCUMENT, so its open state lives here rather than
   // in the shared store: nothing else opens it, and a store-held modal would survive a stream
   // switch and then save onto the wrong stream.
-  const [architectureEditorOpen, setArchitectureEditorOpen] = useState(false);
+  const [architectureEditorId, setArchitectureEditorId] = useState<string | null>(null);
   const { data } = props;
   const {
     tr, trLabel, selected, readOnly, contextId, contexts,
@@ -301,8 +301,8 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
           architecture={architecture}
           // Freezing the derived skeleton is what turns the map into an authored artifact;
           // the mutation replaces the whole document and the detail invalidation redraws it.
-          onDeclare={(nodes) => data.architectureMutation.mutate(nodes)}
-          onEdit={() => setArchitectureEditorOpen(true)}
+          onDeclare={(nodes) => data.architectureMutation.mutate({ nodes, revision: architecture?.revision ?? 0 })}
+          onEdit={() => setArchitectureEditorId(contextId!)}
           // Clicking a task in the module panel opens the board that owns it. The card
           // itself is not opened from here: its detail (evidence, acceptance) lives in the
           // 委派 board, so switching there keeps ONE place where a card is read and acted on.
@@ -313,21 +313,17 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
         />
         {/* Lives inside the fold, next to the map it edits: the editor is only meaningful in
             the context of this stream's architecture. */}
-        <ArchitectureEditorModal
-          open={architectureEditorOpen}
+        {architectureEditorId === contextId && <ArchitectureEditorModal
+          key={contextId}
           architecture={architecture}
           saving={data.architectureMutation.isPending}
-          onCancel={() => setArchitectureEditorOpen(false)}
-          onSave={(nodes) => {
-            // Close on submit rather than on success: the save is optimistic from the user's
-            // point of view, and a modal that lingers through a slow round trip reads as "it
-            // did nothing". A failure still surfaces through the mutation's own error toast.
-            setArchitectureEditorOpen(false);
-            data.architectureMutation.mutate(nodes);
-          }}
+          onCancel={() => setArchitectureEditorId(null)}
+          onSave={(nodes, revision) => data.architectureMutation.mutate({ nodes, revision }, {
+            onSuccess: () => setArchitectureEditorId((current) => current === contextId ? null : current),
+          })}
           tr={tr}
           trLabel={trLabel}
-        />
+        />}
       </FoldCard>
       <OverviewPanel
         contextId={contextId!}

@@ -13,6 +13,7 @@ import (
 )
 
 var ErrArchitectureDenied = errors.New("work context: architecture operation denied")
+var ErrArchitectureRevisionRequired = errors.New("work context: if_revision is required for architecture replacement")
 
 const architecturePreviewTTL = 30 * time.Minute
 
@@ -25,24 +26,26 @@ type ArchitectureCommand struct {
 }
 
 type ArchitectureResult struct {
-	Architecture Architecture `json:"architecture"`
-	PreviewID    string       `json:"preview_id,omitempty"`
-	BaseRevision int          `json:"base_revision"`
-	ExpiresAt    string       `json:"expires_at,omitempty"`
-	Replayed     bool         `json:"replayed,omitempty"`
+	Architecture  Architecture `json:"architecture"`
+	PreviewID     string       `json:"preview_id,omitempty"`
+	BaseRevision  int          `json:"base_revision"`
+	ExpiresAt     string       `json:"expires_at,omitempty"`
+	PreviewStatus string       `json:"preview_status,omitempty"`
+	Replayed      bool         `json:"replayed,omitempty"`
 }
 
 // ArchitectureAudit is stored with the official desktop event and receipt.
 type ArchitectureAudit struct {
-	Action       identity.Action `json:"action"`
-	ActorID      string          `json:"actor_id"`
-	NodeID       string          `json:"node_id"`
-	SessionID    string          `json:"session_id,omitempty"`
-	TurnID       string          `json:"turn_id,omitempty"`
-	GrantID      string          `json:"grant_id,omitempty"`
-	PreviewID    string          `json:"preview_id"`
-	BaseRevision int             `json:"base_revision"`
-	Revision     int             `json:"revision"`
+	Action        identity.Action `json:"action"`
+	ActorID       string          `json:"actor_id"`
+	NodeID        string          `json:"node_id"`
+	SessionID     string          `json:"session_id,omitempty"`
+	TurnID        string          `json:"turn_id,omitempty"`
+	GrantID       string          `json:"grant_id,omitempty"`
+	PreviewID     string          `json:"preview_id,omitempty"`
+	BaseRevision  int             `json:"base_revision"`
+	Revision      int             `json:"revision"`
+	Unconditional bool            `json:"unconditional,omitempty"`
 }
 
 type architectureChange struct {
@@ -92,6 +95,14 @@ func (s *Store) RunArchitecture(ctx context.Context, actor identity.Actor, resou
 	if desktop.Status == statusArchived {
 		return ArchitectureResult{}, decision, ErrArchived
 	}
+	if command.Action == identity.ArchitectureReplace {
+		decision = identity.AuthorizeOperation(actor, command.Action, resource, "", current.Revision, now)
+		if !decision.Allowed {
+			return ArchitectureResult{}, decision, architectureDenial(decision)
+		}
+		result, err := replaceArchitecture(ctx, tx, actor, resource, command, current.Revision, now)
+		return result, decision, err
+	}
 	if command.Action == identity.ArchitecturePreview {
 		decision = identity.AuthorizeOperation(actor, command.Action, resource, "", current.Revision, now)
 		if !decision.Allowed {
@@ -114,6 +125,10 @@ func validateArchitectureCommand(resource identity.Resource, command Architectur
 		if command.IfRevision == nil || *command.IfRevision < 0 || command.Draft == nil {
 			return fmt.Errorf("%w: preview requires if_revision and draft", ErrInvalid)
 		}
+	case identity.ArchitectureReplace:
+		if command.Draft == nil || (command.IfRevision != nil && *command.IfRevision < 0) {
+			return fmt.Errorf("%w: replacement requires a document and a nonnegative if_revision when supplied", ErrInvalid)
+		}
 	case identity.ArchitectureCommit, identity.ArchitectureWithdraw:
 		if strings.TrimSpace(command.PreviewID) == "" || len(command.PreviewID) > 128 ||
 			strings.TrimSpace(command.IdempotencyKey) == "" || len(command.IdempotencyKey) > 128 {
@@ -123,6 +138,28 @@ func validateArchitectureCommand(resource identity.Resource, command Architectur
 		return fmt.Errorf("%w: unknown architecture operation", ErrInvalid)
 	}
 	return nil
+}
+
+func replaceArchitecture(ctx context.Context, tx *sql.Tx, actor identity.Actor, resource identity.Resource, command ArchitectureCommand, revision int, now time.Time) (ArchitectureResult, error) {
+	if command.IfRevision != nil && *command.IfRevision != revision {
+		return ArchitectureResult{}, architectureRevisionConflict(*command.IfRevision, revision)
+	}
+	arch, err := normalizeArchitecture(*command.Draft)
+	if err != nil {
+		return ArchitectureResult{}, err
+	}
+	saved, err := writeArchitectureTx(ctx, tx, resource.TenantID, resource.OwnerID, resource.ID, revision, arch, formatStamp(now))
+	if err != nil {
+		return ArchitectureResult{}, err
+	}
+	audit := ArchitectureAudit{
+		Action: command.Action, ActorID: actor.Principal.UserID, NodeID: resource.NodeID,
+		BaseRevision: revision, Revision: saved.Revision, Unconditional: command.IfRevision == nil,
+	}
+	if err := storeArchitectureAudit(ctx, tx, resource, audit); err != nil {
+		return ArchitectureResult{}, err
+	}
+	return ArchitectureResult{Architecture: saved, BaseRevision: revision}, tx.Commit()
 }
 
 func architectureDenial(decision identity.Decision) error {
@@ -261,7 +298,14 @@ func (s *Store) ReadArchitecturePreview(ctx context.Context, principal identity.
 	if err != nil {
 		return ArchitectureResult{}, err
 	}
-	result := ArchitectureResult{PreviewID: previewID, BaseRevision: change.baseRevision, ExpiresAt: change.expiresAt}
+	status := "draft"
+	switch {
+	case change.withdrawn != "":
+		status = "withdrawn"
+	case change.committed != "":
+		status = "committed"
+	}
+	result := ArchitectureResult{PreviewID: previewID, BaseRevision: change.baseRevision, ExpiresAt: change.expiresAt, PreviewStatus: status}
 	err = json.Unmarshal([]byte(change.proposal), &result.Architecture)
 	return result, err
 }

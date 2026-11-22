@@ -50,14 +50,32 @@ test("turn inspector shows live capability receipts and revokes the selected tur
     return route.fulfill({ json: capabilities });
   });
   let draftReads = 0;
+  let draftStatus = "draft";
+  let publishAttempts = 0;
   await page.route("**/api/v1/work-contexts/architecture/architecture/previews/preview-123", (route) => {
     expect(route.request().method()).toBe("GET");
     draftReads++;
     if (draftReads > 1) return route.fulfill({ status: 403, json: { error: "Preview access denied" } });
     return route.fulfill({ json: {
       architecture: { nodes: [{ id: "api", name: "Draft API", kind: "service", paths: ["api/"] }] },
-      preview_id: "preview-123", base_revision: 4, expires_at: "2026-11-22T06:30:00Z",
+      preview_id: "preview-123", base_revision: 4, expires_at: new Date(Date.now() + 60_000).toISOString(),
+      preview_status: draftStatus,
     } });
+  });
+  await page.route("**/api/v1/work-contexts/architecture/architecture/commit", (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual({ preview_id: "preview-123", idempotency_key: "web-commit-preview-123" });
+    if (++publishAttempts === 1) {
+      return route.fulfill({ status: 409, json: { error: "Architecture revision conflict" } });
+    }
+    draftStatus = "committed";
+    return route.fulfill({ json: { preview_id: "preview-123", architecture: { revision: 5, nodes: [] } } });
+  });
+  await page.route("**/api/v1/work-contexts/architecture/architecture/withdraw", (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual({ preview_id: "preview-123", idempotency_key: "web-withdraw-preview-123" });
+    draftStatus = "withdrawn";
+    return route.fulfill({ json: { preview_id: "preview-123", architecture: { revision: 6, nodes: [] } } });
   });
   let releaseStream!: () => void;
   const streamReady = new Promise<void>((resolve) => { releaseStream = resolve; });
@@ -88,6 +106,18 @@ test("turn inspector shows live capability receipts and revokes the selected tur
   await expect(dialog.getByText("Base revision", { exact: true })).toBeVisible();
   await expect(dialog.getByText("4", { exact: true })).toBeVisible();
   await expect(dialog.getByText("Draft API", { exact: true })).toBeVisible();
+  expect(publishAttempts).toBe(0);
+  await dialog.getByRole("button", { name: /Publish draft$/ }).click();
+  await expect(page.getByText("Publish this architecture draft?")).toBeVisible();
+  await page.locator(".ant-popconfirm").getByRole("button", { name: /Publish draft$/ }).click();
+  await expect(dialog.getByText("Architecture revision conflict")).toBeVisible();
+  await expect(dialog.getByText("Draft API", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: /Publish draft$/ }).click();
+  await page.locator(".ant-popconfirm").getByRole("button", { name: /Publish draft$/ }).click();
+  await expect(dialog.getByText("Published", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: /Withdraw publication$/ }).click();
+  await page.locator(".ant-popconfirm").getByRole("button", { name: /Withdraw publication$/ }).click();
+  await expect(dialog.getByText("Withdrawn", { exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "Close" }).click();
   await expect(dialog).toHaveCount(0);
 

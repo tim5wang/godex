@@ -438,7 +438,8 @@ type ForwardConfig struct {
 
 // RuntimeConfig controls backend runtime behavior that is not model/tool-specific.
 type RuntimeConfig struct {
-	Recovery RuntimeRecoveryConfig
+	Recovery                    RuntimeRecoveryConfig
+	RequireArchitectureRevision bool
 }
 
 // RuntimeRecoveryConfig controls safe recovery after process restarts.

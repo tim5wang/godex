@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Alert, Button, Input, Modal, Select, Space, Table, Tag, Tooltip, Typography } from "antd";
 import { DeleteOutlined, PlusOutlined, SaveOutlined } from "@ant-design/icons";
 import {
@@ -26,24 +26,16 @@ import type { WorkArchitecture } from "../../lib/apiWorkContext";
  * every other editor edits ONE record while this one edits a whole document and needs the room.
  */
 export function ArchitectureEditorModal(props: {
-  open: boolean;
   architecture: WorkArchitecture | null | undefined;
   saving: boolean;
   onCancel: () => void;
-  onSave: (nodes: NonNullable<ReturnType<typeof rowsToNodes>>) => void;
+  onSave: (nodes: NonNullable<ReturnType<typeof rowsToNodes>>, revision: number) => void;
   tr: (key: string, vars?: Record<string, string | number>) => string;
   trLabel: (prefix: string, value: string) => string;
 }) {
-  const { open, architecture, saving, onCancel, onSave, tr, trLabel } = props;
-
-  const [rows, setRows] = useState<ArchitectureRow[]>([]);
-
-  // Re-seed only when the modal OPENS (or the saved revision changes while it is open), so an
-  // in-flight edit is never clobbered by a background refetch of the same document.
-  useEffect(() => {
-    if (!open) return;
-    setRows(rowsFromArchitecture(architecture));
-  }, [open, architecture?.revision]);
+  const { architecture, saving, onCancel, onSave, tr, trLabel } = props;
+  const [rows, setRows] = useState<ArchitectureRow[]>(() => rowsFromArchitecture(architecture));
+  const [revision] = useState(architecture?.revision ?? 0);
 
   const issues = useMemo(() => validateRows(rows), [rows]);
   // A row-level error map, so the offending cell is marked instead of only listed below.
@@ -71,7 +63,7 @@ export function ArchitectureEditorModal(props: {
   return (
     <Modal
       zIndex={1300}
-      open={open}
+        open
       title={tr("architectureEditorTitle")}
       onCancel={onCancel}
       width={960}
@@ -83,7 +75,7 @@ export function ArchitectureEditorModal(props: {
             icon={<SaveOutlined aria-hidden="true" />}
             disabled={!canSave}
             loading={saving}
-            onClick={() => nodes && onSave(nodes)}
+              onClick={() => nodes && onSave(nodes, revision)}
           >
             {tr("save")}
           </Button>

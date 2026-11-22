@@ -296,6 +296,8 @@ func setRuntimeStoredValue(file *ConfigFile, path string, value any) error {
 		file.Runtime.Recovery.AutoResumeInterruptedTurns = asBool(value)
 	case "runtime.recovery.auto_repair_sessions":
 		file.Runtime.Recovery.AutoRepairSessions = asBool(value)
+	case "runtime.require_architecture_revision":
+		file.Runtime.RequireArchitectureRevision = asBool(value)
 	default:
 		return fmt.Errorf("unknown config field: %s", path)
 	}

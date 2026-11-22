@@ -327,6 +327,29 @@ GODEX_GMEM_SHADOW_DESKTOP='{"tenant_id":"tenant-id","owner_id":"user-id","deskto
 
 本轮词法索引使用事实标题与正文，实体目录用于同桌面一跳证明及排序。离线 v3 的已审阅别名投影仍由冻结评测检查。重合率用于发现两路差异，质量门槛仍以标注语料及独立反馈验收。可复现发布仍需可获取的 gmem 修复版本。
 
+### G04 桌面事实切写与反向投影演练
+
+在私有临时目录对 `work-contexts.sqlite` 的一致性副本选择一个桌面。以下命令复用同一操作 UUID。先从 `prepare` 返回的 `projection.mapping_hash` 取得核对值，再提交切换。重启或命令响应丢失后可按操作 UUID 查询回执。
+
+```sh
+go build -tags=gmem_probe -o "$scratch_dir/godex-memory-migrate" ./cmd/godex-memory-migrate
+trial=(-desktop-db "$scratch_dir/work-contexts.sqlite" -tenant "$tenant_id" -owner "$owner_id" \
+  -desktop "$desktop_id" -operation "$operation_uuid" -trial-dir "$scratch_dir/trial")
+"$scratch_dir/godex-memory-migrate" cutover prepare "${trial[@]}"
+"$scratch_dir/godex-memory-migrate" cutover commit "${trial[@]}" -expect-hash "$mapping_hash"
+"$scratch_dir/godex-memory-migrate" cutover status "${trial[@]}"
+"$scratch_dir/godex-memory-migrate" cutover change "${trial[@]}" -change-file "$fact_change_file"
+"$scratch_dir/godex-memory-migrate" cutover rollback "${trial[@]}"
+```
+
+`prepare` 在旧库事务内冻结指定分区并保存事实摘要。SQLite 触发器阻止该桌面的旧写入，包括其他连接和后台的事实更新。其他桌面继续写入和到期处理。备份保存冻结事实及来源版本，G02 在独立投影文件内落库。切换时核对冻结源、备份、映射和导入回执。仅已冻结的准备阶段可用 `cancel` 取消。
+
+`change` 接收包含 `request_id`、`if_version` 和完整 `after` 事实字段的 JSON。新事实的 `if_version` 为 0，初始状态为 `candidate`。每次有效变更递增旧事实版本，确认需要来源与观察时间。试点将操作回执、版本、词法索引和日志在同一 gmem 事务提交。重复请求返回原回执。撤回和失效关闭对应 gmem 版本的召回窗口。
+
+`rollback` 用源库写锁同步 gmem 写入与反向投影。它检查冻结摘要、变更顺序和 gmem 当前与历史版本，再在一个事务内写回事实并恢复旧写权威。无法对账的 gmem 记录会生成 `coordination-*.json`，此时冻结持续有效。冻结备份、gmem 文件和历史回执均可保留。
+
+`TestDesktopCutoverRehearsal` 覆盖两个数据库连接、备份失败、切换前目标丢失、切换和写入及回退响应丢失、失败写入的事务回滚、跨 owner 与租户隔离、两个会话的主绑定转移以及事实适用范围变更。另用独立迁移命令进程在临时副本重跑准备、切换、审阅和回退，确认冻结期间来自另一连接的旧写入被拒绝，回退后新事实可读。演练的 gmem 写入口为迁移命令。实际桌面流量切写和 G05 清理仍以试点签收及回退窗口为前提。
+
 ## N01 跨节点会话与回放
 
 客户端从 `POST /sessions` 的 `ref` 取 `session_id` 与 `owner_node_id`。节点选择沿用 `/control/nodes/{node}/proxy`。节点公布 `session_ref_replay` 后，已打开会话的 `/sessions/{id}/turns/{turnID}` 和 `/sessions/{id}/events` 支持传 `owner_node_id`，由会话所在节点核对该值与持久化的租户和用户归属。重启后可通过 `POST /sessions` 的 `ref` 重新打开。省略 `owner_node_id` 的客户端继续通过已有 locator 或 Wear 路由访问。

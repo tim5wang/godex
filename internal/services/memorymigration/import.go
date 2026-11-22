@@ -71,18 +71,29 @@ func importDirectory(source, output, digest string) (string, error) {
 	}
 	dir := filepath.Join(output, digest)
 	for _, name := range []string{output, dir} {
-		if err := os.Mkdir(name, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := ensurePrivateDir(name); err != nil {
 			return "", err
-		}
-		info, err := os.Lstat(name)
-		if err != nil {
-			return "", err
-		}
-		if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
-			return "", fmt.Errorf("import directory %q must be private and must not be a symlink", name)
 		}
 	}
 	return dir, nil
+}
+
+func ensurePrivateDir(dir string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return checkPrivateDir(dir)
+}
+
+func checkPrivateDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("directory %q must be private and must not be a symlink", dir)
+	}
+	return nil
 }
 
 func within(base, name string) bool {
@@ -192,16 +203,9 @@ func writeProjection(ctx context.Context, db *sqlite.DB, at time.Time, part migr
 			if record.State != "current" {
 				continue
 			}
-			var invalid int64
-			if !record.ValidUntil.IsZero() {
-				invalid = record.ValidUntil.Unix()
-				if record.ValidUntil.Nanosecond() != 0 {
-					invalid++
-				}
-			}
 			written, err := writer.PutMemory(txCtx, store.Memory{
 				ID: id, Scope: part.Report.Scope, Kind: record.Kind, Content: record.Body,
-				TValid: at.Unix(), TCreated: at.Unix(), TInvalid: invalid, SourceEpisode: episode.ID,
+				TValid: at.Unix(), TCreated: at.Unix(), TInvalid: expirySecond(record.ValidUntil), SourceEpisode: episode.ID,
 			})
 			if err != nil {
 				return err

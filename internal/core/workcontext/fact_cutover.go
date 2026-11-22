@@ -1,0 +1,311 @@
+package workcontext
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+const (
+	FactCutoverFrozen = "frozen"
+	FactCutoverGmem   = "gmem"
+	FactCutoverLegacy = "legacy"
+)
+
+func init() {
+	const locked = `EXISTS (SELECT 1 FROM wc_fact_cutovers
+		WHERE tenant_id=%[1]s.tenant_id AND context_id=%[1]s.context_id AND phase<>'legacy')`
+	const deny = ` BEGIN SELECT RAISE(ABORT, 'work context: fact partition is frozen for migration'); END`
+	migrations[17] = []string{
+		`CREATE TABLE wc_fact_cutovers (
+			id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, owner_id TEXT NOT NULL, context_id TEXT NOT NULL,
+			phase TEXT NOT NULL CHECK(phase IN ('frozen','gmem','legacy')),
+			frozen_at TEXT NOT NULL, source_hash TEXT NOT NULL DEFAULT '', mapping_hash TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE UNIQUE INDEX wc_fact_cutovers_active ON wc_fact_cutovers(tenant_id,context_id) WHERE phase<>'legacy'`,
+		`CREATE TRIGGER wc_facts_cutover_insert BEFORE INSERT ON wc_facts WHEN ` + fmt.Sprintf(locked, "NEW") + deny,
+		`CREATE TRIGGER wc_facts_cutover_update BEFORE UPDATE ON wc_facts WHEN ` + fmt.Sprintf(locked, "OLD") +
+			` OR ` + fmt.Sprintf(locked, "NEW") + deny,
+		`CREATE TRIGGER wc_facts_cutover_delete BEFORE DELETE ON wc_facts WHEN ` + fmt.Sprintf(locked, "OLD") + deny,
+	}
+}
+
+type FactCutover struct {
+	ID          string    `json:"operation_id"`
+	Phase       string    `json:"phase"`
+	FrozenAt    time.Time `json:"frozen_at"`
+	SourceHash  string    `json:"source_hash"`
+	MappingHash string    `json:"mapping_hash,omitempty"`
+}
+
+// FreezeFactCutover takes the database's write lock before reading the source
+// watermark. Triggers fence every legacy fact writer, including Dream and
+// other processes using an older binary.
+func (s *Store) FreezeFactCutover(ctx context.Context, scope Scope, id, operation string) (FactCutover, error) {
+	tenant, owner := scopeArgs(scope)
+	if owner == "" || id == "" || operation == "" {
+		return FactCutover{}, ErrInvalid
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return FactCutover{}, err
+	}
+	defer tx.Rollback()
+	insert, err := tx.ExecContext(ctx, `INSERT INTO wc_fact_cutovers (id, tenant_id, owner_id, context_id, phase, frozen_at)
+		SELECT ?, tenant_id, owner_id, id, 'frozen', ? FROM wc_contexts
+		WHERE tenant_id=? AND owner_id=? AND id=? AND status<>'archived' ON CONFLICT DO NOTHING`,
+		operation, nowRFC3339(), tenant, owner, id)
+	if err != nil {
+		return FactCutover{}, err
+	}
+	fresh, err := insert.RowsAffected()
+	if err != nil {
+		return FactCutover{}, err
+	}
+	cutover, err := readFactCutover(ctx, tx, scope, id, operation)
+	if errors.Is(err, ErrNotFound) {
+		if _, authErr := requireEditableContextTx(ctx, tx, tenant, owner, id); authErr != nil {
+			return FactCutover{}, authErr
+		}
+		return FactCutover{}, ErrConflict
+	}
+	if err != nil {
+		return FactCutover{}, err
+	}
+	if fresh == 1 {
+		facts, err := listFactsFrom(ctx, tx, tenant, id)
+		if err != nil {
+			return FactCutover{}, err
+		}
+		cutover.SourceHash, err = factSourceHash(facts)
+		if err != nil {
+			return FactCutover{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE wc_fact_cutovers SET source_hash=? WHERE id=?`, cutover.SourceHash, operation); err != nil {
+			return FactCutover{}, err
+		}
+	}
+	return cutover, tx.Commit()
+}
+
+func (s *Store) FactCutover(ctx context.Context, scope Scope, id, operation string) (FactCutover, error) {
+	return readFactCutover(ctx, s.db, scope, id, operation)
+}
+
+func readFactCutover(ctx context.Context, db rowQueryer, scope Scope, id, operation string) (FactCutover, error) {
+	tenant, owner := scopeArgs(scope)
+	var c FactCutover
+	var stamp string
+	err := db.QueryRowContext(ctx, `SELECT m.id,m.phase,m.frozen_at,m.source_hash,m.mapping_hash
+		FROM wc_fact_cutovers m JOIN wc_contexts c ON c.tenant_id=m.tenant_id AND c.id=m.context_id AND c.owner_id=m.owner_id
+		WHERE m.tenant_id=? AND m.owner_id=? AND m.context_id=? AND m.id=?`, tenant, owner, id, operation).
+		Scan(&c.ID, &c.Phase, &stamp, &c.SourceHash, &c.MappingHash)
+	if err != nil {
+		return FactCutover{}, notFound(err)
+	}
+	c.FrozenAt, err = time.Parse(stampLayout, stamp)
+	return c, err
+}
+
+func (s *Store) FrozenFacts(ctx context.Context, scope Scope, id, operation string) ([]Fact, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	c, err := readFactCutover(ctx, tx, scope, id, operation)
+	if err != nil {
+		return nil, err
+	}
+	if c.Phase == FactCutoverLegacy {
+		return nil, ErrConflict
+	}
+	tenant, _ := scopeArgs(scope)
+	facts, err := listFactsFrom(ctx, tx, tenant, id)
+	if err != nil {
+		return nil, err
+	}
+	digest, err := factSourceHash(facts)
+	if err != nil {
+		return nil, err
+	}
+	if digest != c.SourceHash {
+		return nil, ErrConflict
+	}
+	return facts, tx.Commit()
+}
+
+func factSourceHash(facts []Fact) (string, error) {
+	data, err := json.Marshal(facts)
+	return fmt.Sprintf("%x", sha256.Sum256(data)), err
+}
+
+// CommitFactCutover publishes the verified target receipt. The caller first
+// checks the imported projection against this operation's source hash.
+func (s *Store) CommitFactCutover(ctx context.Context, scope Scope, id, operation, sourceHash, mappingHash string) (FactCutover, error) {
+	if sourceHash == "" || mappingHash == "" {
+		return FactCutover{}, ErrInvalid
+	}
+	return s.changeFactCutover(ctx, scope, id, operation, sourceHash, mappingHash, FactCutoverGmem)
+}
+
+// CancelFactCutover releases a preparation that has not granted gmem writes.
+func (s *Store) CancelFactCutover(ctx context.Context, scope Scope, id, operation string) (FactCutover, error) {
+	return s.changeFactCutover(ctx, scope, id, operation, "", "", FactCutoverLegacy)
+}
+
+func (s *Store) changeFactCutover(ctx context.Context, scope Scope, id, operation, source, mapping, phase string) (FactCutover, error) {
+	tenant, owner := scopeArgs(scope)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return FactCutover{}, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE wc_fact_cutovers SET phase=?, mapping_hash=?
+		WHERE tenant_id=? AND owner_id=? AND context_id=? AND id=? AND phase='frozen'
+		AND (?='' OR source_hash=?) AND EXISTS(SELECT 1 FROM wc_contexts WHERE tenant_id=? AND owner_id=? AND id=?)`,
+		phase, mapping, tenant, owner, id, operation, source, source, tenant, owner, id); err != nil {
+		return FactCutover{}, err
+	}
+	c, err := readFactCutover(ctx, tx, scope, id, operation)
+	if err != nil {
+		return FactCutover{}, err
+	}
+	if c.Phase != phase || c.MappingHash != mapping || (source != "" && c.SourceHash != source) {
+		return FactCutover{}, ErrConflict
+	}
+	return c, tx.Commit()
+}
+
+// UseFactCutover holds the source writer admission lock while the trial uses
+// its gmem authority. Both target mutation and reverse projection pass through
+// this fence, so a target writer cannot race a return to legacy authority.
+func (s *Store) UseFactCutover(ctx context.Context, scope Scope, id, operation string, use func(FactCutover, []Fact) error) error {
+	return s.withFactCutover(ctx, scope, id, operation, func(_ *sql.Tx, c FactCutover, facts []Fact) error {
+		return use(c, facts)
+	})
+}
+
+func (s *Store) RollbackFactCutover(ctx context.Context, scope Scope, id, operation string, project func(FactCutover, []Fact) ([]Fact, error)) (FactCutover, error) {
+	tenant, owner := scopeArgs(scope)
+	var receipt FactCutover
+	err := s.withFactCutover(ctx, scope, id, operation, func(tx *sql.Tx, c FactCutover, baseline []Fact) error {
+		changes, err := project(c, baseline)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE wc_fact_cutovers SET phase='legacy' WHERE id=?`, operation); err != nil {
+			return err
+		}
+		prior := make(map[string]Fact, len(baseline))
+		for _, f := range baseline {
+			prior[f.ID] = f
+		}
+		for _, f := range changes {
+			before := prior[f.ID]
+			if f.ContextID != id || f.Version <= before.Version {
+				return ErrConflict
+			}
+			if err := ValidateCutoverFact(f); err != nil {
+				return err
+			}
+			if before.ID == "" {
+				err = insertFactTx(ctx, tx, tenant, owner, f)
+			} else {
+				_, err = tx.ExecContext(ctx, `UPDATE wc_facts SET title=?,content=?,kind=?,status=?,scope=?,subject=?,
+					predicate=?,source=?,source_excerpt=?,source_revision=?,observed_at=?,verified_at=?,provenance=?,
+					supersedes_id=?,memory_candidate_id=?,version=?,valid_until=? WHERE tenant_id=? AND context_id=? AND id=?`,
+					f.Title, f.Content, f.Kind, f.Status, f.Scope, f.Subject, f.Predicate, f.Source, f.SourceExcerpt,
+					f.SourceRevision, f.ObservedAt, f.VerifiedAt, f.Provenance, f.SupersedesID, f.MemoryCandidateID,
+					f.Version, f.ValidUntil, tenant, id, f.ID)
+			}
+			if err != nil {
+				return err
+			}
+			if f.Status == "superseded" || f.Status == "rejected" {
+				_, err = tx.ExecContext(ctx, `DELETE FROM wc_facts_fts WHERE tenant_id=? AND fact_id=?`, tenant, f.ID)
+				if err != nil {
+					return err
+				}
+			} else {
+				indexFactTx(ctx, tx, tenant, f)
+			}
+			prior[f.ID] = f
+		}
+		if err := recordEventTx(ctx, tx, tenant, id, "fact_cutover_rollback", "恢复 GoDex 事实存储", "store",
+			"fact_cutover_rollback:"+operation, nowRFC3339()); err != nil {
+			return err
+		}
+		c.Phase = FactCutoverLegacy
+		receipt = c
+		return nil
+	})
+	if errors.Is(err, ErrConflict) {
+		// A committed rollback may have lost its response. Return its receipt.
+		if c, readErr := s.FactCutover(ctx, scope, id, operation); readErr == nil && c.Phase == FactCutoverLegacy && c.MappingHash != "" {
+			return c, nil
+		}
+	}
+	return receipt, err
+}
+
+func (s *Store) withFactCutover(ctx context.Context, scope Scope, id, operation string, use func(*sql.Tx, FactCutover, []Fact) error) error {
+	tenant, owner := scopeArgs(scope)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Acquire the cross-process SQLite writer lock before checking the phase.
+	if _, err := tx.ExecContext(ctx, `UPDATE wc_fact_cutovers SET phase=phase
+		WHERE id=? AND tenant_id=? AND owner_id=? AND context_id=? AND phase='gmem'`, operation, tenant, owner, id); err != nil {
+		return err
+	}
+	c, err := readFactCutover(ctx, tx, scope, id, operation)
+	if err != nil {
+		return err
+	}
+	if c.Phase != FactCutoverGmem {
+		return ErrConflict
+	}
+	facts, err := listFactsFrom(ctx, tx, tenant, id)
+	if err != nil {
+		return err
+	}
+	digest, err := factSourceHash(facts)
+	if err != nil {
+		return err
+	}
+	if digest != c.SourceHash {
+		return ErrConflict
+	}
+	if err := use(tx, c, facts); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ValidateCutoverFact accepts a projectable legacy fact with inspectable
+// evidence for a confirmed status. Derived associations stay on the source.
+func ValidateCutoverFact(f Fact) error {
+	if f.ID == "" || f.ContextID == "" || f.Version < 1 || f.CreatedAt == "" || f.Recall != nil ||
+		!validFactStatuses[f.Status] || f.Title == "" || f.Content == "" {
+		return ErrInvalid
+	}
+	if err := validateScopeJSON(f.Scope); err != nil {
+		return err
+	}
+	if _, err := normalizeProvenance(f.Provenance); err != nil {
+		return err
+	}
+	if f.Status == "confirmed" && (f.ObservedAt == "" || f.VerifiedAt == "" || strings.HasPrefix(f.Source, "dream://")) {
+		return ErrInvalid
+	}
+	return errors.Join(validateFactSource(f.Source, f.Status == "confirmed"), validateObservedAt(f.ObservedAt),
+		validateObservedAt(f.VerifiedAt), validateObservedAt(f.ValidUntil), validateObservedAt(f.CreatedAt))
+}

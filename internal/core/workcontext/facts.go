@@ -490,7 +490,13 @@ func getFactTx(ctx context.Context, tx *sql.Tx, tenantID, contextID, factID stri
 
 // listFacts returns all facts for one context, newest first.
 func (s *Store) listFacts(ctx context.Context, tenantID, contextID string) ([]Fact, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return listFactsFrom(ctx, s.db, tenantID, contextID)
+}
+
+func listFactsFrom(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, tenantID, contextID string) ([]Fact, error) {
+	rows, err := db.QueryContext(ctx, `
 		SELECT id, context_id, title, content, kind, status, scope, subject, predicate,
 		       source, source_excerpt, source_revision, observed_at, verified_at,
 		       provenance, supersedes_id, memory_candidate_id, version, created_at, valid_until
@@ -539,7 +545,10 @@ func (f Fact) Current(now time.Time) bool {
 // ExpireFacts marks declared deadlines once. Reading/recalling does not move
 // these deadlines or count as new source evidence.
 func (s *Store) ExpireFacts(ctx context.Context, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE wc_facts SET status='stale',version=version+1 WHERE status IN ('confirmed','candidate','observed') AND valid_until<>'' AND julianday(valid_until)<=julianday(?)`, now.UTC().Format(time.RFC3339Nano))
+	_, err := s.db.ExecContext(ctx, `UPDATE wc_facts SET status='stale',version=version+1
+		WHERE status IN ('confirmed','candidate','observed') AND valid_until<>'' AND julianday(valid_until)<=julianday(?)
+		AND NOT EXISTS(SELECT 1 FROM wc_fact_cutovers c WHERE c.tenant_id=wc_facts.tenant_id
+			AND c.context_id=wc_facts.context_id AND c.phase<>'legacy')`, now.UTC().Format(time.RFC3339Nano))
 	return err
 }
 

@@ -317,9 +317,10 @@ export function cancelSessionTurn(token: string | null, sessionId: string, turnI
   );
 }
 
-export function revokeSessionTurnCapabilities(token: string | null, sessionId: string, turnId: string) {
+export function revokeSessionTurnCapabilities(token: string | null, sessionId: string, turnId: string, action?: string) {
+  const query = action === undefined ? "" : `?action=${encodeURIComponent(action)}`;
   return request<TurnCapabilities>(
-    `/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/capabilities/revoke`,
+    `/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/capabilities/revoke${query}`,
     { method: "POST" },
     token,
   );

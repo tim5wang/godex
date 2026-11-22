@@ -17,16 +17,17 @@ const taskCapabilitiesTool = "task_capabilities"
 // TaskCapabilitySummary is safe to retain in a turn record. The active
 // selections and their execution authority live only in TaskCapabilities.
 type TaskCapabilitySummary struct {
-	Resource      string                  `json:"resource"`
-	PolicyVersion string                  `json:"policy_version"`
-	Authorization string                  `json:"authorization"`
-	Allowed       []string                `json:"allowed,omitempty"`
-	CallLimit     int                     `json:"call_limit"`
-	CallsStarted  int                     `json:"calls_started"`
-	Selected      []string                `json:"selected,omitempty"`
-	Active        []string                `json:"active,omitempty"`
-	State         string                  `json:"state"`
-	Receipts      []TaskCapabilityReceipt `json:"receipts,omitempty"`
+	Resource       string                  `json:"resource"`
+	PolicyVersion  string                  `json:"policy_version"`
+	Authorization  string                  `json:"authorization"`
+	Allowed        []string                `json:"allowed,omitempty"`
+	CallLimit      int                     `json:"call_limit"`
+	CallsStarted   int                     `json:"calls_started"`
+	Selected       []string                `json:"selected,omitempty"`
+	Active         []string                `json:"active,omitempty"`
+	RevokedActions []string                `json:"revoked_actions,omitempty"`
+	State          string                  `json:"state"`
+	Receipts       []TaskCapabilityReceipt `json:"receipts,omitempty"`
 }
 
 // TaskCapabilityReceipt records admission and outcome without storing tool input or output.
@@ -40,8 +41,24 @@ func (s TaskCapabilitySummary) Clone() TaskCapabilitySummary {
 	s.Allowed = slices.Clone(s.Allowed)
 	s.Selected = slices.Clone(s.Selected)
 	s.Active = slices.Clone(s.Active)
+	s.RevokedActions = slices.Clone(s.RevokedActions)
 	s.Receipts = slices.Clone(s.Receipts)
 	return s
+}
+
+// RevokeAction retains the denial alongside the accounting for this task.
+// Selected also identifies known actions in older summaries without Allowed.
+func (s *TaskCapabilitySummary) RevokeAction(name string) bool {
+	if slices.Contains(s.RevokedActions, name) {
+		return true
+	}
+	if !slices.Contains(s.Allowed, name) && !slices.Contains(s.Selected, name) {
+		return false
+	}
+	s.RevokedActions = append(s.RevokedActions, name)
+	sort.Strings(s.RevokedActions)
+	s.Active = slices.DeleteFunc(s.Active, func(action string) bool { return action == name })
+	return true
 }
 
 type taskSelection struct {
@@ -78,6 +95,7 @@ func (s *TaskCapabilities) Resume(previous TaskCapabilitySummary) bool {
 	s.summary.CallLimit = min(previous.CallLimit, s.summary.CallLimit)
 	s.summary.CallsStarted = previous.CallsStarted
 	s.summary.Selected = slices.Clone(previous.Selected)
+	s.summary.RevokedActions = slices.Clone(previous.RevokedActions)
 	s.summary.Receipts = slices.Clone(previous.Receipts)
 	for i := range s.summary.Receipts {
 		if s.summary.Receipts[i].Status == "started" {
@@ -104,6 +122,7 @@ func NewTaskCapabilities(resource, policyVersion, authorization string, limit in
 		scope.names = append(scope.names, name)
 	}
 	sort.Strings(scope.names)
+	scope.summary.Allowed = slices.Clone(scope.names)
 	scope.control = scope.controlTool()
 	return scope
 }
@@ -134,7 +153,6 @@ func (h *ToolHandler) NewReadOnlyTaskCapabilities(resource, policyVersion, autho
 		return h.activeRegistrationLocked(name, registered[name])
 	}, actions...)
 	scope.registered = registered
-	scope.summary.Allowed = slices.Clone(scope.names)
 	return scope
 }
 
@@ -267,6 +285,17 @@ func (s *TaskCapabilities) snapshotLocked() TaskCapabilitySummary {
 // that already acquired execution can finish under its own cancellation rules.
 func (s *TaskCapabilities) Revoke() { s.close("revoked") }
 
+// RevokeAction disallows future admissions without closing the other actions.
+func (s *TaskCapabilities) RevokeAction(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.summary.RevokeAction(name) {
+		return false
+	}
+	delete(s.selected, name)
+	return true
+}
+
 func (s *TaskCapabilities) Release() { s.close("released") }
 
 func (s *TaskCapabilities) Pause() { s.close("waiting_approval") }
@@ -344,6 +373,9 @@ func (s *TaskCapabilities) acquire(ctx context.Context, name string, generation 
 	if name == taskCapabilitiesTool {
 		return 0, -1, nil
 	}
+	if slices.Contains(s.summary.RevokedActions, name) {
+		return 0, -1, fmt.Errorf("task capability %q was revoked", name)
+	}
 	selected := s.selected[name]
 	if !selected.projected || (generation != 0 && selected.generation != generation) {
 		return 0, -1, fmt.Errorf("task capability %q needs selection and a new model request", name)
@@ -377,16 +409,7 @@ func (s *TaskCapabilities) controlTool() Tool {
 
 func (s *TaskCapabilities) controlCall(ctx context.Context, args taskCapabilityArgs) (ToolResult, error) {
 	if args.Action == "list" {
-		var available []map[string]string
-		for _, name := range s.names {
-			if s.authorize(ctx, name) {
-				available = append(available, map[string]string{"name": name, "description": s.actions[name].Description()})
-				if len(available) == 8 {
-					break
-				}
-			}
-		}
-		return ToolResult{Structured: map[string]any{"actions": available}}, nil
+		return s.list(ctx)
 	}
 	if args.Action == "select" && (s.actions[args.Name] == nil || !s.authorize(ctx, args.Name)) {
 		return ToolResult{}, fmt.Errorf("task capability %q is unavailable in this turn", args.Name)
@@ -398,6 +421,9 @@ func (s *TaskCapabilities) controlCall(ctx context.Context, args taskCapabilityA
 	}
 	switch args.Action {
 	case "select":
+		if slices.Contains(s.summary.RevokedActions, args.Name) {
+			return ToolResult{}, fmt.Errorf("task capability %q was revoked", args.Name)
+		}
 		if s.summary.CallsStarted >= s.summary.CallLimit {
 			return ToolResult{}, fmt.Errorf("task capability call limit reached")
 		}
@@ -415,4 +441,28 @@ func (s *TaskCapabilities) controlCall(ctx context.Context, args taskCapabilityA
 		return ToolResult{}, fmt.Errorf("unknown task capability control %q", args.Action)
 	}
 	return ToolResult{Structured: s.snapshotLocked()}, nil
+}
+
+func (s *TaskCapabilities) list(ctx context.Context) (ToolResult, error) {
+	var authorized []string
+	for _, name := range s.names {
+		if s.authorize(ctx, name) {
+			authorized = append(authorized, name)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.summary.State != "open" {
+		return ToolResult{}, fmt.Errorf("task capabilities are %s", s.summary.State)
+	}
+	var available []map[string]string
+	for _, name := range authorized {
+		if !slices.Contains(s.summary.RevokedActions, name) {
+			available = append(available, map[string]string{"name": name, "description": s.actions[name].Description()})
+			if len(available) == 8 {
+				break
+			}
+		}
+	}
+	return ToolResult{Structured: map[string]any{"actions": available}}, nil
 }

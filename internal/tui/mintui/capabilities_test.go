@@ -40,6 +40,10 @@ func TestCapabilitiesCommandInspectAndRevoke(t *testing.T) {
 	if _, err := session.capabilitiesCommand(t.Context(), backend.sess.SessionID, []string{"revoke"}); err == nil || backend.revokedTurn != "" {
 		t.Fatal("revoke without a turn ID should require a target")
 	}
+	single, err := session.capabilitiesCommand(t.Context(), backend.sess.SessionID, []string{"revoke", "current", "desktop_architecture_preview"})
+	if err != nil || !strings.Contains(single, "Revoked actions desktop_architecture_preview") || !strings.Contains(single, "waiting approval · 2 / 4 calls used") {
+		t.Fatalf("single-action revoke = %q, %v", single, err)
+	}
 	if err := session.dispatchInput(t.Context(), backend.sess.SessionID, "/capabilities revoke current"); err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -77,6 +78,9 @@ func (s *Service) callWorkArchitectureTool(ctx context.Context, sessionID, expec
 	if usage.SessionID != sessionID || usage.TurnID == "" {
 		return tools.ToolResult{}, fmt.Errorf("%w: architecture tools require a session turn", workcontext.ErrArchitectureDenied)
 	}
+	if expectedDesktopID == "" && session.architectureTaskActionRevoked(usage.TurnID, command.Action) {
+		return tools.ToolResult{}, fmt.Errorf("%w: this architecture action was revoked for the turn", workcontext.ErrArchitectureDenied)
+	}
 	// The runner sets the usage context, including a new turn ID on approval
 	// resume. A resume can execute before that turn has a persisted record.
 	store, err := s.WorkContexts()
@@ -109,6 +113,23 @@ func (s *Service) callWorkArchitectureTool(ctx context.Context, sessionID, expec
 		output.Metadata = map[string]any{toolruntime.TaskCapabilityReceiptRef: result.PreviewID}
 	}
 	return output, err
+}
+
+func (s *sessionState) architectureTaskActionRevoked(turnID string, action identity.Action) bool {
+	var name string
+	switch action {
+	case identity.ArchitectureRead:
+		name = readDesktopArchitecture
+	case identity.ArchitecturePreview:
+		name = previewDesktopArchitecture
+	default:
+		return false
+	}
+	record, err := s.getTurnRecord(turnID)
+	if err != nil || record.Capabilities == nil || record.Capabilities.Authorization != "desktop_session_role" {
+		return false
+	}
+	return record.Capabilities.State == "revoked" || slices.Contains(record.Capabilities.RevokedActions, name)
 }
 
 func architectureToolAction(action string) identity.Action {

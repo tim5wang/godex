@@ -138,6 +138,64 @@ func TestDesktopCapabilitiesRequireOriginalBindingOnApproval(t *testing.T) {
 	}
 }
 
+func TestDesktopCapabilitiesRevokeOneActionAcrossApprovalAndRestart(t *testing.T) {
+	forEachSessionBackend(t, func(t *testing.T, cfg *config.Config) {
+		ctx, service, sessionID, turn := pauseDesktopCapabilityTurn(t, cfg)
+		peer := memory.WithOwner(t.Context(), memory.Owner{TenantID: "tenant", UserID: "peer"})
+		if _, err := service.RevokeTurnCapability(peer, sessionID, turn.ID, previewDesktopArchitecture); err == nil {
+			t.Fatal("peer revoked another owner's action")
+		}
+		if _, err := service.RevokeTurnCapability(ctx, sessionID, turn.ID, "unknown"); err == nil {
+			t.Fatal("revocation accepted a name outside the scope")
+		}
+		for range 2 {
+			revoked, err := service.RevokeTurnCapability(ctx, sessionID, turn.ID, previewDesktopArchitecture)
+			if err != nil || revoked.State != "waiting_approval" || revoked.CallsStarted != 1 ||
+				!slices.Equal(revoked.RevokedActions, []string{previewDesktopArchitecture}) {
+				t.Fatalf("revoke one action = %+v, %v", revoked, err)
+			}
+		}
+		caller := &stubCaller{responses: []protocol.Response{
+			capabilityControlResponse("list-after", "list", ""),
+			capabilityControlResponse("select-after", "select", readDesktopArchitecture),
+			{Content: []protocol.Block{protocol.ToolUseBlock("enable-legacy", "tool_exchange", map[string]any{"enable_bundles": []string{"work_architecture"}})}},
+			{Content: []protocol.Block{
+				protocol.ToolUseBlock("scoped-preview", previewDesktopArchitecture, nil),
+				protocol.ToolUseBlock("legacy-preview", "work_architecture", map[string]any{"action": "preview"}),
+				protocol.ToolUseBlock("scoped-read", readDesktopArchitecture, nil),
+			}},
+			{Content: []protocol.Block{protocol.TextBlock("Architecture read completed.")}},
+		}}
+		reopened := newTestService(cfg, caller)
+		if _, err := reopened.OpenSessionRef(ctx, SessionRef{OwnerNodeID: service.workArchitectureNode(), SessionID: sessionID}); err != nil {
+			t.Fatal(err)
+		}
+		resolution, err := reopened.ApprovePermission(ctx, sessionID, turn.PendingRequestID, tools.PermissionGrantSession)
+		if err != nil || resolution.ResumeTurnID != turn.ID || resolution.ResumeStatus != "completed" {
+			t.Fatalf("approval continuation = %+v, %v", resolution, err)
+		}
+		snapshot, err := reopened.Snapshot(ctx, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list := capabilityToolOutput(t, snapshot, "list-after", false)
+		if !strings.Contains(list, readDesktopArchitecture) || strings.Contains(list, previewDesktopArchitecture) {
+			t.Fatalf("catalog after restart = %s", list)
+		}
+		for _, id := range []string{"scoped-preview", "legacy-preview"} {
+			if output := capabilityToolOutput(t, snapshot, id, true); !strings.Contains(output, "revoked") {
+				t.Fatalf("%s returned %q", id, output)
+			}
+		}
+		capabilityToolOutput(t, snapshot, "scoped-read", false)
+		final := turnRecordByID(snapshot.Turns, turn.ID).Capabilities
+		if final == nil || final.State != "released" || final.CallsStarted != 2 || len(final.Receipts) != 2 ||
+			final.Receipts[0] != turn.Capabilities.Receipts[0] || !slices.Equal(final.RevokedActions, []string{previewDesktopArchitecture}) {
+			t.Fatalf("final scope = %+v", final)
+		}
+	})
+}
+
 func TestDesktopCapabilitiesResumeInterruptedCheckpoint(t *testing.T) {
 	forEachSessionBackend(t, func(t *testing.T, cfg *config.Config) {
 		service := newTestService(cfg, &stubCaller{})

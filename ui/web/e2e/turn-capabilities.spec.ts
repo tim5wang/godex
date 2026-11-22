@@ -14,6 +14,7 @@ test("turn inspector shows live capability receipts and revokes the selected tur
     authorization: "desktop_session_role",
     call_limit: 4,
     calls_started: 1,
+    allowed: ["desktop_architecture_read", "desktop_architecture_preview"],
     selected: ["desktop_architecture_preview"],
     active: ["desktop_architecture_preview"],
     state: "open",
@@ -33,8 +34,14 @@ test("turn inspector shows live capability receipts and revokes the selected tur
     ],
   } }));
   let revoked = 0;
-  await page.route(`**/api/sessions/${sessionId}/turns/${turnId}/capabilities/revoke`, (route) => {
+  await page.route(`**/api/sessions/${sessionId}/turns/${turnId}/capabilities/revoke*`, (route) => {
     expect(route.request().method()).toBe("POST");
+    const action = new URL(route.request().url()).searchParams.get("action");
+    if (action !== null) {
+      expect(action).toBe("desktop_architecture_preview");
+      capabilities = { ...capabilities, revoked_actions: [action], active: ["desktop_architecture_read"] };
+      return route.fulfill({ json: capabilities });
+    }
     revoked++;
     capabilities = { ...capabilities, state: "revoked", active: [] };
     return route.fulfill({ json: capabilities });
@@ -66,6 +73,14 @@ test("turn inspector shows live capability receipts and revokes the selected tur
   capabilities = { ...capabilities, calls_started: 2, active: [] };
   releaseStream();
   await expect(section.locator("summary")).toContainText("2 / 4 calls used");
+
+  await section.getByRole("button", { name: "Revoke Preview architecture draft", exact: true }).click();
+  await expect(page.getByText("Revoke Preview architecture draft for this turn?")).toBeVisible();
+  await page.locator(".ant-popconfirm").getByRole("button", { name: "Revoke action", exact: true }).click();
+  await expect(section.getByText("Revoked actions", { exact: true })).toBeVisible();
+  await expect(section.locator("summary")).toContainText("2 / 4 calls used · Available");
+  await expect(section.getByRole("button", { name: "Revoke Preview architecture draft", exact: true })).toHaveCount(0);
+  await expect(section.getByRole("button", { name: "Revoke Read architecture", exact: true })).toBeVisible();
 
   await section.getByRole("button", { name: "Revoke capabilities", exact: true }).click();
   await expect(page.getByText("Revoke this turn’s capabilities?")).toBeVisible();

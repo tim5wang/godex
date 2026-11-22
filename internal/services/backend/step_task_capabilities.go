@@ -190,7 +190,10 @@ func stepReadActions(session *sessionState, template templates.AgentTemplate, op
 	var previous []string
 	if opts.Reply {
 		if records := session.turnRecords(1); len(records) == 1 && records[0].Capabilities != nil && records[0].Capabilities.State != "revoked" {
-			previous = records[0].Capabilities.Allowed
+			scope := records[0].Capabilities
+			previous = slices.DeleteFunc(scope.Allowed, func(name string) bool {
+				return slices.Contains(scope.RevokedActions, name)
+			})
 		}
 	}
 	keyLimits := []string{"*"}

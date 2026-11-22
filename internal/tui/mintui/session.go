@@ -56,6 +56,7 @@ type Backend interface {
 	Snapshot(context.Context, string) (rtbackend.Snapshot, error)
 	GetTurn(context.Context, string, string) (*rtbackend.TurnRecord, error)
 	RevokeTurnCapabilities(context.Context, string, string) (toolruntime.TaskCapabilitySummary, error)
+	RevokeTurnCapability(context.Context, string, string, string) (toolruntime.TaskCapabilitySummary, error)
 	ContextSummary(context.Context, string) (tools.ContextInspection, error)
 	Submit(context.Context, string, message.Envelope) (*rtbackend.SubmitResult, error)
 	SubmitAsync(context.Context, string, message.Envelope, ...rtbackend.SubmitOptions) (*rtbackend.SubmitResult, error)
@@ -441,7 +442,7 @@ func (s *Session) registerSlashCommands() {
 	}
 	s.tui.RegisterCommand(minitui.SlashCommand{
 		Name:        "capabilities",
-		Description: "Inspect task capabilities or revoke them (usage: /capabilities [turn-id] or /capabilities revoke <turn-id>)",
+		Description: "Inspect task capabilities or revoke them (usage: /capabilities [turn-id] or /capabilities revoke <turn-id> [action])",
 		Handler: func(command *minitui.CommandContext) {
 			output, err := s.capabilitiesCommand(s.requestContext(), s.sessionID, strings.Fields(command.Args))
 			if err != nil {

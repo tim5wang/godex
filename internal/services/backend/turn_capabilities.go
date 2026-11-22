@@ -94,6 +94,7 @@ func (s *Service) runWithTaskCapabilityScope(ctx context.Context, session *sessi
 		if session.isTaskStepSession() {
 			return conversation.NewNonRetryableTurnError("Step task capability scope was revoked")
 		}
+		session.markTurnCapabilitiesUnavailable(options.TurnID)
 		return session.agent.RunWithOptions(ctx, options)
 	}
 	options.TaskCapabilities = scope
@@ -211,18 +212,18 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 		command.Action = identity.ArchitecturePreview
 		return s.callWorkArchitectureTool(runCtx, session.id, desktopID, command)
 	})
-	scope := toolruntime.NewTaskCapabilities("work_context://"+desktopID, "desktop-architecture/v1", "desktop_session_role", desktopTaskCallLimit, authorize, read, preview)
-	if previous != nil && !scope.Resume(*previous) {
-		return nil
+	actions := []toolruntime.Tool{read}
+	if store.ArchitectureActionAllowed(ctx, actor, resource, identity.ArchitecturePreview, s.now()) {
+		actions = append(actions, preview)
 	}
-	return scope
+	return toolruntime.NewTaskCapabilities("work_context://"+desktopID, "desktop-architecture/v1", "desktop_session_role", desktopTaskCallLimit, authorize, actions...)
 }
 
 func (s *sessionState) openTurnCapabilities(turnID string, scope *toolruntime.TaskCapabilities) bool {
 	s.turnsMu.Lock()
 	defer s.turnsMu.Unlock()
 	if idx := turnRecordIndex(s.turns, turnID); idx >= 0 {
-		if previous := s.turns[idx].Capabilities; previous != nil && previous.State == "revoked" {
+		if previous := s.turns[idx].Capabilities; previous != nil && !scope.Resume(*previous) {
 			return false
 		}
 	}
@@ -261,12 +262,25 @@ func (s *sessionState) withTurnCapabilities(record TurnRecord) TurnRecord {
 
 // RevokeTurnCapabilities closes task-local actions during execution or a resumable pause.
 func (s *Service) RevokeTurnCapabilities(ctx context.Context, sessionID, turnID string) (toolruntime.TaskCapabilitySummary, error) {
+	return s.revokeTurnCapabilities(ctx, sessionID, turnID, "")
+}
+
+// RevokeTurnCapability disallows one action for the remainder of the turn.
+func (s *Service) RevokeTurnCapability(ctx context.Context, sessionID, turnID, action string) (toolruntime.TaskCapabilitySummary, error) {
+	action = strings.TrimSpace(action)
+	if action == "" {
+		return toolruntime.TaskCapabilitySummary{}, newTurnNotFoundError(turnID)
+	}
+	return s.revokeTurnCapabilities(ctx, sessionID, turnID, action)
+}
+
+func (s *Service) revokeTurnCapabilities(ctx context.Context, sessionID, turnID, action string) (toolruntime.TaskCapabilitySummary, error) {
 	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return toolruntime.TaskCapabilitySummary{}, err
 	}
 	turnID = strings.TrimSpace(turnID)
-	summary, ok := session.revokeTurnCapabilities(turnID)
+	summary, ok := session.revokeTurnCapabilities(turnID, action)
 	if !ok {
 		return toolruntime.TaskCapabilitySummary{}, newTurnNotFoundError(turnID)
 	}
@@ -277,11 +291,15 @@ func (s *Service) RevokeTurnCapabilities(ctx context.Context, sessionID, turnID 
 	return summary, nil
 }
 
-func (s *sessionState) revokeTurnCapabilities(turnID string) (toolruntime.TaskCapabilitySummary, bool) {
+func (s *sessionState) revokeTurnCapabilities(turnID, action string) (toolruntime.TaskCapabilitySummary, bool) {
 	s.turnsMu.Lock()
 	defer s.turnsMu.Unlock()
 	if run := s.capabilityRun; run.turnID == turnID && run.scope != nil {
-		run.scope.Revoke()
+		if action == "" {
+			run.scope.Revoke()
+		} else if !run.scope.RevokeAction(action) {
+			return toolruntime.TaskCapabilitySummary{}, false
+		}
 		return run.scope.Snapshot(), true
 	}
 	idx := turnRecordIndex(s.turns, turnID)
@@ -295,7 +313,11 @@ func (s *sessionState) revokeTurnCapabilities(turnID string) (toolruntime.TaskCa
 		return toolruntime.TaskCapabilitySummary{}, false
 	}
 	summary := record.Capabilities.Clone()
-	summary.State, summary.Active = "revoked", nil
+	if action == "" {
+		summary.State, summary.Active = "revoked", nil
+	} else if !summary.RevokeAction(action) {
+		return toolruntime.TaskCapabilitySummary{}, false
+	}
 	record.Capabilities = &summary
 	return summary.Clone(), true
 }

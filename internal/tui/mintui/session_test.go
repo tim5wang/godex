@@ -124,6 +124,17 @@ func (f *fakeBackend) RevokeTurnCapabilities(ctx context.Context, id, turnID str
 	summary.State, summary.Active = "revoked", nil
 	return summary, nil
 }
+func (f *fakeBackend) RevokeTurnCapability(ctx context.Context, id, turnID, action string) (toolruntime.TaskCapabilitySummary, error) {
+	turn, err := f.GetTurn(ctx, id, turnID)
+	if err != nil {
+		return toolruntime.TaskCapabilitySummary{}, err
+	}
+	summary := turn.Capabilities.Clone()
+	if !summary.RevokeAction(action) {
+		return toolruntime.TaskCapabilitySummary{}, fmt.Errorf("action %q not found", action)
+	}
+	return summary, nil
+}
 func (f *fakeBackend) ContextSummary(ctx context.Context, id string) (tools.ContextInspection, error) {
 	return f.ctx, nil
 }
@@ -779,7 +790,7 @@ func TestRegisterSlashCommandsIncludesSkillAndMCPUsage(t *testing.T) {
 	for name, usage := range map[string]string{
 		"skills":       "usage: /skills",
 		"mcp":          "usage: /mcp list|tools <server>|load <server>",
-		"capabilities": "usage: /capabilities [turn-id] or /capabilities revoke <turn-id>",
+		"capabilities": "usage: /capabilities [turn-id] or /capabilities revoke <turn-id> [action]",
 	} {
 		cmd, ok := byName[name]
 		if !ok {

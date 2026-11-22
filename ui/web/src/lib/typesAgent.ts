@@ -226,8 +226,10 @@ export interface TurnCapabilities {
   authorization: string;
   call_limit: number;
   calls_started: number;
+  allowed?: string[];
   selected?: string[];
   active?: string[];
+  revoked_actions?: string[];
   state: string;
   receipts?: { action: string; status: string; ref?: string }[];
 }

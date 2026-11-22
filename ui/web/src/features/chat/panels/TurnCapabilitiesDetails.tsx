@@ -26,17 +26,17 @@ export function TurnCapabilitiesDetails({
     return label === key ? value : label;
   };
   const revoking = useMutation({
-    mutationFn: () => revokeSessionTurnCapabilities(token, sessionId, turnId),
+    mutationFn: (action?: string) => revokeSessionTurnCapabilities(token, sessionId, turnId, action),
     onSuccess: (revoked) => {
-      queryClient.setQueryData<Snapshot>(["snapshot", token, sessionId], (current) => {
-        if (current?.turns?.find((turn) => turn.id === turnId)?.capabilities?.state === "revoked") return current;
-        return applyTurnCapabilities(current, turnId, revoked);
-      });
+      queryClient.setQueryData<Snapshot>(["snapshot", token, sessionId], (current) => applyTurnCapabilities(current, turnId, revoked));
     },
   });
   const canRevoke = sessionId && capabilities.state !== "revoked" &&
     ["running", "pending_approval", "interrupted"].includes(turnStatus);
   const actionLabels = (actions?: string[]) => actions?.map((action) => localized("actions", action)).join(", ") || "—";
+  const revocableActions = (capabilities.allowed ?? capabilities.selected ?? []).filter(
+    (action) => !capabilities.revoked_actions?.includes(action),
+  );
 
   return (
     <details className="turn-capabilities">
@@ -51,6 +51,9 @@ export function TurnCapabilitiesDetails({
         <Descriptions size="small" column={1} items={[
           { key: "selected", label: t("chat.capabilities.selected"), children: actionLabels(capabilities.selected) },
           { key: "active", label: t("chat.capabilities.active"), children: actionLabels(capabilities.active) },
+          ...(capabilities.revoked_actions?.length ? [{
+            key: "revoked", label: t("chat.capabilities.revokedActions"), children: actionLabels(capabilities.revoked_actions),
+          }] : []),
           { key: "resource", label: t("chat.capabilities.resource"), children: capabilities.resource },
           { key: "authorization", label: t("chat.capabilities.authorization"), children: localized("sources", capabilities.authorization) },
           { key: "policy", label: t("chat.capabilities.policy"), children: capabilities.policy_version },
@@ -77,14 +80,28 @@ export function TurnCapabilitiesDetails({
           </div>
         ) : null}
         {canRevoke ? (
-          <Popconfirm
-            title={t("chat.capabilities.revokeConfirm")}
-            description={t("chat.capabilities.revokeHint")}
-            okText={t("chat.capabilities.revoke")}
-            onConfirm={() => revoking.mutateAsync().catch(() => undefined)}
-          >
-            <Button size="small" danger loading={revoking.isPending}>{t("chat.capabilities.revoke")}</Button>
-          </Popconfirm>
+          <Space wrap>
+            {revocableActions.map((action) => {
+              const label = t("chat.capabilities.revokeAction", { action: localized("actions", action) });
+              return (
+                <Popconfirm key={action}
+                  title={t("chat.capabilities.revokeActionConfirm", { action: localized("actions", action) })}
+                  okText={t("chat.capabilities.revokeActionSubmit")}
+                  onConfirm={() => revoking.mutateAsync(action).catch(() => undefined)}
+                >
+                  <Button size="small" danger disabled={revoking.isPending}>{label}</Button>
+                </Popconfirm>
+              );
+            })}
+            <Popconfirm
+              title={t("chat.capabilities.revokeConfirm")}
+              description={t("chat.capabilities.revokeHint")}
+              okText={t("chat.capabilities.revoke")}
+              onConfirm={() => revoking.mutateAsync(undefined).catch(() => undefined)}
+            >
+              <Button size="small" danger disabled={revoking.isPending}>{t("chat.capabilities.revoke")}</Button>
+            </Popconfirm>
+          </Space>
         ) : null}
         {revoking.isError ? <Alert type="error" showIcon message={revoking.error.message} /> : null}
       </Space>

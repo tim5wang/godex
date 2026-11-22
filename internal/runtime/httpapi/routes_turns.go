@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -63,6 +64,25 @@ func registerTurnRoutes(
 		writeJSON(w, http.StatusOK, record)
 	})))
 	mux.Handle("POST /sessions/{id}/turns/{turnID}/capabilities/revoke", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query["action"]) > 1 {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("expected at most one valid action"))
+			return
+		}
+		if query.Has("action") {
+			action := strings.TrimSpace(query.Get("action"))
+			if action == "" {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("action is required"))
+				return
+			}
+			summary, err := service.RevokeTurnCapability(r.Context(), r.PathValue("id"), r.PathValue("turnID"), action)
+			if err != nil {
+				writeError(w, statusForSessionError(err), err)
+				return
+			}
+			writeJSON(w, http.StatusOK, summary)
+			return
+		}
 		summary, err := service.RevokeTurnCapabilities(r.Context(), r.PathValue("id"), r.PathValue("turnID"))
 		if err != nil {
 			writeError(w, statusForSessionError(err), err)

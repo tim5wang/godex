@@ -241,6 +241,10 @@ export const enProductMessages = {
         revoke: "Revoke capabilities",
         revokeConfirm: "Revoke this turn’s capabilities?",
         revokeHint: "This blocks future scoped calls. The turn can still continue.",
+        revokedActions: "Revoked actions",
+        revokeAction: "Revoke {action}",
+        revokeActionConfirm: "Revoke {action} for this turn?",
+        revokeActionSubmit: "Revoke action",
         actions: {
           desktop_architecture_read: "Read architecture",
           desktop_architecture_preview: "Preview architecture draft",

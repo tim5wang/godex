@@ -3,10 +3,48 @@ package toolruntime
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
+
+func TestTaskCapabilitiesRevokeOnePreparedAction(t *testing.T) {
+	handler := NewToolHandler()
+	scope := NewTaskCapabilities("desktop", "v1", "role", 2, func(context.Context, string) bool { return true },
+		fakeTool{name: "read"}, fakeTool{name: "draft"})
+	ctx := handler.WithTaskCapabilities(t.Context(), scope)
+	for _, action := range []string{"read", "draft"} {
+		if _, err := handler.Handle(ctx, taskCapabilitiesTool, map[string]any{"action": "select", "name": action}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler.TaskCapabilitySchemas(ctx)
+	draft, err := handler.PrepareResult(ctx, "draft", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !scope.RevokeAction("draft") || scope.RevokeAction("outside") {
+		t.Fatal("revocation must target an action in this scope")
+	}
+	if _, err := draft(ctx); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("prepared draft survived revocation: %v", err)
+	}
+	if _, err := handler.Handle(ctx, taskCapabilitiesTool, map[string]any{"action": "select", "name": "draft"}); err == nil {
+		t.Fatal("revoked draft was selected again")
+	}
+	if schemas := handler.TaskCapabilitySchemas(ctx); len(schemas) != 2 || schemas[1].Name != "read" {
+		t.Fatalf("remaining schemas = %+v", schemas)
+	}
+	if _, err := handler.Handle(ctx, "read", nil); err != nil {
+		t.Fatal(err)
+	}
+	summary := scope.Snapshot()
+	if summary.State != "open" || !slices.Equal(summary.RevokedActions, []string{"draft"}) ||
+		!slices.Equal(summary.Receipts, []TaskCapabilityReceipt{{Action: "read", Status: "completed"}}) {
+		t.Fatalf("remaining scope = %+v", summary)
+	}
+}
 
 func TestReadOnlyTaskCapabilitiesInvalidateReplacedRegistration(t *testing.T) {
 	handler := NewToolHandler()

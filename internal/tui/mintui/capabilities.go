@@ -37,8 +37,14 @@ func (s *Session) capabilitiesCommand(ctx context.Context, sessionID string, arg
 			return "", err
 		}
 		return formatTurnCapabilities(args[1], summary), nil
+	case len(args) == 3 && args[0] == "revoke":
+		summary, err := s.backend.RevokeTurnCapability(ctx, sessionID, args[1], args[2])
+		if err != nil {
+			return "", err
+		}
+		return formatTurnCapabilities(args[1], summary), nil
 	default:
-		return "", fmt.Errorf("use /capabilities [turn-id] or /capabilities revoke <turn-id>")
+		return "", fmt.Errorf("use /capabilities [turn-id] or /capabilities revoke <turn-id> [action]")
 	}
 }
 
@@ -47,6 +53,12 @@ func formatTurnCapabilities(turnID string, summary toolruntime.TaskCapabilitySum
 	fmt.Fprintf(&out, "Task capabilities · %s\n%s · %d / %d calls used\n", turnID,
 		strings.ReplaceAll(summary.State, "_", " "), summary.CallsStarted, summary.CallLimit)
 	fmt.Fprintf(&out, "Resource %s\nAuthorization %s · %s\n", summary.Resource, summary.Authorization, summary.PolicyVersion)
+	if len(summary.Allowed) > 0 {
+		fmt.Fprintf(&out, "Candidate actions %s\n", strings.Join(summary.Allowed, ", "))
+	}
+	if len(summary.RevokedActions) > 0 {
+		fmt.Fprintf(&out, "Revoked actions %s\n", strings.Join(summary.RevokedActions, ", "))
+	}
 	if len(summary.Selected) > 0 {
 		fmt.Fprintf(&out, "Selected %s\n", strings.Join(summary.Selected, ", "))
 	}

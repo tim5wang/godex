@@ -241,6 +241,10 @@ export const zhProductMessages = {
         revoke: "撤销任务能力",
         revokeConfirm: "撤销此轮的临时能力？",
         revokeHint: "此轮后续的临时能力调用将被拦截。对话可以继续。",
+        revokedActions: "已撤销的动作",
+        revokeAction: "撤销「{action}」",
+        revokeActionConfirm: "在当前轮次撤销「{action}」？",
+        revokeActionSubmit: "撤销动作",
         actions: {
           desktop_architecture_read: "读取架构",
           desktop_architecture_preview: "预览架构草稿",

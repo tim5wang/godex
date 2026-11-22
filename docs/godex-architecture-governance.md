@@ -119,7 +119,7 @@ Session 仍保留原始 timeline。另为可读交付增加有类型的投影，
 
 首选宿主直接 import `github.com/tim5wang/gmem/memory` 和必要的存储包，由 GoDex 注入模型调用和权限。可重复构建固定到可取得的版本，生产构建保持同一模块解析方式。用本地可逆试验验证纯 Go SQLite 依赖版本组合、生命周期和大小。gmem `Remember/Recall/Get/List/Forget/History` 及底层版本、FTS、图和维护能力可用。其 `store.Scope` 是 `user/agent/project/global` 枚举，`Namespace` 是 episode 元数据，结构化 ID 由 scope/kind/content 派生，直接 `Get` 和 `History` 接收 ID。无查询 owner/desktop 边界时，按 GoDex 边界隔离实例或库，并由宿主校验每个进入的 ID 与数据边界。一个多租户共享库只有在 gmem 端口与所有读取、图和维护操作都强制 partition 后才采用。
 
-G01 验证了固定版本可嵌入，离线试验采用每个 owner 或桌面一个 SQLite 库。当前版本的默认召回可返回已失效记忆，显式 `AsOf` 路径会全量读取分区。先用合成数据推进 G02，在线影子召回的放行条件见验收记录。 [G01 验收](./godex-refactor-baseline.md#g01-gmem-内嵌验收)
+G01 验证了固定版本可嵌入，离线试验采用每个 owner 或桌面一个 SQLite 库。GoDex 已固定 gmem `v0.1.1`，默认召回过滤失效记录，历史召回按候选 ID 读取版本。单桌面在线影子和离线质量门槛见验收记录。 [G03 发布依赖复验](./godex-refactor-baseline.md#g03-发布依赖复验)
 
 GoDex 的 `per-turn`、`agent-only` 与 `consolidated` 是 `core/memory` 的采集和整理策略。迁移需要保留用户设置对应的写入时机和候选审核。单独核对桌面 fact 生命周期与普通记忆，以确认统一后仍能追溯来源和审阅。
 
@@ -127,7 +127,7 @@ GoDex 的 `per-turn`、`agent-only` 与 `consolidated` 是 `core/memory` 的采�
 | --- | --- | --- |
 | 租户、个人、桌面、session 与模板 `none/scoped/shared` | GoDex 解析并持久化明确分区。以物理库隔离试点，任何分区访问都经过 owner 与关系授权。有声称可跨范围复用的知识须经审阅投影。 | G1 若库数/维护成本无法满足预算，要求全栈 partition key 和跨分区否定测试。包括 get、history、graph、FTS、向量、后台整理与删除。 |
 | Markdown memory key、来源、抑制、编辑历史和桌面 fact | 用持久导入映射保留旧 ID、revision、类型、来源、人工证据和时间，写入新版保留原记录的可查性。候选和审核状态由 GoDex 持有，确认后投影到 gmem。 | G2 需要可指定外部身份、时间、来源和期望版本的幂等结构化写入，或等价原子导入 API。普通 `Remember` 对相同内容可能产生相同 ID，直接重放不能表达全部旧语义。 |
-| 未确认、驳回、被替换、过期和删除 | 保留 GoDex 产品状态，使用 gmem 历时字段表达已确认事实的有效性。显式区分用户可恢复的失效、读取过滤和不可恢复删除。 | G3 核验 `Forget` 与 Prune/备份的实际语义，验证只读 shadow 是否更新触达计数。 `RecallRequest.NoTouching` 在当前 facade 的转发处未被使用，利用独立快照或上游只读修正后再做线上比较。 |
+| 未确认、驳回、被替换、过期和删除 | 保留 GoDex 产品状态，使用 gmem 历时字段表达已确认事实的有效性。显式区分用户可恢复的失效、读取过滤和不可恢复删除。 | G3 用 `v0.1.1` 验证 `Forget` 后默认召回及历史回溯。在线影子基于独立内存快照，切写后继续对账失效、Prune 与备份。 |
 | Identity/Core 注入、相关召回、Dream、工作桌面特定 recall | GoDex 保持现有注入分层、审阅、任务证据与 Dream 触发。按质量 fixture 决定哪些检索和整理交给 gmem。桌面关联仍在 WorkContext，明确事实正文切源后哪个库是写权威。 | G4 覆盖中文别名、短查询、源证据/时间、无答案过滤、处置链和成本。缺失的通用召回或诊断能力提交 gmem issue；桌面工作流需求留在 GoDex。 |
 
 迁移按 **适配器 → 幂等离线导入 → shadow compare → 可控写入切换 → 清理旧召回实现** 推进。导入验证 ID 映射、每个分区/状态计数、来源、版本、冲突和终止后续跑。试点采用“每个分区只有一个写权威”。切换时停短暂写入或通过 durable outbox 补增量，确认对账高水位后启用。回退先停写、对账并反投影切换后写入，再恢复旧路由。反向投影不完整时暂停该分区写入并导出待协调记录。直到回退演练和保留期通过，旧目录与清理命令保持冻结。

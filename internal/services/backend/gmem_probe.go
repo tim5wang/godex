@@ -109,12 +109,5 @@ func (p *GmemProbe) Recall(ctx context.Context, query string, at *int64) (recall
 	if owner, ok := memory.OwnerFromContext(ctx); !ok || owner != p.owner {
 		return recall.RecallResult{}, workcontext.ErrNotFound
 	}
-	// The pinned facade's default recall can return invalidated records.
-	// Explicit as-of uses the validity filters. Its full partition read
-	// is acceptable for the disposable probe and needs a production gate.
-	if at == nil {
-		now := time.Now().Unix()
-		at = &now
-	}
 	return p.service.Recall(ctx, gmem.RecallRequest{Scope: p.scope, Query: query, AsOf: at, NoTouching: true})
 }

@@ -154,7 +154,7 @@ go test ./internal/services/backend -run 'TestBoundDesktopReview|TestDesktopFlow
 
 | 验证项 | 结果 |
 | --- | --- |
-| 模块固定 | `v0.0.0-20261121052334-34d58e44a9de` 对应 `34d58e44a9dec234cc944ab28df6e619d73c8cfd`。空模块缓存从公开 Go 代理取得相同校验和。 |
+| 首轮模块固定 | `v0.0.0-20261121052334-34d58e44a9de` 对应 `34d58e44a9dec234cc944ab28df6e619d73c8cfd`。空模块缓存从公开 Go 代理取得相同校验和。 |
 | SQLite 组合 | GoDex 继续选用 `modernc.org/sqlite v1.49.1`，链接的 SQLite 为 3.53.0。gmem schema 9 可打开、写入、关闭、重开，FTS5、WAL 和外键通过检查。 |
 | 分区 | 6 个库覆盖同租户不同 owner、同名用户在另一租户、同 owner 两桌面和他人桌面。重开后本库召回 6/6，跨库召回、已知 ID 读取和版本历史均为 0 命中。6 个关库文件各一条记录，共 1,449,984 字节，平均 236 KiB。 |
 | 构建体积 | macOS arm64、Go 1.26.4、`CGO_ENABLED=0`、`-trimpath -ldflags '-s -w'`。同一份嵌入 Web 资源，默认 GoDex 79,382,818 字节，临时强制链接试验入口 80,339,938 字节，增量 957,120 字节（1.21%）。 |
@@ -180,13 +180,7 @@ GOWORK=off go run ./examples/memory-recall-eval -label g01-legacy
 
 ### G01 召回修复复验
 
-gmem 本地分支 `codex/recall-eligibility` 的 `7be8d2c` 在 SQLite 词法和向量排名截断前按 scope、类型及有效性筛选。图通道按请求类型查找记忆。历史召回按候选 ID 批量读取对应版本，召回计划说明未版本化向量的跳过原因。普通召回和 `NoTouching` 都走只读路径。通过临时 Go workspace 复验 GoDex 探针，默认召回在 Forget 后无命中，失效前的证据仍可回溯。GoDex 的公开模块固定版本及 G01 的显式 `AsOf` 路径继续用于可复现构建。
-
-```sh
-scratch_dir=$(mktemp -d)
-GOWORK="$scratch_dir/go.work" go work init "$PWD" "$PWD/../gmem"
-GOWORK="$scratch_dir/go.work" GODEX_GMEM_EXPECT_FIXED=1 go test -tags=gmem_probe ./internal/services/backend -run '^TestGmemProbe' -v -count=1
-```
+gmem 的 `7be8d2c` 在 SQLite 词法和向量排名截断前按 scope、类型及有效性筛选。图通道按请求类型查找记忆。历史召回按候选 ID 批量读取对应版本，召回计划说明未版本化向量的跳过原因。普通召回和 `NoTouching` 都走只读路径。早期通过临时 Go workspace 验证，默认召回在 Forget 后无命中，失效前的证据仍可回溯。该行为已纳入发布版本的探针测试。 [G03 发布依赖复验](#g03-发布依赖复验)
 
 ### G02 离线分区映射与导入
 
@@ -243,7 +237,7 @@ GOWORK=off go run -mod=readonly -tags=gmem_probe ./examples/memory-recall-eval -
 GOWORK=off go test -mod=readonly -tags=gmem_probe ./examples/memory-recall-eval ./internal/services/memorymigration -run 'TestShadow|TestMigration|TestImportPartition' -count=1
 ```
 
-换用 G01 的临时 Go workspace 可测本地 gmem 修复。下表是 `7be8d2c` 与现有路径在同一进程中的一次配对结果。主语料沿用 G01 的 48 条记录、40 条查询及 SHA-256，表中每个入口统计相同的 20 条 holdout 查询。精确率以实际返回项为分母。
+下表是经临时 Go workspace 链接的 `7be8d2c` 与现有路径在同一进程中的一次配对结果。主语料沿用 G01 的 48 条记录、40 条查询及 SHA-256，表中每个入口统计相同的 20 条 holdout 查询。精确率以实际返回项为分母。
 
 | 入口 | 路径 | Recall@5 | 精确率 | MRR | 无答案准确率 | p95 / ms |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -306,7 +300,7 @@ G02 映射 v3 的桌面快照可附带 `memory_entity_relations`，内容来自�
 
 同进程使用本地 gmem `bc8c667` 测得上述结果，无答案准确率保持 100%，越权或失效命中、证据错误和模型调用为 0。桌面冻结 holdout 的 p95 在单次本机样本中为 0.727 ms 与 0.811 ms。另一组用未出现在既有语料中的模块名验证了失效、跨适用范围、旧证明版本、禁止二跳和冻结时间边界。
 
-开发集的 macOS OCR 查询仍缺一条补充证据。已有标注集的成绩用于回归，在线试点还需用独立反馈验证泛化。GoDex 固定公开 gmem 依赖，离线数据通过临时 Go workspace 链接本地修复。
+开发集的 macOS OCR 查询仍缺一条补充证据。已有标注集的成绩用于回归，扩大在线试点时用独立反馈验证泛化。
 
 ```sh
 GOWORK=off go test -mod=readonly -tags=gmem_probe ./examples/memory-recall-eval ./internal/services/memorymigration -run 'TestShadow|TestCatalog|TestAliases' -count=1
@@ -325,7 +319,17 @@ GODEX_GMEM_SHADOW_DESKTOP='{"tenant_id":"tenant-id","owner_id":"user-id","deskto
 
 本机用临时 Go workspace 链接 gmem `bc8c667`，使用独立 `godex serve` 进程、临时数据库及可控 SSE 上游。默认启动无采样。启用后，经真实 HTTP 会话和模型请求采样单一桌面，两路各返回一条且重合。同用户的另一桌面未采样，两个模型请求各自收到原平台的同桌面事实，试点前后源事实相同。单样本正式召回 0.37 ms，影子内存投影 11.63 ms，影子召回 2.24 ms。自动化覆盖已绑定会话、无效配置、候选过滤、到期边界和预算。
 
-本轮词法索引使用事实标题与正文，实体目录用于同桌面一跳证明及排序。离线 v3 的已审阅别名投影仍由冻结评测检查。重合率用于发现两路差异，质量门槛仍以标注语料及独立反馈验收。可复现发布仍需可获取的 gmem 修复版本。
+本轮词法索引使用事实标题与正文，实体目录用于同桌面一跳证明及排序。离线 v3 的已审阅别名投影仍由冻结评测检查。重合率用于发现两路差异，质量门槛仍以标注语料及独立反馈验收。
+
+### G03 发布依赖复验
+
+gmem 的 `v0.1.0` 对应合入前的 `34d58e4`，`v0.1.1` 对应合入有效性筛选和词法排序修复后的 `bc8c667`。两个标签均在全新的模块缓存中通过公开 Go 代理及校验服务下载，并核对提交。GoDex 固定 `v0.1.1`。探针使用默认召回验证撤回后过滤，并以显式 `AsOf` 验证历史证据。 [gmem 标签](https://github.com/tim5wang/gmem/tags)
+
+用 `GOWORK=off` 构建评测和 `godex serve`。主语料的冻结 holdout、桌面别名、意图和多轮语料的重排路径均达到各自门槛，所统计的 Recall@5、返回项精确率和无答案准确率均为 100%，越权命中和证据错误均为 0。临时进程经真实 HTTP 会话复验单桌面在线影子，双路各命中一条且重合。另一桌面无影子样本，源事实一致。
+
+```sh
+GOWORK=off go test -mod=readonly -tags=gmem_probe ./internal/services/backend ./internal/services/memorymigration ./examples/memory-recall-eval -count=1
+```
 
 ### G04 桌面事实切写与反向投影演练
 

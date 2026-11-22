@@ -216,15 +216,6 @@ func TestGmemProbeVersionsProvenanceAndRecallCounts(t *testing.T) {
 	if err != nil || forgotten.TInvalid == 0 {
 		t.Fatalf("forget did not preserve evidence with invalidation: %+v, %v", forgotten, err)
 	}
-	upstream, err := probe.service.Recall(ctx, gmem.RecallRequest{Query: "gatewayalpha", Scope: store.ScopeUser})
-	if err != nil {
-		t.Fatal(err)
-	}
-	upstreamIncludesRetired := slices.ContainsFunc(upstream.Items, func(item recall.RecallItem) bool { return item.Memory.ID == first.ID })
-	if os.Getenv("GODEX_GMEM_EXPECT_FIXED") == "1" && upstreamIncludesRetired {
-		t.Fatalf("upstream default recall returned an invalidated record: %+v", upstream)
-	}
-	t.Logf("upstream default recall includes invalidated record: %t", upstreamIncludesRetired)
 	retired, err := probe.Recall(ctx, "gatewayalpha", nil)
 	if err != nil || slices.ContainsFunc(retired.Items, func(item recall.RecallItem) bool { return item.Memory.ID == first.ID }) {
 		t.Fatalf("invalidated memory still recalled: %+v, %v", retired, err)

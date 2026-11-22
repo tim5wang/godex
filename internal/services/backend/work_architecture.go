@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -102,11 +101,6 @@ func (s *Service) callWorkArchitectureTool(ctx context.Context, sessionID, expec
 	if usage.SessionID != sessionID || usage.TurnID == "" {
 		return tools.ToolResult{}, fmt.Errorf("%w: architecture tools require a session turn", workcontext.ErrArchitectureDenied)
 	}
-	if expectedDesktopID == "" {
-		if reason := session.architectureTaskActionBlock(usage.TurnID, command.Action); reason != "" {
-			return tools.ToolResult{}, fmt.Errorf("%w: %s", workcontext.ErrArchitectureDenied, reason)
-		}
-	}
 	// The runner sets the usage context, including a new turn ID on approval
 	// resume. A resume can execute before that turn has a persisted record.
 	store, err := s.WorkContexts()
@@ -119,6 +113,18 @@ func (s *Service) callWorkArchitectureTool(ctx context.Context, sessionID, expec
 	}
 	if expectedDesktopID != "" && contextID != expectedDesktopID {
 		return tools.ToolResult{}, fmt.Errorf("%w: desktop binding changed", workcontext.ErrArchitectureDenied)
+	}
+	if expectedDesktopID == "" {
+		var action string
+		switch command.Action {
+		case identity.ArchitectureRead:
+			action = readDesktopArchitecture
+		case identity.ArchitecturePreview:
+			action = previewDesktopArchitecture
+		}
+		if reason := session.legacyDesktopActionBlock(ctx, contextID, action, true); reason != "" {
+			return tools.ToolResult{}, fmt.Errorf("%w: %s", workcontext.ErrArchitectureDenied, reason)
+		}
 	}
 	owner := session.memoryOwner
 	if owner.TenantID != scope.TenantID || owner.UserID != scope.OwnerID {
@@ -162,35 +168,6 @@ func qualifyLegacyDesktopReceipts(summary *toolruntime.TaskCapabilitySummary) {
 			receipt.Delivery = architecturePreviewDelivery(id, receipt.Ref)
 		}
 	}
-}
-
-func (s *sessionState) architectureTaskActionBlock(turnID string, action identity.Action) string {
-	switch action {
-	case identity.ArchitectureRead:
-		return s.desktopTaskActionBlock(turnID, readDesktopArchitecture)
-	case identity.ArchitecturePreview:
-		return s.desktopTaskActionBlock(turnID, previewDesktopArchitecture)
-	default:
-		return ""
-	}
-}
-
-func (s *sessionState) desktopTaskActionBlock(turnID, name string) string {
-	record, err := s.getTurnRecord(turnID)
-	if err != nil || record.Capabilities == nil || record.Capabilities.Authorization != "desktop_session_role" {
-		return ""
-	}
-	capabilities := record.Capabilities
-	if capabilities.State == "revoked" || slices.Contains(capabilities.RevokedActions, name) {
-		return "this action was revoked for the turn"
-	}
-	if capabilities.State == "unavailable" {
-		return "the turn's original desktop scope is unavailable"
-	}
-	if capabilities.ActionHolds[name] == priorOutcomeUnknown {
-		return "an earlier attempt of this action has an unknown outcome"
-	}
-	return ""
 }
 
 func architectureToolAction(action string) identity.Action {

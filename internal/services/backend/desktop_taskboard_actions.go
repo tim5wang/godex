@@ -33,12 +33,20 @@ func isDesktopTaskboardAction(name string) bool {
 }
 
 func desktopLeadMatches(ctx context.Context, store *workcontext.Store, scope workcontext.Scope, desktopID, sessionID string) bool {
-	currentScope, currentDesktop, err := store.SessionBinding(ctx, sessionID)
-	if err != nil || currentScope != scope || currentDesktop != desktopID {
-		return false
+	currentScope, currentDesktop, err := desktopLeadBinding(ctx, store, sessionID)
+	return err == nil && currentScope == scope && currentDesktop == desktopID
+}
+
+func desktopLeadBinding(ctx context.Context, store *workcontext.Store, sessionID string) (workcontext.Scope, string, error) {
+	scope, desktopID, err := store.SessionBinding(ctx, sessionID)
+	if err != nil {
+		return workcontext.Scope{}, "", err
 	}
 	role, err := store.SessionRole(ctx, scope, desktopID, sessionID)
-	return err == nil && role == "lead"
+	if err != nil || role != "lead" {
+		return workcontext.Scope{}, "", workcontext.ErrNotFound
+	}
+	return scope, desktopID, nil
 }
 
 type desktopTaskboardArgs struct {

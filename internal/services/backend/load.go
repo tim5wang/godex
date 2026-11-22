@@ -154,7 +154,7 @@ func (s *Service) loadSessionForNode(sessionID string, locator SessionLocator, r
 	// must never hold the UNSCOPED taskboard tool. Called after ApplyTemplate because
 	// that step rewrites the active tool set, and before RestoreStateForSession so a
 	// resumed session's persisted set still wins.
-	s.scopeTaskboardForSession(a, sessionID, session.locator.Metadata["template"])
+	s.scopeTaskboardForSession(a, session)
 	if session.modelProfileID != "" {
 		if profile, ok := s.cfg.ModelProfileByID(session.modelProfileID); ok {
 			if effort := normalizeSessionReasoningEffort(session.reasoningEffort); effort != "" {

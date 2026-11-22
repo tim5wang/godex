@@ -21,8 +21,10 @@ func scopedRunner(t *testing.T) (toolRunner, Card, Card) {
 		t.Fatalf("create theirs: %v", err)
 	}
 	scope := &CardScope{
-		Desktop:   "Godex工作桌面完善",
-		Delegated: func(cardID string) bool { return cardID == mine.ID },
+		Desktop: "Godex工作桌面完善",
+		Authorize: func(context.Context, string) (func(string) bool, error) {
+			return func(cardID string) bool { return cardID == mine.ID }, nil
+		},
 	}
 	runner, ok := NewScopedTaskboardTool(ledger, nil, scope).(toolRunner)
 	if !ok {

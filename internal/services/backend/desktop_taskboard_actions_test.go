@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tim5wang/godex/internal/agent"
@@ -21,7 +22,7 @@ import (
 
 func TestDesktopTaskboardComposesReadPreviewAndIdempotentStart(t *testing.T) {
 	cfg := newTestConfig(t)
-	var leadID, cardID, previewRef string
+	var leadID, cardID, delegationID, previewRef string
 	var leadCalls int
 	caller := taskCapabilityCaller(func(ctx context.Context, req protocol.Request) (*protocol.Response, error) {
 		usage, _ := conversation.UsageContextFromContext(ctx)
@@ -58,6 +59,12 @@ func TestDesktopTaskboardComposesReadPreviewAndIdempotentStart(t *testing.T) {
 			}
 			previewRef = preview.Ref
 			response = capabilityControlResponse("start-schema", "select", startDesktopDelegation)
+			response.Content = append([]protocol.Block{
+				protocol.ToolUseBlock("legacy-card-list", "taskboard", map[string]any{"action": "list"}),
+				protocol.ToolUseBlock("old-card-read", "taskboard", map[string]any{"action": "get", "card_id": cardID}),
+				protocol.ToolUseBlock("old-taskboard-start", "taskboard", map[string]any{"action": "dispatch", "card_id": cardID}),
+				protocol.ToolUseBlock("old-desktop-start", "work_context", map[string]any{"action": "dispatch", "delegation_id": delegationID}),
+			}, response.Content...)
 		case 7, 8:
 			response.Content = []protocol.Block{protocol.ToolUseBlock(fmt.Sprintf("start-%d", leadCalls), startDesktopDelegation, map[string]any{
 				"card_id": cardID, "preview_ref": previewRef,
@@ -81,12 +88,30 @@ func TestDesktopTaskboardComposesReadPreviewAndIdempotentStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	cardID = task.Card.ID
+	delegationID = task.Delegation.ID
+	foreign, err := service.TaskboardLedger().CreateCard(taskboard.CreateCardInput{Title: "Independent board card"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leadSession, err := service.requireSessionFor(ctx, leadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leadSession.agent.ActivateBundles("task_board")
 	turn := submitCapabilityTestTurn(t, ctx, service, leadID, "Read the planned card and start its approved work.")
 	snapshot := waitForBackendSnapshot(t, service, leadID, func(s Snapshot) bool { return !s.Running })
 	capabilities := turnRecordByID(snapshot.Turns, turn.TurnID).Capabilities
 	if capabilities == nil || capabilities.PolicyVersion != desktopActionsPolicy || capabilities.CallsStarted != 4 ||
 		len(capabilities.Receipts) != 4 {
 		t.Fatalf("taskboard capability accounting = %+v", capabilities)
+	}
+	for _, id := range []string{"old-card-read", "old-taskboard-start", "old-desktop-start"} {
+		if output := capabilityToolOutput(t, snapshot, id, true); !strings.Contains(output, "task_capabilities") {
+			t.Fatalf("legacy action %s bypassed the scoped entry point: %q", id, output)
+		}
+	}
+	if output := capabilityToolOutput(t, snapshot, "legacy-card-list", false); !strings.Contains(output, cardID) || strings.Contains(output, foreign.ID) {
+		t.Fatalf("reactivated board crossed the desktop boundary: %q", output)
 	}
 	if output := capabilityToolOutput(t, snapshot, "start-7", false); output == "" {
 		t.Fatal("first dispatch had no output")

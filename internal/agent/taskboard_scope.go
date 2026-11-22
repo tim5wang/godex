@@ -45,10 +45,8 @@ func (a *Agent) DeactivateTaskboard() {
 // previous registration (same anonymous owner), so the catalog keeps exactly one
 // "taskboard" entry — an agent's learned usage is unchanged, only its reach.
 //
-// Called from the backend at session load, after the session's role is known: a
-// lead gets the scoped form, a PJM gets the unscoped one. Deciding here rather
-// than inside the tool keeps the policy ("who may see the whole board") in the
-// layer that knows the session.
+// The backend installs this at work-desk session load and checks the current
+// binding and role when the tool runs. PJM keeps its board-wide registration.
 func (a *Agent) SetTaskboardScope(scope *taskboard.CardScope) {
 	if a == nil || a.toolHandler == nil || a.taskboard == nil {
 		return

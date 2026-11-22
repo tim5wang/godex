@@ -222,9 +222,18 @@ func dispatchTaskboard(ctx context.Context, ledger toolLedger, executor Executor
 	if err := guard.scopeAllowsAction(action); err != nil {
 		return tools.ToolResult{}, err
 	}
-	if guard != nil && guard.CheckAction != nil {
-		if err := guard.CheckAction(ctx, action); err != nil {
+	var allows func(string) bool
+	if guard != nil {
+		if guard.Authorize == nil {
+			return tools.ToolResult{}, fmt.Errorf("taskboard: desktop scope is unavailable")
+		}
+		var err error
+		allows, err = guard.Authorize(ctx, action)
+		if err != nil {
 			return tools.ToolResult{}, err
+		}
+		if allows == nil {
+			return tools.ToolResult{}, fmt.Errorf("taskboard: desktop scope is unavailable")
 		}
 	}
 	// Every action that NAMES an existing card is gated here, in one place. Doing
@@ -234,7 +243,7 @@ func dispatchTaskboard(ctx context.Context, ledger toolLedger, executor Executor
 	case actionGet, actionUpdate, actionMove, actionCommentAdd, actionDelete,
 		actionChecklist, actionDispatch, actionObserve, actionRecover, actionRetry,
 		actionReportTouched, actionMergePrecheck:
-		if err := guardCard(guard, action, args.CardID); err != nil {
+		if err := guardCard(guard, allows, action, args.CardID); err != nil {
 			return tools.ToolResult{}, err
 		}
 	}
@@ -244,7 +253,7 @@ func dispatchTaskboard(ctx context.Context, ledger toolLedger, executor Executor
 		if err != nil || guard == nil {
 			return result, err
 		}
-		return filterTaskboardList(result, guard), nil
+		return filterTaskboardList(result, allows), nil
 	case actionGet:
 		return getTaskboardCard(ledger, args)
 	case actionCreate:

@@ -40,7 +40,7 @@ func TestWorkArchitectureToolSharesOwnerOperationAndLoadsOnDemand(t *testing.T) 
 	if err != nil || lead.Role != "lead" {
 		t.Fatalf("lead link = %+v, %v", lead, err)
 	}
-	envelope := message.NewTextEnvelope(message.SourceWeb, lead.SessionID, "owner", "Prepare an architecture draft.", time.Now())
+	envelope := message.NewTextEnvelope(message.SourceGateway, lead.SessionID, "owner", "Prepare an architecture draft.", time.Now())
 	submitted, err := service.SubmitAsync(ctx, lead.SessionID, envelope)
 	if err != nil {
 		t.Fatal(err)

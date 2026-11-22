@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/platform/textutil"
@@ -30,20 +29,15 @@ func (s *Service) handleWorkCollaboration(ctx context.Context, sessionID string,
 	if err != nil {
 		return true, nil, err
 	}
-	usage, _ := conversation.UsageContextFromContext(ctx)
-	if usage.SessionID == sessionID {
-		var scopedAction string
-		switch input.Action {
-		case "dispatch":
-			scopedAction = startDesktopDelegation
-		case "delegation", "delegations":
-			scopedAction = readDesktopCard
-		}
-		if scopedAction != "" {
-			if reason := session.desktopTaskActionBlock(usage.TurnID, scopedAction); reason != "" {
-				return true, nil, fmt.Errorf("taskboard: %s", reason)
-			}
-		}
+	var scopedAction string
+	switch input.Action {
+	case "dispatch":
+		scopedAction = startDesktopDelegation
+	case "delegation", "delegations":
+		scopedAction = readDesktopCard
+	}
+	if reason := session.legacyDesktopActionBlock(ctx, id, scopedAction, input.Action == "dispatch"); reason != "" {
+		return true, nil, fmt.Errorf("taskboard: %s", reason)
 	}
 	if input.Action == "delegate" || input.Action == "dispatch" {
 		if !desktopLeadMatches(ctx, store, scope, id, sessionID) {
@@ -208,7 +202,7 @@ func (s *Service) refreshWorkCollaboration(session *sessionState, store *workcon
 		if err == nil {
 			text = workCollaborationPrefix + "\nPersisted session role: " + role + ". "
 			if role == "lead" {
-				text += "You are the main conversation: lead other Agents, assist user decisions and keep this context short. Delegate complex long tasks via work_context delegate/dispatch after user authorization; answer small questions directly. Use short objectives, acceptance criteria and resource/artifact references. Read concise delegations status/results, not worker transcripts. User may explicitly ask you to work inline. Only humans accept task cards."
+				text += "You are the main conversation: lead other Agents, assist user decisions and keep this context short. Use work_context delegate to create a card after user authorization. When task_capabilities offers dispatch, preview and start the card there. Answer small questions directly. Use short objectives, acceptance criteria and resource/artifact references. Read concise delegation status and results. Only humans accept task cards."
 			} else if role == "worker" {
 				text += "You execute one delegated task, not the user's leader. Read needed desktop state with work_context brief/resources/recall. Do not create further delegations or overwrite the global checkpoint. Store details in workspace artifacts, update your card with evidence and submit in_review; report concise outcomes/risks/references for the leader."
 			}

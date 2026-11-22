@@ -23,30 +23,9 @@ type CardScope struct {
 	// Desktop names the stream in refusals, so the refusal is actionable rather
 	// than looking like a storage bug.
 	Desktop string
-	// Delegated reports whether this desktop delegated cardID. A callback rather
-	// than a snapshot: a card delegated later in the same conversation must become
-	// visible immediately, without remounting the tool.
-	Delegated   func(cardID string) bool
-	CheckAction func(context.Context, string) error
-}
-
-// allows reports whether this desktop may act on cardID.
-//
-// A nil scope means "unscoped" and is handled by the caller; a scope with no
-// Delegated callback fails CLOSED, because a missing window must never read as
-// "everything".
-func (s *CardScope) allows(cardID string) bool {
-	if s == nil {
-		return true
-	}
-	cardID = strings.TrimSpace(cardID)
-	if cardID == "" {
-		return false
-	}
-	if s.Delegated == nil {
-		return false
-	}
-	return s.Delegated(cardID)
+	// Authorize resolves the lead and returns the card membership check for
+	// this call. A missing check denies access.
+	Authorize func(context.Context, string) (func(string) bool, error)
 }
 
 // refuse builds the out-of-scope error, naming the card and the desktop.
@@ -61,10 +40,7 @@ func (s *CardScope) refuse(cardID, action string) error {
 
 // scopeAllowsAction reports whether the action may run under this scope at all.
 //
-// Widened to every card by nature: reconcile sweeps all executions on the board
-// and cannot be narrowed to one desktop's cards, so it is refused rather than
-// silently answering a partial report. list/status/create name no existing card
-// (list is filtered afterwards), so they pass the gate.
+// Reconcile, status and create require the whole board. List is filtered below.
 func (s *CardScope) scopeAllowsAction(action string) error {
 	if s == nil {
 		return nil
@@ -78,27 +54,9 @@ func (s *CardScope) scopeAllowsAction(action string) error {
 	return nil
 }
 
-// filterScopedCards keeps only the cards this desktop delegated.
-//
-// Shared by list (the browse surface) so what the agent reads matches what it may
-// act on: an unfiltered list would advertise cards that every subsequent action
-// then refuses.
-func filterScopedCards(cards []compactCard, scope *CardScope) []compactCard {
-	if scope == nil {
-		return cards
-	}
-	kept := make([]compactCard, 0, len(cards))
-	for _, card := range cards {
-		if scope.allows(card.ID) {
-			kept = append(kept, card)
-		}
-	}
-	return kept
-}
-
 // filterTaskboardList rewrites a list result in place down to the scoped cards,
 // recomputing count so the number the agent reads matches the rows it can see.
-func filterTaskboardList(result tools.ToolResult, scope *CardScope) tools.ToolResult {
+func filterTaskboardList(result tools.ToolResult, allows func(string) bool) tools.ToolResult {
 	raw, ok := result.Structured.(map[string]any)
 	if !ok {
 		return result
@@ -107,7 +65,12 @@ func filterTaskboardList(result tools.ToolResult, scope *CardScope) tools.ToolRe
 	if !ok {
 		return result
 	}
-	kept := filterScopedCards(cards, scope)
+	kept := make([]compactCard, 0, len(cards))
+	for _, card := range cards {
+		if allows(card.ID) {
+			kept = append(kept, card)
+		}
+	}
 	raw["cards"] = kept
 	raw["count"] = len(kept)
 	return result
@@ -117,7 +80,7 @@ func filterTaskboardList(result tools.ToolResult, scope *CardScope) tools.ToolRe
 //
 // Kept as a single call site in dispatchTaskboard rather than per action: writing
 // the check inside each handler is how one handler ends up unscoped.
-func guardCard(scope *CardScope, action, cardID string) error {
+func guardCard(scope *CardScope, allows func(string) bool, action, cardID string) error {
 	if scope == nil {
 		return nil
 	}
@@ -126,7 +89,7 @@ func guardCard(scope *CardScope, action, cardID string) error {
 		// which is the more accurate complaint.
 		return nil
 	}
-	if scope.allows(cardID) {
+	if allows(cardID) {
 		return nil
 	}
 	return scope.refuse(cardID, action)

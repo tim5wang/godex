@@ -290,6 +290,31 @@ func (s *sessionState) withTurnCapabilities(record TurnRecord) TurnRecord {
 	return record
 }
 
+// legacyDesktopActionBlock keeps old tool entry points from admitting an
+// action a second way while a turn owns it through task_capabilities.
+func (s *sessionState) legacyDesktopActionBlock(ctx context.Context, desktopID, action string, coveredByScope bool) string {
+	usage, _ := conversation.UsageContextFromContext(ctx)
+	if action == "" || usage.SessionID != s.id || usage.TurnID == "" {
+		return ""
+	}
+	record, err := s.getTurnRecord(usage.TurnID)
+	if err != nil || record.Capabilities == nil || record.Capabilities.Authorization != "desktop_session_role" {
+		return ""
+	}
+	capabilities := record.Capabilities
+	switch {
+	case capabilities.State == "revoked" || slices.Contains(capabilities.RevokedActions, action):
+		return "this action was revoked for the turn"
+	case capabilities.State == "unavailable" || capabilities.Resource != "work_context://"+desktopID:
+		return "the turn's original desktop scope is unavailable"
+	case capabilities.ActionHolds[action] == priorOutcomeUnknown:
+		return "an earlier attempt of this action has an unknown outcome"
+	case coveredByScope && slices.Contains(capabilities.Allowed, action):
+		return "discover and select " + action + " with task_capabilities for this turn"
+	}
+	return ""
+}
+
 // RevokeTurnCapabilities closes task-local actions during execution or a resumable pause.
 func (s *Service) RevokeTurnCapabilities(ctx context.Context, sessionID, turnID string) (toolruntime.TaskCapabilitySummary, error) {
 	return s.revokeTurnCapabilities(ctx, sessionID, turnID, "")

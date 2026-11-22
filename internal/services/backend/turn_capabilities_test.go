@@ -181,6 +181,7 @@ func TestDesktopCapabilitiesRevokeOneActionAcrossApprovalAndRestart(t *testing.T
 			{Content: []protocol.Block{
 				protocol.ToolUseBlock("scoped-preview", previewDesktopArchitecture, nil),
 				protocol.ToolUseBlock("legacy-preview", "work_architecture", map[string]any{"action": "preview"}),
+				protocol.ToolUseBlock("legacy-read", "work_architecture", map[string]any{"action": "read"}),
 				protocol.ToolUseBlock("scoped-read", readDesktopArchitecture, nil),
 			}},
 			{Content: []protocol.Block{protocol.TextBlock("Architecture read completed.")}},
@@ -205,6 +206,9 @@ func TestDesktopCapabilitiesRevokeOneActionAcrossApprovalAndRestart(t *testing.T
 			if output := capabilityToolOutput(t, snapshot, id, true); !strings.Contains(output, "revoked") {
 				t.Fatalf("%s returned %q", id, output)
 			}
+		}
+		if output := capabilityToolOutput(t, snapshot, "legacy-read", true); !strings.Contains(output, "task_capabilities") {
+			t.Fatalf("legacy read bypassed the scoped entry point: %q", output)
 		}
 		capabilityToolOutput(t, snapshot, "scoped-read", false)
 		final := turnRecordByID(snapshot.Turns, turn.ID).Capabilities

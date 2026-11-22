@@ -535,6 +535,9 @@ func mergeTurnRecord(existing, next TurnRecord) TurnRecord {
 		summary := next.Capabilities.Clone()
 		merged.Capabilities = &summary
 	}
+	if next.AutoResume != "" && merged.AutoResume != automaticResumeAttempted {
+		merged.AutoResume = next.AutoResume
+	}
 	return merged
 }
 

@@ -313,6 +313,11 @@ func (s *Service) openResolvedSession(ctx context.Context, ref SessionRef, locat
 			}
 		}
 	}
+	var automaticTurnID string
+	var releaseAutomatic func()
+	if err == nil {
+		automaticTurnID, releaseAutomatic = s.reserveAutomaticResume(loaded)
+	}
 	s.mu.Lock()
 	if err == nil {
 		s.sessions[sessionID] = loaded
@@ -324,7 +329,9 @@ func (s *Service) openResolvedSession(ctx context.Context, ref SessionRef, locat
 	if err != nil {
 		return nil, err
 	}
-	s.startQueuedTurns(loaded)
+	if !s.startAutomaticResume(loaded, automaticTurnID, releaseAutomatic) {
+		s.startQueuedTurns(loaded)
+	}
 	return s.describeSession(loaded), nil
 }
 

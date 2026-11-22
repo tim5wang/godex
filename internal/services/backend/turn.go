@@ -477,7 +477,6 @@ func (s *Service) RetryTurnAsync(ctx context.Context, sessionID, turnID string) 
 // ResumeTurnAsync continues the latest interrupted turn from the persisted
 // transcript checkpoint instead of replaying the original input from scratch.
 func (s *Service) ResumeTurnAsync(ctx context.Context, sessionID, turnID string) (*SubmitResult, error) {
-	_ = ctx
 	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -486,6 +485,10 @@ func (s *Service) ResumeTurnAsync(ctx context.Context, sessionID, turnID string)
 	if !ok {
 		return nil, newSessionBusyError(sessionID)
 	}
+	return s.resumeTurnWithGate(session, turnID, release, false)
+}
+
+func (s *Service) resumeTurnWithGate(session *sessionState, turnID string, release func(), automatic bool) (*SubmitResult, error) {
 	released := false
 	defer func() {
 		if !released {
@@ -496,6 +499,10 @@ func (s *Service) ResumeTurnAsync(ctx context.Context, sessionID, turnID string)
 	record, err := session.resumableTurnRecord(turnID)
 	if err != nil {
 		return nil, err
+	}
+	sessionID := session.id
+	if automatic && !session.claimAutomaticResume(record.ID) {
+		return nil, newTurnNotResumableError(record.ID, "automatic resume is no longer pending")
 	}
 	envelope := record.Envelope.Normalized()
 	if err := s.prepareProjectLedgerForTurn(sessionID, envelope.BodyText(), s.now()); err != nil {
@@ -511,7 +518,12 @@ func (s *Service) ResumeTurnAsync(ctx context.Context, sessionID, turnID string)
 	session.agent.ClearPendingResume()
 	session.updateTurnStatus(record.ID, "running", "", "", now)
 	if err := s.persistSession(session, now); err != nil {
+		session.updateTurnStatus(record.ID, "interrupted", "", err.Error(), s.now())
 		return nil, err
+	}
+	recoveryMessage := "Resuming interrupted turn from persisted checkpoint."
+	if automatic {
+		recoveryMessage = "Automatically resuming the original turn from its persisted checkpoint."
 	}
 	session.events.Emit(events.Event{
 		SessionID: sessionID,
@@ -519,7 +531,7 @@ func (s *Service) ResumeTurnAsync(ctx context.Context, sessionID, turnID string)
 		Type:      events.EventWarningRaised,
 		Timestamp: now,
 		Payload: events.NoticePayload{
-			Message: "Resuming interrupted turn from persisted checkpoint.",
+			Message: recoveryMessage,
 		},
 	})
 	session.events.Emit(events.Event{

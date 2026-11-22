@@ -1051,10 +1051,19 @@ func (s *Service) recoverInterruptedTurn(session *sessionState, now time.Time) e
 		Timestamp: now,
 		Payload:   events.TurnPayload{Status: "interrupted"},
 	})
+	autoResume := s.cfg != nil && s.cfg.Runtime.Recovery.AutoResumeInterruptedTurns && !session.hasQueuedRecoveryFor(turnID)
+	if autoResume {
+		if state, scoped := session.scheduleCapabilityResume(turnID); scoped {
+			if state == automaticResumeAttempted {
+				s.warnAutomaticResumeExhausted(session, turnID, now)
+			}
+			return s.persistSession(session, now)
+		}
+	}
 	if err := s.writeSessionTurns(session); err != nil {
 		return err
 	}
-	if s.cfg != nil && s.cfg.Runtime.Recovery.AutoResumeInterruptedTurns && !session.hasQueuedRecoveryFor(turnID) {
+	if autoResume {
 		// Never auto-recover a turn that is itself an auto-generated recovery
 		// turn. Once a resume has run and was interrupted again (for example
 		// the task is stuck on a bash call that cannot finish), queuing yet

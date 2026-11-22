@@ -325,6 +325,7 @@ type TurnRecord struct {
 	LastToolName          string                   `json:"last_tool_name,omitempty"`
 
 	Capabilities *toolruntime.TaskCapabilitySummary `json:"capabilities,omitempty"`
+	AutoResume   automaticResumeState               `json:"auto_resume,omitempty"`
 
 	PriorMessageCount int                `json:"prior_message_count,omitempty"`
 	Envelope          *message.Envelope  `json:"envelope,omitempty"`

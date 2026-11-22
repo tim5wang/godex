@@ -498,9 +498,12 @@ func capabilityIssues(items []string) []string {
 	return issues
 }
 
+// DeferReadFileToolPolicy makes an existing job read action discoverable on demand.
+const DeferReadFileToolPolicy = "tool:defer:read_file"
+
 func knownToolPolicy(item string) bool {
 	item = strings.TrimSpace(item)
-	if item == "" {
+	if item == "" || item == DeferReadFileToolPolicy {
 		return true
 	}
 	parts := strings.Split(item, ":")

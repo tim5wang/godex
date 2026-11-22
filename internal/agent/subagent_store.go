@@ -269,6 +269,7 @@ func (s *subagentJobStore) normalizeLoadedJob(job *subagentJob) {
 	if job == nil {
 		return
 	}
+	closeStoredSubagentTaskCapabilities(job.TaskCapabilities, "interrupted")
 	job.AgentType = normalizeSubagentType(job.AgentType)
 	if strings.TrimSpace(job.BasePrompt) == "" {
 		job.BasePrompt = durableSubagentPromptForRole(job.AgentType, job.WriteScope)
@@ -879,6 +880,7 @@ func (s *subagentJobStore) Cancel(id string) (*subagentJob, error) {
 	}
 	if job.Status == subagentStatusRunning || job.Status == subagentStatusPending || job.Status == subagentStatusPendingApproval {
 		job.Status = subagentStatusCanceled
+		closeStoredSubagentTaskCapabilities(job.TaskCapabilities, "canceled")
 		job.Error = context.Canceled.Error()
 		job.UpdatedAt = now
 		job.FinishedAt = now

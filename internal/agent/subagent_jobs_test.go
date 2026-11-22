@@ -1731,6 +1731,8 @@ base_prompt: Keep the review tight.
 tools:
   - read_file
   - write_file
+tool_policy:
+  - "tool:defer:read_file"
 write_enabled: false
 default_bundles:
   - core_code
@@ -1758,6 +1760,9 @@ default_bundles:
 	completed := waitForSubagentStatus(t, a.subagentJobs, job.ID, subagentStatusCompleted)
 	if completed.Result != "role handoff" {
 		t.Fatalf("expected role subagent result, got %+v", completed)
+	}
+	if scope := completed.TaskCapabilities; scope == nil || scope.CallsStarted != 0 || scope.Authorization != "job_tool_policy" {
+		t.Fatalf("expected the package role's deferred read policy, got %+v", scope)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/lease"
 	"github.com/tim5wang/godex/internal/domain/automation"
+	"github.com/tim5wang/godex/internal/toolruntime"
 	"sync"
 	"time"
 )
@@ -131,6 +132,8 @@ type subagentJob struct {
 	MergedAt          time.Time                 `json:"merged_at,omitempty"`
 	LeaseToken        string                    `json:"lease_token,omitempty"`
 	LeaseExpiresAt    time.Time                 `json:"lease_expires_at,omitempty"`
+
+	TaskCapabilities *toolruntime.TaskCapabilitySummary `json:"task_capabilities,omitempty"`
 }
 
 // IDString returns the durable job id without exposing the internal job type.
@@ -274,6 +277,8 @@ type DurableSubagentJobView struct {
 	LastRecoveryHint  string                        `json:"last_recovery_hint,omitempty"`
 	ContextBudget     int                           `json:"context_budget,omitempty"`
 	Progress          []DurableSubagentProgressView `json:"progress,omitempty"`
+
+	TaskCapabilities *toolruntime.TaskCapabilitySummary `json:"task_capabilities,omitempty"`
 }
 
 // DurableSubagentReviewView is the public review shape for one durable job.

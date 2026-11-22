@@ -99,6 +99,7 @@ func durableSubagentJobView(job *subagentJob) DurableSubagentJobView {
 		WriteScope:        append([]string{}, job.WriteScope...),
 		DefaultBundles:    append([]string{}, job.DefaultBundles...),
 		ToolPolicy:        append([]string{}, job.ToolPolicy...),
+		TaskCapabilities:  job.TaskCapabilities,
 		ToolNames:         append([]string{}, job.ToolNames...),
 		WorkerID:          firstNonEmpty(job.WorkerID, localGoDexWorkerID),
 		SandboxID:         job.SandboxID,

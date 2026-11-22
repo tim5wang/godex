@@ -527,11 +527,21 @@ func (a *Agent) runSubagentJob(ctx context.Context, id string, target subagentEv
 		runCtx, timeoutCancel = context.WithTimeout(ctx, time.Duration(job.JobTimeoutMS)*time.Millisecond)
 		defer timeoutCancel()
 	}
+	task, err := a.openSubagentTaskScope(job)
+	if err != nil {
+		finished, _ := a.subagentJobs.Finish(id, subagentStatusError, "", err.Error())
+		target.emit(finished, string(subagentStatusError), subagentFinishMessage(subagentStatusError), "", "", err.Error(), "")
+		return
+	}
 	messages := protocol.CloneMessages(job.Messages)
 	if len(messages) == 0 {
 		messages = []protocol.Message{protocol.NewTextMessage(protocol.RoleUser, job.Prompt)}
 	}
 	prompts := conversation.PromptLayers{Base: strings.TrimSpace(job.BasePrompt)}
+	if task != nil {
+		runCtx = task.handler.WithTaskCapabilities(runCtx, task.scope)
+		prompts.Base += "\n\nIf task_capabilities is available, use it to discover and select the job's deferred file read before calling read_file."
+	}
 	loopGuard := a.cfg.Tools.LoopGuard
 	result, err := conversation.Runner{
 		Caller:                     a.client,
@@ -541,9 +551,9 @@ func (a *Agent) runSubagentJob(ctx context.Context, id string, target subagentEv
 		MaxLoopGuardRecoveries:     loopGuard.MaxRecoveries,
 		LoopGuardMode:              conversation.LoopGuardMode(loopGuard.Mode),
 		BuildRequest: func(ctx context.Context) (protocol.Request, error) {
-			_ = ctx
 			messages = a.maybeCompactSubagentMessages(ctx, job, messages, target)
-			req := conversation.NewRequest(a.cfg.Model, a.cfg.MaxTokens, a.cfg.ReasoningEffort, prompts.Build(), messages, a.toolHandler.ActiveSchemas(job.ToolNames...))
+			schemas := task.schemas(ctx, a.toolHandler.ActiveSchemas(job.ToolNames...))
+			req := conversation.NewRequest(a.cfg.Model, a.cfg.MaxTokens, a.cfg.ReasoningEffort, prompts.Build(), messages, schemas)
 			if sid := strings.TrimSpace(job.SessionID); sid != "" {
 				req.PromptCacheKey = clampCacheKey(sid + ":" + job.ID)
 				req.PromptCacheRetention = protocol.CacheRetentionShort
@@ -575,6 +585,10 @@ func (a *Agent) runSubagentJob(ctx context.Context, id string, target subagentEv
 			})
 		},
 		ExecuteTool: func(ctx context.Context, name string, input map[string]interface{}) (conversation.ToolExecutionResult, error) {
+			if task != nil && task.handles(name) {
+				output, err := task.handler.Handle(ctx, strings.ToLower(strings.TrimSpace(name)), input)
+				return conversation.ToolExecutionResult{Output: output}, err
+			}
 			return a.executeSubagentToolForJob(ctx, name, input, job)
 		},
 		ToolResultFilter: a.filterModelToolResult,
@@ -649,6 +663,9 @@ func (a *Agent) runSubagentJob(ctx context.Context, id string, target subagentEv
 		},
 		MaxTurns: job.MaxTurns,
 	}.Run(runCtx)
+	if task != nil {
+		err = errors.Join(err, task.close(err))
+	}
 	if err != nil {
 		status := subagentStatusError
 		errorText := err.Error()

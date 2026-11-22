@@ -378,6 +378,11 @@ func cloneSubagentJob(job *subagentJob) *subagentJob {
 	cloned.DefaultBundles = append([]string{}, job.DefaultBundles...)
 	cloned.BundleOverrides = append([]string{}, job.BundleOverrides...)
 	cloned.DeactivateBundles = append([]string{}, job.DeactivateBundles...)
+	cloned.ToolPolicy = append([]string{}, job.ToolPolicy...)
+	if job.TaskCapabilities != nil {
+		capabilities := job.TaskCapabilities.Clone()
+		cloned.TaskCapabilities = &capabilities
+	}
 	cloned.Messages = protocol.CloneMessages(job.Messages)
 	cloned.Progress = cloneSubagentProgress(job.Progress)
 	return &cloned

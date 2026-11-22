@@ -16,6 +16,14 @@ type recallSnapshot struct {
 	until   time.Time
 }
 
+// RecallObservation contains the same eligible facts, catalog and read time
+// used for one ranked recall. Its contents are read-only.
+type RecallObservation struct {
+	At      time.Time
+	Facts   []Fact
+	Catalog retrieval.Catalog
+}
+
 // Persisted, desktop-local revisions also cover Dream's fact changes, metadata
 // edits and other connections/processes. Ownership is checked BEFORE cache use.
 func (s *Store) recallStamp(ctx context.Context, tenant, id string) (string, error) {
@@ -34,16 +42,12 @@ func (s *Store) RecallCurrentWithDiagnostics(ctx context.Context, scope Scope, i
 	if strings.TrimSpace(query) == "" {
 		return nil, trace, nil
 	}
-	facts, err := s.recallCurrentSnapshot(ctx, scope, id, query, &trace)
+	facts, err := s.recallCurrentSnapshot(ctx, scope, id, query, &trace, nil)
 	trace.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	return facts, trace, err
 }
 
-func (s *Store) recallCurrentSnapshot(ctx context.Context, scope Scope, id, query string, diagnostics ...*retrieval.Diagnostics) ([]Fact, error) {
-	var trace *retrieval.Diagnostics
-	if len(diagnostics) > 0 {
-		trace = diagnostics[0]
-	}
+func (s *Store) recallCurrentSnapshot(ctx context.Context, scope Scope, id, query string, trace *retrieval.Diagnostics, observed *RecallObservation) ([]Fact, error) {
 	tenant, _ := scopeArgs(scope)
 	stamp, err := s.recallStamp(ctx, tenant, id)
 	if err != nil {
@@ -57,7 +61,7 @@ func (s *Store) recallCurrentSnapshot(ctx context.Context, scope Scope, id, quer
 		if trace != nil {
 			trace.Cache = "hit"
 		}
-		return rankCurrentSnapshot(query, cached, trace), nil
+		return rankCurrentSnapshot(query, cached, trace, observed), nil
 	}
 	if trace != nil {
 		trace.Cache = "miss"
@@ -91,14 +95,15 @@ func (s *Store) recallCurrentSnapshot(ctx context.Context, scope Scope, id, quer
 		s.recallSnapshots[key] = snapshot
 		s.recallMu.Unlock()
 	}
-	return rankCurrentSnapshot(query, snapshot, trace), nil
+	return rankCurrentSnapshot(query, snapshot, trace, observed), nil
 }
 
-func rankCurrentSnapshot(query string, snapshot recallSnapshot, trace *retrieval.Diagnostics) []Fact {
+func rankCurrentSnapshot(query string, snapshot recallSnapshot, trace *retrieval.Diagnostics, observed *RecallObservation) []Fact {
+	now := time.Now()
 	facts := make([]Fact, 0, len(snapshot.facts))
 	excluded := map[string]int{}
 	for _, f := range snapshot.facts {
-		if f.Current(time.Now()) {
+		if f.Current(now) {
 			facts = append(facts, f)
 		} else if trace != nil {
 			reason := f.Status
@@ -110,6 +115,9 @@ func rankCurrentSnapshot(query string, snapshot recallSnapshot, trace *retrieval
 	}
 	if query == "" {
 		return facts
+	}
+	if observed != nil {
+		*observed = RecallObservation{At: now, Facts: facts, Catalog: snapshot.catalog}
 	}
 	out := rankFacts(query, facts, snapshot.catalog, trace)
 	if trace != nil {

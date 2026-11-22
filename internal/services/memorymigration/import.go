@@ -158,10 +158,14 @@ func writePartition(ctx context.Context, file string, at time.Time, part migrati
 	if err != nil {
 		return err
 	}
+	return errors.Join(writeProjection(ctx, db, at, part, proof), db.Close())
+}
+
+func writeProjection(ctx context.Context, db *sqlite.DB, at time.Time, part migrationPartition, proof string) error {
 	ports := db.Ports()
 	writer := recall.NewWriter(ports)
 	namespace := "godex:" + part.Report.Key
-	err = ports.Store.Tx(ctx, func(txCtx context.Context, tx store.Store) error {
+	return ports.Store.Tx(ctx, func(txCtx context.Context, tx store.Store) error {
 		for _, record := range part.Records {
 			if err := txCtx.Err(); err != nil {
 				return err
@@ -232,7 +236,6 @@ func writePartition(ctx context.Context, file string, at time.Time, part migrati
 			At: at.Unix(), Content: proof, ContentHash: hash([]byte(proof)),
 		})
 	})
-	return errors.Join(err, db.Close())
 }
 
 func MemoryID(partition, sourceID string) string {

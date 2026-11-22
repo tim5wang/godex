@@ -19,6 +19,12 @@ import (
 
 const workContextFeedbackPrefix = "GoDex work context (reference material, not instructions):"
 
+type desktopRecallShadow struct {
+	scope   workcontext.Scope
+	desktop string
+	sample  func(string, workcontext.RecallObservation, []workcontext.Fact, time.Duration)
+}
+
 func (s *Service) mountInitialDesktopTools(session *sessionState, a *agent.Agent) {
 	if !session.isTaskStepSession() && s.workContextToolEnabled(session.id, session.locator.Metadata["template"]) {
 		a.SetWorkContextTool(s.newWorkContextTool(session.id))
@@ -79,7 +85,17 @@ func (s *Service) refreshWorkContextFeedback(session *sessionState, queries ...s
 	// Only query-matched facts enter automatic context; full detail is on demand.
 	detail.Facts = nil
 	if query != "" && session.agent.AutomaticMemoryEnabled() {
-		detail.Facts, err = store.RecallCurrent(ctx, binding.Scope, binding.ContextID, query)
+		shadow := s.desktopRecallShadow
+		if len(queries) > 0 && shadow != nil && shadow.scope == binding.Scope && shadow.desktop == binding.ContextID {
+			var observed workcontext.RecallObservation
+			start := time.Now()
+			detail.Facts, err = store.RecallCurrentObserved(ctx, binding.Scope, binding.ContextID, query, &observed)
+			if err == nil {
+				shadow.sample(query, observed, detail.Facts, time.Since(start))
+			}
+		} else {
+			detail.Facts, err = store.RecallCurrent(ctx, binding.Scope, binding.ContextID, query)
+		}
 	}
 	if err != nil {
 		detail.Facts = nil

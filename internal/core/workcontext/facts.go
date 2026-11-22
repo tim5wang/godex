@@ -256,22 +256,28 @@ func (s *Store) SetFactCandidate(ctx context.Context, scope Scope, contextID, fa
 // current (this context), related/direct (contexts reachable in one hop), or
 // all (every context owned by the caller). Results are ranked by term overlap.
 func (s *Store) Recall(ctx context.Context, scope Scope, contextID, rangeScope, query string) ([]Fact, error) {
-	return s.recall(ctx, scope, contextID, rangeScope, query, false)
+	return s.recall(ctx, scope, contextID, rangeScope, query, false, nil)
 }
 
 // RecallCurrent filters validity before ranking for automatic prompt injection.
 func (s *Store) RecallCurrent(ctx context.Context, scope Scope, contextID, query string) ([]Fact, error) {
-	return s.recall(ctx, scope, contextID, "current", query, true)
+	return s.RecallCurrentObserved(ctx, scope, contextID, query, nil)
 }
 
-func (s *Store) recall(ctx context.Context, scope Scope, contextID, rangeScope, query string, currentOnly bool) ([]Fact, error) {
+// RecallCurrentObserved also supplies the eligible input from the exact
+// snapshot used for the result. The caller must treat it as read-only.
+func (s *Store) RecallCurrentObserved(ctx context.Context, scope Scope, contextID, query string, observed *RecallObservation) ([]Fact, error) {
+	return s.recall(ctx, scope, contextID, "current", query, true, observed)
+}
+
+func (s *Store) recall(ctx context.Context, scope Scope, contextID, rangeScope, query string, currentOnly bool, observed *RecallObservation) ([]Fact, error) {
 	tenantID, ownerID := scopeArgs(scope)
 	contextID = strings.TrimSpace(contextID)
 	if _, err := s.getContext(ctx, tenantID, ownerID, contextID); err != nil {
 		return nil, err
 	}
 	if currentOnly {
-		return s.recallCurrentSnapshot(ctx, scope, contextID, query)
+		return s.recallCurrentSnapshot(ctx, scope, contextID, query, nil, observed)
 	}
 	contextIDs, err := s.recallScopeContexts(ctx, tenantID, ownerID, contextID, rangeScope)
 	if err != nil {

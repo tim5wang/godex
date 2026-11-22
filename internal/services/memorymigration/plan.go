@@ -313,23 +313,11 @@ func loadDesktop(root *os.Root, part *migrationPartition, at time.Time) error {
 			continue
 		}
 		part.Facts[fact.ID] = fact
-		state := fact.Status
-		if fact.Current(at) {
-			state = "current"
-		} else if fact.Status == "confirmed" {
-			state = "expired"
-		}
-		fact.Recall = nil
-		body := fact.Content
-		fact.Content = ""
-		source, err := json.Marshal(fact)
+		record, err := desktopRecord(fact, at)
 		if err != nil {
 			return err
 		}
-		until, _ := time.Parse(time.RFC3339Nano, fact.ValidUntil)
-		part.Records = append(part.Records, migrationRecord{
-			ID: fact.ID, State: state, Kind: store.KindSemantic, Body: body, Title: fact.Title, Source: source, ValidUntil: until,
-		})
+		part.Records = append(part.Records, record)
 	}
 	aliases := currentAliases(detail.Entities, part.Facts, at)
 	for i := range part.Records {
@@ -337,6 +325,23 @@ func loadDesktop(root *os.Root, part *migrationPartition, at time.Time) error {
 	}
 	part.Catalog = snapshotCatalog(detail, part.Facts, aliases, at)
 	return nil
+}
+
+func desktopRecord(fact workcontext.Fact, at time.Time) (migrationRecord, error) {
+	state := fact.Status
+	if fact.Current(at) {
+		state = "current"
+	} else if fact.Status == "confirmed" {
+		state = "expired"
+	}
+	fact.Recall = nil
+	body := fact.Content
+	fact.Content = ""
+	source, err := json.Marshal(fact)
+	until, _ := time.Parse(time.RFC3339Nano, fact.ValidUntil)
+	return migrationRecord{
+		ID: fact.ID, State: state, Kind: store.KindSemantic, Body: body, Title: fact.Title, Source: source, ValidUntil: until,
+	}, err
 }
 
 // checkSource rejects symlink aliases between partitions inside the frozen root.

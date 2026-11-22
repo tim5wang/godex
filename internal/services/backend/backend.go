@@ -375,6 +375,8 @@ type Service struct {
 	analyze  func(insights.Input) (*insights.Report, error)
 	now      func() time.Time
 
+	desktopRecallShadow *desktopRecallShadow
+
 	mu sync.Mutex
 	// configMu excludes config replacement during session construction, without
 	// holding the session-map mutex across disk I/O or runtime initialization.
@@ -579,6 +581,7 @@ func NewService(cfg *config.Config, shared *agent.SharedDependencies, commandSer
 		sessions: make(map[string]*sessionState),
 		flowRuns: make(map[agent.FlowRunRef]struct{}),
 	}
+	service.desktopRecallShadow = configuredDesktopRecallShadow()
 	service.store, service.storeErr = newSessionStore(cfg)
 	// Repair only sessions that fail to open. Full-store repair remains an
 	// explicit maintenance operation, never a prerequisite for a CLI first frame.

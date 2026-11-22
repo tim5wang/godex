@@ -312,6 +312,21 @@ G02 映射 v3 的桌面快照可附带 `memory_entity_relations`，内容来自�
 GOWORK=off go test -mod=readonly -tags=gmem_probe ./examples/memory-recall-eval ./internal/services/memorymigration -run 'TestShadow|TestCatalog|TestAliases' -count=1
 ```
 
+### G03 单桌面在线影子召回
+
+以 `gmem_probe` 构建试点进程，通过启动环境选择一个已有桌面的 tenant、owner 和 ID。入口沿用已绑定桌面的实时会话与现有记忆策略。普通构建默认关闭。清除启动变量并重启即可停用。
+
+```sh
+GODEX_GMEM_SHADOW_DESKTOP='{"tenant_id":"tenant-id","owner_id":"user-id","desktop_id":"desktop-id"}' \
+  go run -tags=gmem_probe ./cmd/godex serve
+```
+
+两路使用同一次正式召回已授权、已过滤状态与时效的事实快照。影子在后台把事实投影到临时内存 SQLite，从 gmem 词法候选和同桌面一跳证据中用 GoDex 排出前五条。模型继续收到正式路径的结果。影子预算为每个服务同一时刻一个样本、100 条事实、256 KiB 事实数据和两秒 SQLite 操作期限。服务忙或超预算时跳过样本。日志记录各路命中数、重合数、排序是否一致和耗时，正文、查询和事实 ID 留在内存。
+
+本机用临时 Go workspace 链接 gmem `bc8c667`，使用独立 `godex serve` 进程、临时数据库及可控 SSE 上游。默认启动无采样。启用后，经真实 HTTP 会话和模型请求采样单一桌面，两路各返回一条且重合。同用户的另一桌面未采样，两个模型请求各自收到原平台的同桌面事实，试点前后源事实相同。单样本正式召回 0.37 ms，影子内存投影 11.63 ms，影子召回 2.24 ms。自动化覆盖已绑定会话、无效配置、候选过滤、到期边界和预算。
+
+本轮词法索引使用事实标题与正文，实体目录用于同桌面一跳证明及排序。离线 v3 的已审阅别名投影仍由冻结评测检查。重合率用于发现两路差异，质量门槛仍以标注语料及独立反馈验收。可复现发布仍需可获取的 gmem 修复版本。
+
 ## N01 跨节点会话与回放
 
 客户端从 `POST /sessions` 的 `ref` 取 `session_id` 与 `owner_node_id`。节点选择沿用 `/control/nodes/{node}/proxy`。节点公布 `session_ref_replay` 后，已打开会话的 `/sessions/{id}/turns/{turnID}` 和 `/sessions/{id}/events` 支持传 `owner_node_id`，由会话所在节点核对该值与持久化的租户和用户归属。重启后可通过 `POST /sessions` 的 `ref` 重新打开。省略 `owner_node_id` 的客户端继续通过已有 locator 或 Wear 路由访问。

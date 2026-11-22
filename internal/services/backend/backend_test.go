@@ -4244,6 +4244,24 @@ func TestReplayEventsTurnIDFilter(t *testing.T) {
 	if len(active) != 2 {
 		t.Fatalf("expected TurnID to take precedence over ActiveOnly, got %d", len(active))
 	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	ref := *opened.Ref
+	var received []events.Event
+	err = service.SubscribeReplayWithReady(ctx, ref, events.SinkFunc(func(event events.Event) {
+		received = append(received, event)
+		cancel()
+	}), EventReplayOptions{TurnID: "turn-a", After: EventCursor(ref, onlyA[1])}, func(SessionRef) {
+		for _, turnID := range []string{"turn-b", "", "turn-a"} {
+			session.events.Emit(events.Event{
+				SessionID: opened.SessionID, TurnID: turnID, Type: events.EventAssistantTextDelta, Timestamp: now,
+			})
+		}
+	})
+	if !errors.Is(err, context.Canceled) || len(received) != 1 || received[0].TurnID != "turn-a" {
+		t.Fatalf("expected only turn-a live events, got %+v (err: %v)", received, err)
+	}
 }
 
 func TestTurnCompletionRotatesEventJournal(t *testing.T) {

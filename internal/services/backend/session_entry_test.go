@@ -71,7 +71,7 @@ func TestSessionRefAndReplaySurviveReload(t *testing.T) {
 		if err != nil || second.Ref == nil || *second.Ref != ref || second.Locator.Key != locator.Key {
 			t.Fatalf("reopen by stored reference: %+v, %v", second, err)
 		}
-		restored, err := reloaded.GetTurn(ctx, ref.SessionID, result.TurnID)
+		restored, err := reloaded.GetTurnRef(ctx, ref, result.TurnID)
 		if err != nil || restored.Delivery == nil || restored.Delivery.Text != record.Delivery.Text || restored.Delivery.ID != record.Delivery.ID {
 			t.Fatalf("restored turn delivery = %+v, %v", restored, err)
 		}
@@ -88,12 +88,12 @@ func TestSessionRefAndReplaySurviveReload(t *testing.T) {
 		replayCtx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		var got []events.Event
-		err = reloaded.SubscribeReplay(replayCtx, ref.SessionID, events.SinkFunc(func(event events.Event) {
+		err = reloaded.SubscribeReplayWithReady(replayCtx, ref, events.SinkFunc(func(event events.Event) {
 			got = append(got, event)
 			if event.Type == events.EventTurnCompleted {
 				cancel()
 			}
-		}), EventReplayOptions{After: cursor, TurnID: result.TurnID})
+		}), EventReplayOptions{After: cursor, TurnID: result.TurnID}, nil)
 		if !errors.Is(err, context.Canceled) || len(got) == 0 ||
 			got[0].Type == events.EventUserMessageAccepted || got[len(got)-1].Type != events.EventTurnCompleted {
 			t.Fatalf("replay after reload: %+v, %v", got, err)

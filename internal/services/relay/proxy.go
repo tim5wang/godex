@@ -166,6 +166,8 @@ const WatchScopesHeader = "X-Godex-Watch-Scopes"
 var relayForwardedHeaders = []string{
 	"Content-Type",
 	"Authorization",
+	"Accept",
+	"Last-Event-ID",
 	WatchScopesHeader,
 }
 
@@ -305,12 +307,6 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Body:   body,
 	}
 	req.Headers = map[string]string{}
-	if ct := r.Header.Get("Content-Type"); ct != "" {
-		req.Headers["Content-Type"] = ct
-	}
-	if auth := r.Header.Get("Authorization"); auth != "" {
-		req.Headers["Authorization"] = auth
-	}
 	// Relay-internal headers that must survive the hop. This is a deliberately
 	// short allowlist: the center decides what the target node is allowed to
 	// believe about a request, so a caller cannot smuggle arbitrary headers
@@ -373,6 +369,12 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
+		if wroteHeader {
+			// A committed stream ends here. The client can reconnect with its
+			// last cursor. An HTTP error body would corrupt the stream.
+			p.recordUsage(decision, r, nodeID, responseStatus, len(body), responseBytes)
+			return
+		}
 		failureStatus := http.StatusBadGateway
 		switch {
 		case errors.Is(err, ErrNodeOffline):

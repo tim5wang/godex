@@ -43,6 +43,34 @@ async function openDock(page: import("@playwright/test").Page, label: keyof type
   return panel;
 }
 
+test("chat reconnects and reads the snapshot after a clean SSE close", async ({ page }) => {
+  await mockBackend(page);
+  const sessionId = "playwright-session";
+  const turnId = "replay-turn";
+  const timestamp = "2026-11-22T06:00:00Z";
+  const event = (type: string, payload: unknown) => `data: ${JSON.stringify({
+    type, payload, session_id: sessionId, turn_id: turnId, timestamp,
+  })}\n\n`;
+  let streams = 0;
+  let snapshotAfterReconnect = false;
+  await page.route(`**/api/sessions/${sessionId}`, (route) => {
+    if (streams >= 2) snapshotAfterReconnect = true;
+    return route.fallback();
+  });
+  await page.route(`**/api/sessions/${sessionId}/events?*`, (route) => {
+    const text = ++streams > 1 ? "A reply resumed." : "A reply";
+    return route.fulfill({
+      contentType: "text/event-stream",
+      body: event("user_message_accepted", { text: "Start the turn" }) +
+        event("assistant_text_delta", { text }),
+    });
+  });
+
+  await page.goto(`/chat/web/${sessionId}`);
+  await expect(page.getByText("A reply resumed.", { exact: true })).toHaveCount(1);
+  await expect.poll(() => snapshotAfterReconnect).toBe(true);
+});
+
 /**
  * M0 acceptance checklist, rewritten against the CURRENT shell.
  *

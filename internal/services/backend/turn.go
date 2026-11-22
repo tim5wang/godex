@@ -298,8 +298,12 @@ func normalizeQueueMode(mode QueueMode) QueueMode {
 // reconnecting client recover a turn's status directly instead of pulling the
 // whole session snapshot.
 func (s *Service) GetTurn(ctx context.Context, sessionID, turnID string) (*TurnRecord, error) {
-	_ = ctx
-	session, err := s.requireSessionFor(ctx, sessionID)
+	return s.GetTurnRef(ctx, SessionRef{SessionID: sessionID}, turnID)
+}
+
+// GetTurnRef reads a turn from an open session and checks its owner node.
+func (s *Service) GetTurnRef(ctx context.Context, ref SessionRef, turnID string) (*TurnRecord, error) {
+	session, err := s.requireSessionRef(ctx, ref)
 	if err != nil {
 		return nil, err
 	}

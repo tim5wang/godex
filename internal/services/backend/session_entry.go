@@ -83,6 +83,17 @@ func (session *sessionState) matchesSessionRef(ref SessionRef) bool {
 	return session.id == ref.SessionID && (ref.OwnerNodeID == "" || session.ownerNodeID == ref.OwnerNodeID)
 }
 
+func (s *Service) requireSessionRef(ctx context.Context, ref SessionRef) (*sessionState, error) {
+	session, err := s.requireSessionFor(ctx, ref.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if !session.matchesSessionRef(ref) {
+		return nil, newSessionNotFoundError(ref.SessionID)
+	}
+	return session, nil
+}
+
 type TurnEntrypoint string
 
 const (
@@ -107,12 +118,9 @@ func (s *Service) SubmitTurn(ctx context.Context, ref SessionRef, envelope messa
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	session, err := s.requireSessionFor(ctx, ref.SessionID)
+	session, err := s.requireSessionRef(ctx, ref)
 	if err != nil {
 		return nil, err
-	}
-	if !session.matchesSessionRef(ref) {
-		return nil, newSessionNotFoundError(ref.SessionID)
 	}
 	switch opts.Entrypoint {
 	case TurnEntrypointHTTP:

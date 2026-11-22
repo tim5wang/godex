@@ -235,7 +235,7 @@
 
 ### N01 统一跨入口访问与节点放置 · M
 
-- [ ] 扩展 `runtime/httpapi`、`services/relay`、`noderegistry` 的既有路由。绑定 canonical SessionRef、公认 owner、回放 cursor 和资源 node capability。保留旧 locator 与 Wear 代理入口。覆盖 transport 与 backend 两端的身份验证。
+- [x] 用既有路由校验 `SessionRef` 的 owner node 与存储的会话 owner，公布 `session_ref_replay`，让 `Last-Event-ID` 穿过 CenterBridge 和 Relay。Web HTTP 与 Wear 入口共用 owner 节点的 turn。两进程实测和回放/隔离回归见 [N01 验收](./godex-refactor-baseline.md#n01-跨节点会话与回放)。
 - 验收使用两个临时 GoDex 进程，Web/HTTP 与模拟 Wear/IM 客户端读同一 live turn，并可在 Relay 重连后继续；节点不可用显示可行动状态；跨租户失败；中心只记录必要路由和审计元数据。回退使用原路由和会话引用兼容映射。
 
 ### N02 独立 Provider 和工具执行节点 · L

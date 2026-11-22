@@ -1047,21 +1047,25 @@ func (s *Service) Subscribe(ctx context.Context, sessionID string, sink events.S
 // events before streaming new events. Live events that arrive during replay are
 // buffered and delivered after replay, so reconnects do not miss the current turn.
 func (s *Service) SubscribeReplay(ctx context.Context, sessionID string, sink events.Sink, replay EventReplayOptions) error {
-	return s.SubscribeReplayWithReady(ctx, sessionID, sink, replay, nil)
+	return s.SubscribeReplayWithReady(ctx, SessionRef{SessionID: sessionID}, sink, replay, nil)
 }
 
 // SubscribeReplayWithReady notifies a transport after authorization and cursor
 // validation, before emitting replay or live events.
-func (s *Service) SubscribeReplayWithReady(ctx context.Context, sessionID string, sink events.Sink, replay EventReplayOptions, ready func(SessionRef)) error {
-	session, err := s.requireSessionFor(ctx, sessionID)
+func (s *Service) SubscribeReplayWithReady(ctx context.Context, ref SessionRef, sink events.Sink, replay EventReplayOptions, ready func(SessionRef)) error {
+	session, err := s.requireSessionRef(ctx, ref)
 	if err != nil {
 		return err
 	}
 	if sink == nil {
 		sink = events.NopSink
 	}
+	replay.TurnID = strings.TrimSpace(replay.TurnID)
 	liveCh := make(chan events.Event, 256)
 	unsubscribe := session.events.Attach(events.SinkFunc(func(event events.Event) {
+		if replay.TurnID != "" && event.TurnID != replay.TurnID {
+			return
+		}
 		select {
 		case <-ctx.Done():
 		case liveCh <- event:
@@ -1069,7 +1073,7 @@ func (s *Service) SubscribeReplayWithReady(ctx context.Context, sessionID string
 	}))
 	defer unsubscribe()
 
-	ref := SessionRef{OwnerNodeID: session.ownerNodeID, SessionID: session.id}
+	ref = SessionRef{OwnerNodeID: session.ownerNodeID, SessionID: session.id}
 	entries := session.replayEvents(replay)
 	first, err := replayStart(ref, entries, replay.After)
 	if err != nil {

@@ -19,6 +19,8 @@ const (
 	FrameHelloError FrameType = "hello_err"
 	// FrameRequest carries a forwarded API request from hub to node.
 	FrameRequest FrameType = "request"
+	// FrameRequestCancel ends one forwarded request when its caller leaves.
+	FrameRequestCancel FrameType = "request_cancel"
 	// FrameResponse carries the final response for a non-streaming request.
 	FrameResponse FrameType = "response"
 	// FrameStream carries a chunk of a streaming response body.
@@ -50,23 +52,24 @@ const (
 )
 
 var validFrameTypes = map[FrameType]bool{
-	FrameHello:       true,
-	FrameHelloOK:     true,
-	FrameHelloError:  true,
-	FrameRequest:     true,
-	FrameResponse:    true,
-	FrameStream:      true,
-	FrameStreamEnd:   true,
-	FrameStreamInput: true,
-	FramePing:        true,
-	FramePong:        true,
-	FrameEvent:       true,
-	FrameTCPOpen:     true,
-	FrameTCPOpenAck:  true,
-	FrameTCPData:     true,
-	FrameTCPClose:    true,
-	FrameError:       true,
-	FrameClose:       true,
+	FrameHello:         true,
+	FrameHelloOK:       true,
+	FrameHelloError:    true,
+	FrameRequest:       true,
+	FrameRequestCancel: true,
+	FrameResponse:      true,
+	FrameStream:        true,
+	FrameStreamEnd:     true,
+	FrameStreamInput:   true,
+	FramePing:          true,
+	FramePong:          true,
+	FrameEvent:         true,
+	FrameTCPOpen:       true,
+	FrameTCPOpenAck:    true,
+	FrameTCPData:       true,
+	FrameTCPClose:      true,
+	FrameError:         true,
+	FrameClose:         true,
 }
 
 // Frame is the JSON envelope for every relay message. One WebSocket carries

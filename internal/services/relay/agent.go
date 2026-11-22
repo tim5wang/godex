@@ -162,6 +162,9 @@ func (a *Agent) connectOnce(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var requests sync.Map // request ID -> context.CancelFunc
 
 	hello := Frame{
 		Type:       FrameHello,
@@ -226,16 +229,24 @@ func (a *Agent) connectOnce(ctx context.Context) error {
 			// with 503 node offline. Errors from the goroutine are reported back
 			// as FrameError so the center-side proxy never hangs waiting for a
 			// response that will never arrive.
+			requestCtx, cancelRequest := context.WithCancel(ctx)
+			requests.Store(frame.ReqID, cancelRequest)
 			go func() {
+				defer requests.Delete(frame.ReqID)
+				defer cancelRequest()
 				defer func() {
 					if r := recover(); r != nil {
 						_ = a.sendError(conn, frame.ReqID, fmt.Errorf("handler panic: %v", r))
 					}
 				}()
-				if err := a.serveRequest(ctx, conn, frame); err != nil {
+				if err := a.serveRequest(requestCtx, conn, frame); err != nil && requestCtx.Err() == nil {
 					_ = a.sendError(conn, frame.ReqID, err)
 				}
 			}()
+		case FrameRequestCancel:
+			if cancelRequest, ok := requests.Load(frame.ReqID); ok {
+				cancelRequest.(context.CancelFunc)()
+			}
 		case FrameTCPOpen:
 			a.handleTCPOpen(conn, frame)
 		case FrameTCPData:
@@ -268,6 +279,9 @@ func (a *Agent) serveRequest(ctx context.Context, conn *websocket.Conn, frame Fr
 	// time; plain handlers still produce a single buffered response.
 	writer := newStreamWriter(a, conn, frame.ReqID)
 	a.cfg.Handler.ServeHTTP(writer, req)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return writer.Close()
 }
 

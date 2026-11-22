@@ -131,6 +131,12 @@ func TestCenterBridgeServeProxyStreamsSSE(t *testing.T) {
 		if got := r.Header.Get("Authorization"); got != "Bearer tok_center" {
 			t.Errorf("proxy authorization = %q", got)
 		}
+		if got := r.Header.Get("Accept"); got != "text/event-stream" {
+			t.Errorf("proxy Accept = %q", got)
+		}
+		if got := r.Header.Get("Last-Event-ID"); got != "retained-event" {
+			t.Errorf("proxy Last-Event-ID = %q", got)
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"x\":1}\n\n")
 		_, _ = io.WriteString(w, "data: {\"x\":2}\n\n")
@@ -141,6 +147,8 @@ func TestCenterBridgeServeProxyStreamsSSE(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/control/nodes/node-b/proxy/v1/echo", strings.NewReader(`{"q":1}`))
 	req.Header.Set("Authorization", "Bearer tok_local")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Last-Event-ID", "retained-event")
 	rr := httptest.NewRecorder()
 	b.ServeProxy(rr, req)
 	if rr.Code != http.StatusOK {

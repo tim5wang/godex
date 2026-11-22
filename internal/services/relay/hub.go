@@ -56,7 +56,7 @@ type hubConn struct {
 	ws         *websocket.Conn
 	writeMu    sync.Mutex
 	mu         sync.Mutex
-	pending    map[string]chan Frame
+	pending    map[string]*pendingRequest
 	tcpStreams map[string]chan Frame
 	lastPong   time.Time
 	closed     bool
@@ -64,6 +64,11 @@ type hubConn struct {
 	// hello. The hub compresses large frame bodies sent to this node only when
 	// set; old nodes that do not advertise it keep receiving plain bodies.
 	gzip bool
+}
+
+type pendingRequest struct {
+	frames chan Frame
+	done   chan struct{}
 }
 
 // Hub accepts outbound WebSocket connections from nodes, maintains the
@@ -229,10 +234,11 @@ func (h *Hub) LastPong(nodeID string) time.Time {
 // Streaming responses (FrameStream chunks) are aggregated into one body so
 // callers that do not need real-time delivery keep working unchanged.
 func (h *Hub) Forward(ctx context.Context, nodeID string, req ForwardRequest) (*ForwardResponse, error) {
-	ch, err := h.startRequest(ctx, nodeID, req)
+	ch, finish, err := h.startRequest(nodeID, req)
 	if err != nil {
 		return nil, err
 	}
+	defer finish()
 
 	var body []byte
 	status := 0
@@ -241,7 +247,10 @@ func (h *Hub) Forward(ctx context.Context, nodeID string, req ForwardRequest) (*
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case frame := <-ch:
+		case frame, ok := <-ch:
+			if !ok {
+				return nil, ErrNodeOffline
+			}
 			chunk := decodeBodyB64(frame.BodyB64, frame.Compressed)
 			if frame.Type == FrameError {
 				return nil, fmt.Errorf("relay request to node %s failed: %s", nodeID, frame.Reason)
@@ -268,16 +277,20 @@ type StreamChunkHandler func(status int, headers map[string]string, chunk []byte
 // real time for every FrameStream chunk, ending with final=true. This is the
 // transport used for SSE-style remote endpoints (chat events, terminal output).
 func (h *Hub) ForwardStream(ctx context.Context, nodeID string, req ForwardRequest, onChunk StreamChunkHandler) error {
-	ch, err := h.startRequest(ctx, nodeID, req)
+	ch, finish, err := h.startRequest(nodeID, req)
 	if err != nil {
 		return err
 	}
+	defer finish()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case frame := <-ch:
+		case frame, ok := <-ch:
+			if !ok {
+				return ErrNodeOffline
+			}
 			chunk := decodeBodyB64(frame.BodyB64, frame.Compressed)
 			if frame.Type == FrameError {
 				return fmt.Errorf("relay stream to node %s failed: %s", nodeID, frame.Reason)
@@ -294,22 +307,22 @@ func (h *Hub) ForwardStream(ctx context.Context, nodeID string, req ForwardReque
 
 // startRequest registers a pending response channel and transmits the request
 // frame. Both Forward and ForwardStream share this preamble.
-func (h *Hub) startRequest(ctx context.Context, nodeID string, req ForwardRequest) (<-chan Frame, error) {
+func (h *Hub) startRequest(nodeID string, req ForwardRequest) (<-chan Frame, func(), error) {
 	h.mu.Lock()
 	conn, ok := h.conns[nodeID]
 	if !ok {
 		h.mu.Unlock()
-		return nil, ErrNodeOffline
+		return nil, nil, ErrNodeOffline
 	}
 	reqID := "r_" + strconv.FormatInt(h.nextReq.Add(1), 10)
-	ch := make(chan Frame, 64)
+	request := &pendingRequest{frames: make(chan Frame, 64), done: make(chan struct{})}
 	conn.mu.Lock()
 	if conn.closed {
 		conn.mu.Unlock()
 		h.mu.Unlock()
-		return nil, ErrNodeOffline
+		return nil, nil, ErrNodeOffline
 	}
-	conn.pending[reqID] = ch
+	conn.pending[reqID] = request
 	gzip := conn.gzip
 	conn.mu.Unlock()
 	h.mu.Unlock()
@@ -326,20 +339,24 @@ func (h *Hub) startRequest(ctx context.Context, nodeID string, req ForwardReques
 		Compressed: compressed,
 	}
 	if err := conn.write(frame); err != nil {
-		h.dropPending(nodeID, reqID)
-		return nil, err
+		close(request.done)
+		conn.takePending(reqID)
+		return nil, nil, err
 	}
-	return ch, nil
+	return request.frames, func() {
+		close(request.done)
+		if conn.takePending(reqID) {
+			_ = conn.write(Frame{Type: FrameRequestCancel, ReqID: reqID})
+		}
+	}, nil
 }
 
-func (h *Hub) dropPending(nodeID, reqID string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if conn, ok := h.conns[nodeID]; ok {
-		conn.mu.Lock()
-		delete(conn.pending, reqID)
-		conn.mu.Unlock()
-	}
+func (c *hubConn) takePending(reqID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, pending := c.pending[reqID]
+	delete(c.pending, reqID)
+	return pending
 }
 
 // ServeHTTP upgrades the WebSocket and runs the node connection lifecycle.
@@ -380,7 +397,7 @@ func (h *Hub) handleConn(ws *websocket.Conn) {
 		hub:        h,
 		nodeID:     nodeID,
 		ws:         ws,
-		pending:    make(map[string]chan Frame),
+		pending:    make(map[string]*pendingRequest),
 		tcpStreams: make(map[string]chan Frame),
 		lastPong:   time.Now(),
 		gzip:       hasCap(hello.Caps, CapGzip),
@@ -430,9 +447,7 @@ func (h *Hub) handleConn(ws *websocket.Conn) {
 			if sink != nil {
 				sink(nodeID, frame)
 			}
-		case FrameResponse, FrameStreamEnd:
-			conn.deliver(frame)
-		case FrameStream:
+		case FrameResponse, FrameStreamEnd, FrameStream, FrameError:
 			conn.deliver(frame)
 		case FrameTCPData, FrameTCPOpenAck, FrameTCPClose:
 			conn.deliverTCP(frame)
@@ -446,7 +461,7 @@ func (h *Hub) handleConn(ws *websocket.Conn) {
 
 func (c *hubConn) deliver(frame Frame) {
 	c.mu.Lock()
-	ch, ok := c.pending[frame.ReqID]
+	request, ok := c.pending[frame.ReqID]
 	// Keep the pending slot alive across FrameStream chunks; only terminal
 	// frames (response / stream_end) remove it.
 	if ok && (frame.Type == FrameResponse || frame.Type == FrameStreamEnd || frame.Type == FrameError) {
@@ -454,7 +469,10 @@ func (c *hubConn) deliver(frame Frame) {
 	}
 	c.mu.Unlock()
 	if ok {
-		ch <- frame
+		select {
+		case request.frames <- frame:
+		case <-request.done:
+		}
 	}
 }
 
@@ -492,6 +510,7 @@ func (c *hubConn) write(frame Frame) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	_ = c.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if err := c.ws.WriteMessage(websocket.TextMessage, data); err != nil {
 		return err
 	}
@@ -507,15 +526,11 @@ func (h *Hub) removeConn(nodeID string, conn *hubConn) {
 	conn.mu.Lock()
 	conn.closed = true
 	// Fail every in-flight request: the pending slot is only removed by a
-	// terminal frame, which a dead connection never sends. Deliver a terminal
-	// FrameError so Forward/ForwardStream return promptly instead of hanging
-	// the SSE/proxy path forever after the node's relay connection drops.
-	for reqID, ch := range conn.pending {
+	// terminal frame, which a dead connection never sends. Close their channels
+	// so waiting callers see the disconnect after draining any buffered frames.
+	for reqID, request := range conn.pending {
 		delete(conn.pending, reqID)
-		select {
-		case ch <- Frame{Type: FrameError, ReqID: reqID, Reason: "relay node disconnected", Status: http.StatusBadGateway}:
-		default:
-		}
+		close(request.frames)
 	}
 	for connID, ch := range conn.tcpStreams {
 		delete(conn.tcpStreams, connID)

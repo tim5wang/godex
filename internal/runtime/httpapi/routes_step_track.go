@@ -48,7 +48,7 @@ func registerStepTrackRoutes(mux *http.ServeMux, usageService *usage.Service, se
 			writeStepError(w, statusForSessionError(err), "step_failed", err, stepID, "")
 			return
 		}
-		serveSessionEventStream(w, r.WithContext(ctx), service, opened.SessionID)
+		serveSessionEventStream(w, r.WithContext(ctx), service, backend.SessionRef{SessionID: opened.SessionID})
 	})))
 }
 
@@ -57,7 +57,7 @@ func registerStepTrackRoutes(mux *http.ServeMux, usageService *usage.Service, se
 // ?replay=active replays only the current active turn; ?turn_id filters to one
 // turn. Last-Event-ID resumes after a retained event in that window. A 20s
 // heartbeat keeps the connection alive through proxy read timeouts.
-func serveSessionEventStream(w http.ResponseWriter, r *http.Request, service *backend.Service, sessionID string) {
+func serveSessionEventStream(w http.ResponseWriter, r *http.Request, service *backend.Service, sessionRef backend.SessionRef) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
@@ -76,7 +76,7 @@ func serveSessionEventStream(w http.ResponseWriter, r *http.Request, service *ba
 		After:      backend.ReplayCursor(strings.TrimSpace(r.Header.Get("Last-Event-ID"))),
 	}
 	go func() {
-		done <- service.SubscribeReplayWithReady(ctx, sessionID, events.SinkFunc(func(event events.Event) {
+		done <- service.SubscribeReplayWithReady(ctx, sessionRef, events.SinkFunc(func(event events.Event) {
 			select {
 			case <-ctx.Done():
 			case eventCh <- event:

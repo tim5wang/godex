@@ -58,7 +58,12 @@ func registerTurnRoutes(
 		writeJSON(w, http.StatusAccepted, result)
 	})))
 	mux.Handle("GET /sessions/{id}/turns/{turnID}", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		record, err := service.GetTurn(r.Context(), r.PathValue("id"), r.PathValue("turnID"))
+		ref, err := requestSessionRef(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		record, err := service.GetTurnRef(r.Context(), ref, r.PathValue("turnID"))
 		if err != nil {
 			writeError(w, statusForSessionError(err), err)
 			return
@@ -225,6 +230,26 @@ func registerTurnRoutes(
 		writeJSON(w, http.StatusOK, result)
 	})))
 	mux.Handle("GET /sessions/{id}/events", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveSessionEventStream(w, r, service, r.PathValue("id"))
+		ref, err := requestSessionRef(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		serveSessionEventStream(w, r, service, ref)
 	})))
+}
+
+func requestSessionRef(r *http.Request) (backend.SessionRef, error) {
+	ref := backend.SessionRef{SessionID: r.PathValue("id")}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return ref, err
+	}
+	if nodes, specified := query["owner_node_id"]; specified {
+		if len(nodes) != 1 || strings.TrimSpace(nodes[0]) == "" {
+			return ref, fmt.Errorf("expected one non-empty owner_node_id")
+		}
+		ref.OwnerNodeID = strings.TrimSpace(nodes[0])
+	}
+	return ref, nil
 }

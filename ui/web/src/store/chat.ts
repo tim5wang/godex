@@ -43,6 +43,7 @@ interface ChatState {
   removePendingSend: (id: string) => void;
   toggleTool: (id: string) => void;
   setStreamConnected: (connected: boolean) => void;
+  clearActiveTurnStream: () => void;
   reset: () => void;
 }
 
@@ -500,6 +501,12 @@ export function createChatStore() {
       overlayItems: state.overlayItems.map((item) => (item.id === id ? { ...item, expanded: !item.expanded } : item)),
     })),
   setStreamConnected: (streamConnected) => set({ streamConnected }),
+  clearActiveTurnStream: () => set((state) => ({
+    overlayItems: state.overlayItems.filter((item) =>
+      !state.currentTurnId || item.turnId !== state.currentTurnId ||
+      (item.kind !== "assistant" && item.kind !== "background"),
+    ),
+  })),
   reset: () =>
     set({
       sessionId: "",

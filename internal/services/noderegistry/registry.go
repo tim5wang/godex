@@ -890,7 +890,7 @@ func ConfiguredNodes(items []config.ControlNodeConfig) []NodeInput {
 }
 
 func RuntimeCapabilities(cfg *config.Config) []string {
-	capabilities := []string{"chat", "sessions", "tools", "skills", "packages", "memory"}
+	capabilities := []string{"chat", "sessions", "session_ref_replay", "tools", "skills", "packages", "memory"}
 	if cfg.Tools.Subagent.MaxBatchSize > 0 || cfg.Tools.Subagent.MaxConcurrentJobs > 0 {
 		capabilities = append(capabilities, "subagent")
 	}

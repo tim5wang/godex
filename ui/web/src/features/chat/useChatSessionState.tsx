@@ -689,6 +689,8 @@ export function useChatSessionState(layout: ChatLayoutState) {
             }
             // Actual service/network recovery: resync caches without a page
             // reload. This path runs only when this same stream reconnects.
+            // Active replay rebuilds the current turn's streamed text.
+            useChatStore.getState().clearActiveTurnStream();
             void queryClient.invalidateQueries({ queryKey: ["snapshot", token, sessionId] });
             void queryClient.invalidateQueries({ queryKey: ["timeline", token, sessionId] });
             void queryClient.invalidateQueries({ queryKey: ["timeline-page", token, sessionId] });
@@ -698,12 +700,11 @@ export function useChatSessionState(layout: ChatLayoutState) {
           },
         );
       } catch {
-        if (!controller.signal.aborted) {
-          reconnectTimer = window.setTimeout(connect, 1500);
-        }
+        // Both a failed request and a closed stream re-enter the reconnect loop.
       } finally {
         if (!controller.signal.aborted) {
           setStreamConnected(false);
+          reconnectTimer = window.setTimeout(connect, 1500);
         }
       }
     };

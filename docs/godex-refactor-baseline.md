@@ -311,3 +311,13 @@ G02 映射 v3 的桌面快照可附带 `memory_entity_relations`，内容来自�
 ```sh
 GOWORK=off go test -mod=readonly -tags=gmem_probe ./examples/memory-recall-eval ./internal/services/memorymigration -run 'TestShadow|TestCatalog|TestAliases' -count=1
 ```
+
+## N01 跨节点会话与回放
+
+客户端从 `POST /sessions` 的 `ref` 取 `session_id` 与 `owner_node_id`。节点选择沿用 `/control/nodes/{node}/proxy`。节点公布 `session_ref_replay` 后，已打开会话的 `/sessions/{id}/turns/{turnID}` 和 `/sessions/{id}/events` 支持传 `owner_node_id`，由会话所在节点核对该值与持久化的租户和用户归属。重启后可通过 `POST /sessions` 的 `ref` 重新打开。省略 `owner_node_id` 的客户端继续通过已有 locator 或 Wear 路由访问。
+
+HTTP 客户端以 `Accept: text/event-stream` 请求事件，并用最后处理的 `id:` 作为重连的 `Last-Event-ID`。CenterBridge 使用配置的桥接凭据请求中心。指定 `turn_id` 时，历史和实时事件都限定在该轮。无效游标返回 400，已离开回放窗口的游标返回 409，客户端可读 turn 记录再订阅。Relay 中断后，已建立的 SSE 流正常结束，未建立时返回 503。客户端主动退出也会释放新版 Relay 两端的订阅。Web 聊天在 EOF 或请求失败时自动重连，继续使用活跃轮回放和快照对账。
+
+本地用两个独立的 `godex serve` 进程、临时数据目录和假 Provider 验证。相同 turn ID 同时出现在 Web HTTP 路由和配对后的 Wear HTTP 详情。中心重启期间 owner 节点完成该轮，Relay 重连后 HTTP 客户端从原游标续读到完成事件，Wear 读取同一份交付。实测两个租户账号隔离、受限节点凭据访问中心自身会话返回 401、owner 节点离线返回 503。扫描中心临时状态和日志文件，未发现试验消息或回复正文。此轮客户端场景使用 HTTP 请求模拟 Web 与 Wear。
+
+`TestSessionRelayReplaysAfterReconnect` 另覆盖 CenterBridge 两跳续读、同租户另一用户在 host 被拒绝、错误 owner node、无效和过期游标、无游标旧入口及断线后的订阅释放。`TestSessionRefAndReplaySurviveReload` 覆盖通过持久化引用恢复及回放，`TestReplayEventsTurnIDFilter` 验证实时事件过滤。Chromium 的 `clean SSE close` 用例模拟流结束，验证聊天自动重连、重建当前轮的流式文本并重新读取快照。

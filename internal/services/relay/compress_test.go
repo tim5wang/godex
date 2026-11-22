@@ -43,14 +43,11 @@ func TestRelayGzipLargeRequestIsCompressed(t *testing.T) {
 	}
 
 	body := bigBody("request-payload-")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	ch, err := hub.startRequest(ctx, "node-a", ForwardRequest{Method: "POST", Path: "/x", Body: body})
+	_, finish, err := hub.startRequest("node-a", ForwardRequest{Method: "POST", Path: "/x", Body: body})
 	if err != nil {
 		t.Fatalf("startRequest: %v", err)
 	}
-	_ = ch // pending channel is released when the hub shuts down
+	defer finish()
 
 	frame := client.recv(t)
 	if frame.Type != FrameRequest {
@@ -86,13 +83,11 @@ func TestRelayGzipSmallRequestStaysPlain(t *testing.T) {
 		t.Fatalf("expected hello_ok, got %#v", ok)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	ch, err := hub.startRequest(ctx, "node-a", ForwardRequest{Method: "GET", Path: "/x", Body: []byte("small")})
+	_, finish, err := hub.startRequest("node-a", ForwardRequest{Method: "GET", Path: "/x", Body: []byte("small")})
 	if err != nil {
 		t.Fatalf("startRequest: %v", err)
 	}
-	_ = ch
+	defer finish()
 
 	frame := client.recv(t)
 	if frame.Compressed {
@@ -116,13 +111,11 @@ func TestRelayGzipOldNodeStaysPlain(t *testing.T) {
 		t.Fatalf("expected hello_ok, got %#v", ok)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	ch, err := hub.startRequest(ctx, "node-a", ForwardRequest{Method: "POST", Path: "/x", Body: bigBody("old-node-")})
+	_, finish, err := hub.startRequest("node-a", ForwardRequest{Method: "POST", Path: "/x", Body: bigBody("old-node-")})
 	if err != nil {
 		t.Fatalf("startRequest: %v", err)
 	}
-	_ = ch
+	defer finish()
 
 	frame := client.recv(t)
 	if frame.Compressed {

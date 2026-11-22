@@ -45,3 +45,31 @@ func TestPreviewedDispatchChecksRevisionAndReplaysAfterRestart(t *testing.T) {
 		t.Fatalf("dispatch changed human acceptance gate: %v", err)
 	}
 }
+
+func TestLinkExecutionDeliveryIgnoresLateResultAfterCancellation(t *testing.T) {
+	dir := t.TempDir()
+	ledger, err := OpenLedger(filepath.Join(dir, "taskboard.json"), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := ledger.CreateCard(CreateCardInput{Title: "Cancel a previewed dispatch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &HostRef{SessionID: "worker", TurnID: "attempt-one"}
+	if _, _, err := ledger.StartExecutionAtVersion(card.ID, "preview", host.SessionID, "taskboard", host, card.Version); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, err := ledger.FinishExecution(card.ID, "preview", ExecutionCancelled, "operator cancelled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.LinkExecutionDelivery(card.ID, host.SessionID, host.TurnID, "late-delivery"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ledger.GetCard(card.ID)
+	if err != nil || got.Version != cancelled.Version || got.Status != StatusInProgress ||
+		got.Executions[0].Status != ExecutionCancelled || got.Executions[0].DeliveryID != "" {
+		t.Fatalf("late result changed cancelled execution: %+v, %v", got, err)
+	}
+}

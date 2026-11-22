@@ -124,6 +124,7 @@ type Comment struct {
 // without it hashes to a different session.
 type HostRef struct {
 	SessionID  string `json:"session_id"`
+	TurnID     string `json:"turn_id,omitempty"`
 	Channel    string `json:"channel,omitempty"`
 	Key        string `json:"key,omitempty"`
 	UserID     string `json:"user_id,omitempty"`
@@ -140,6 +141,8 @@ type Execution struct {
 	Summary   string    `json:"summary,omitempty"`
 	// Host is the session hosting this execution (UI jump-to-progress).
 	Host *HostRef `json:"host,omitempty"`
+	// DeliveryID refers to the saved delivery of Host.TurnID in Host.SessionID.
+	DeliveryID string `json:"delivery_id,omitempty"`
 	// JobSessionID is the isolated execution session's own id (recorded
 	// asynchronously once the durable subagent materializes it). The run's
 	// messages, tool calls and timeline live here — this is the primary

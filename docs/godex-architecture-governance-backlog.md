@@ -164,7 +164,10 @@
 
 ### C03 单次可恢复委派 · M
 
+- [x] 桌面预览派工在启动模型前将 worker 回合 ID 与 execution 原子写入任务板。重复提交同一预览返回原执行和回合。worker 忙时，新派工返回 busy，可在空闲后重新预览派工。
+- [x] 成功交付落入会话后关联到原 execution。任务板 reconcile 可从 JSON 或 SQLite 补写丢失的关联，校验会话拥有者并匹配原回合。取消或失败的执行拒绝覆盖，同卡后来发生的会话回合各自保留交付。工作卡的验收仍走既有流程。
 - [ ] 在 `workerruntime/types.go`、本地实现、`backend/taskboard_executor.go` 和 WorkContext 委派处先做一条稳定的 `context → card → execution → session/job → delivery` 路径。把已受权的只读 worker 放入 B03 可选能力视图，主 Agent 可自行选择直接处理或派工。向 worker 传更窄的资源和预算，沿现有 durable store 记录幂等请求、attempt、取消和回执。
+- [ ] 补齐任务板已登记但会话还未接受回合时的恢复。当前按已绑定的回合检查停滞，同一预览重放返回原登记。为中断的执行补显式取消与新 attempt 链接，并验证撤权后的迟到结果。
 - 验收同一架构草稿场景覆盖容易与可并行两种输入。前者就地完成，后者在已授权范围内验证一次并行派工。重复触发只有一个有效执行，进程崩溃后找到已完成回执，权限撤销或取消后迟到结果不能推进状态，人工验收后才完成卡片。 `go test ./internal/workerruntime ./internal/plugins/taskboard ./internal/services/backend ./internal/agent -count=1` 加定向 race。依赖 B02/B03/B04/B06/C01，可和 R02 并行。回退关闭新适配，保留已落账 job/执行引用。
 
 ### C04 具名数字员工 MVP · M

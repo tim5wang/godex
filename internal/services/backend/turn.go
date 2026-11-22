@@ -64,10 +64,10 @@ func (s *Service) submitAsync(runContext context.Context, session *sessionState,
 		// the running turn; it is never done implicitly at submit time.
 		return s.enqueueTurn(session, envelope, normalizeQueueMode(queueMode))
 	}
-	return s.submitAsyncWithGate(runContext, session, envelope, release)
+	return s.submitAsyncWithGate(runContext, session, envelope, release, "")
 }
 
-func (s *Service) submitAsyncWithGate(runContext context.Context, session *sessionState, envelope message.Envelope, release func()) (*SubmitResult, error) {
+func (s *Service) submitAsyncWithGate(runContext context.Context, session *sessionState, envelope message.Envelope, release func(), turnID string) (*SubmitResult, error) {
 	sessionID := session.id
 	released := false
 	defer func() {
@@ -76,7 +76,7 @@ func (s *Service) submitAsyncWithGate(runContext context.Context, session *sessi
 		}
 	}()
 
-	turn, result, err := s.startUserTurnLocked(session, envelope, true)
+	turn, result, err := s.startUserTurnWithIDLocked(session, envelope, true, turnID)
 	if err != nil {
 		return nil, err
 	}
@@ -266,9 +266,7 @@ func (s *Service) startQueuedTurns(session *sessionState) {
 		return
 	}
 	_ = s.writeSessionQueue(session)
-	turn, result, err := s.startUserTurnLocked(session, next.Envelope.Normalized(), true)
-	if err != nil {
-		release()
+	if _, err := s.submitAsyncWithGate(context.Background(), session, next.Envelope.Normalized(), release, ""); err != nil {
 		session.events.Emit(events.Event{
 			SessionID: session.id,
 			TurnID:    next.ID,
@@ -276,19 +274,7 @@ func (s *Service) startQueuedTurns(session *sessionState) {
 			Timestamp: s.now(),
 			Payload:   events.NoticePayload{Message: fmt.Sprintf("failed to start queued turn: %v", err)},
 		})
-		return
 	}
-	finishCtx, cancel := context.WithCancelCause(context.Background())
-	session.setActiveTurn(turn.TurnID, cancel, result.UpdatedAt)
-	go func() {
-		defer func() {
-			session.clearActiveTurn(turn.TurnID)
-			release()
-			s.startQueuedTurns(session)
-		}()
-		runCtx := withSessionLock(finishCtx, session.id)
-		_, _ = s.finishAgentTurnLocked(runCtx, session, turn.TurnID, turn.Envelope, turn.RuntimeContext, turn.PriorMessageCount, capabilitiesFresh)
-	}()
 }
 
 // steeringFrame wraps a mid-turn steering message so the model treats it as
@@ -597,6 +583,10 @@ func (s *Service) runUserTurnLocked(ctx context.Context, session *sessionState, 
 }
 
 func (s *Service) startUserTurnLocked(session *sessionState, envelope message.Envelope, persistRunning bool) (preparedUserTurn, *SubmitResult, error) {
+	return s.startUserTurnWithIDLocked(session, envelope, persistRunning, "")
+}
+
+func (s *Service) startUserTurnWithIDLocked(session *sessionState, envelope message.Envelope, persistRunning bool, turnID string) (preparedUserTurn, *SubmitResult, error) {
 	harness, err := resolveTurnHarness(session, envelope)
 	if err != nil {
 		return preparedUserTurn{}, nil, err
@@ -609,7 +599,9 @@ func (s *Service) startUserTurnLocked(session *sessionState, envelope message.En
 	sessionID := session.id
 	now := s.now()
 	s.reconcileExpiredPermissionResume(session, now)
-	turnID := session.nextTurnID(now)
+	if turnID == "" {
+		turnID = session.nextTurnID(now)
+	}
 	envelope, canvasFeedback, err := takeFlowCanvasSnapshot(session, envelope)
 	if err != nil {
 		return preparedUserTurn{}, nil, err
@@ -929,6 +921,9 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 		})
 	}
 
+	if turnWriteErr == nil && persistErr == nil && status == "completed" {
+		s.linkTaskboardTurnDelivery(sessionID, turnID, envelope, delivery)
+	}
 	s.publishTurnCompletion(session, turnID, status, updatedAt, priorMessageCount, persistErr == nil, delivery)
 
 	return &SubmitResult{

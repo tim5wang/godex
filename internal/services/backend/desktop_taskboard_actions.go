@@ -148,10 +148,8 @@ func (e *TaskboardExecutor) startDesktopDispatch(ctx context.Context, session *s
 		return toolruntime.ToolResult{}, fmt.Errorf("%w: a completed dispatch preview from this turn is required", workcontext.ErrInvalid)
 	}
 	executionID := "exec-" + card.ID + "-" + ref
-	for _, execution := range card.Executions {
-		if execution.ID == executionID {
-			return desktopDispatchResult(card.ID, execution.ID, execution.SessionID, execution.Status), nil
-		}
+	if execution, found := findExecution(card, executionID); found {
+		return desktopDispatchResult(card.ID, execution), nil
 	}
 	plan, err := e.prepareDesktopDispatch(ctx, card)
 	if err != nil {
@@ -160,18 +158,25 @@ func (e *TaskboardExecutor) startDesktopDispatch(ctx context.Context, session *s
 	if ref != desktopDispatchPreviewRef(session.id, turnID, plan) {
 		return toolruntime.ToolResult{}, fmt.Errorf("%w: the dispatch changed since preview", taskboard.ErrVersionConflict)
 	}
-	id, childSession, err := e.executeDispatchPlan(ctx, card, plan, executionID, true)
+	execution, err := e.executeDispatchPlan(ctx, card, plan, executionID, true)
 	if err != nil {
 		return toolruntime.ToolResult{}, err
 	}
-	return desktopDispatchResult(card.ID, id, childSession, taskboard.ExecutionRunning), nil
+	return desktopDispatchResult(card.ID, execution), nil
 }
 
-func desktopDispatchResult(cardID, executionID, sessionID, status string) toolruntime.ToolResult {
+func desktopDispatchResult(cardID string, execution taskboard.Execution) toolruntime.ToolResult {
+	result := map[string]string{"card_id": cardID, "execution_id": execution.ID, "session_id": execution.SessionID, "status": execution.Status}
+	if execution.Host != nil && execution.Host.TurnID != "" {
+		result["turn_id"] = execution.Host.TurnID
+	}
+	if execution.DeliveryID != "" {
+		result["delivery_id"] = execution.DeliveryID
+	}
 	return toolruntime.ToolResult{
-		Structured: map[string]string{"card_id": cardID, "execution_id": executionID, "session_id": sessionID, "status": status},
+		Structured: result,
 		Metadata: map[string]any{toolruntime.TaskCapabilityReceiptDelivery: protocol.DeliveryRef{
-			Kind: "taskboard_execution", ResourceID: cardID, ID: executionID,
+			Kind: "taskboard_execution", ResourceID: cardID, ID: execution.ID,
 		}},
 	}
 }

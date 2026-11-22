@@ -9,7 +9,9 @@ import (
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
+	"github.com/tim5wang/godex/internal/platform/logger"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 )
 
@@ -55,7 +57,8 @@ func (e *TaskboardExecutor) Execute(ctx context.Context, card taskboard.Card) (s
 		return "", "", err
 	}
 	executionID := "exec-" + card.ID + "-" + e.service.now().Format("20060102150405.000")
-	return e.executeDispatchPlan(ctx, card, plan, executionID, false)
+	execution, err := e.executeDispatchPlan(ctx, card, plan, executionID, false)
+	return execution.ID, execution.SessionID, err
 }
 
 type taskboardDispatchPlan struct {
@@ -145,7 +148,7 @@ func (e *TaskboardExecutor) prepareDispatch(ctx context.Context, card taskboard.
 	}, nil
 }
 
-func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskboard.Card, plan taskboardDispatchPlan, executionID string, previewed bool) (string, string, error) {
+func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskboard.Card, plan taskboardDispatchPlan, executionID string, previewed bool) (taskboard.Execution, error) {
 	rootDir, templateID := plan.WorkDir, plan.TemplateID
 	workID, workScope := plan.desktopID, plan.scope
 	if workID != "" {
@@ -166,12 +169,35 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 
 	opened, err := e.service.OpenSession(ctx, locator)
 	if err != nil {
-		return "", "", fmt.Errorf("taskboard: 打开执行会话失败: %w", err)
+		return taskboard.Execution{}, fmt.Errorf("taskboard: 打开执行会话失败: %w", err)
 	}
 	sessionID := opened.SessionID
+	session, err := e.service.requireSessionFor(ctx, sessionID)
+	if err != nil {
+		return taskboard.Execution{}, err
+	}
+	var release func()
+	if previewed {
+		var acquired bool
+		release, acquired = session.tryAcquire()
+		if !acquired {
+			if current, err := e.ledger.GetCard(card.ID); err == nil {
+				if execution, found := findExecution(current, executionID); found {
+					return execution, nil
+				}
+			}
+			return taskboard.Execution{}, newSessionBusyError(sessionID)
+		}
+		defer func() {
+			if release != nil {
+				release()
+				e.service.startQueuedTurns(session)
+			}
+		}()
+	}
 	if workID != "" {
 		if _, err := plan.store.LinkSession(ctx, workScope, workID, workcontext.SessionLink{SessionID: sessionID, Topic: card.Title, Role: "worker"}); err != nil {
-			return "", "", fmt.Errorf("taskboard: bind execution to work desktop: %w", err)
+			return taskboard.Execution{}, fmt.Errorf("taskboard: bind execution to work desktop: %w", err)
 		}
 	}
 	// A card keeps one stable execution session. If PJM explicitly changes the
@@ -179,7 +205,7 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 	// session as well as persisting it in the locator.
 	if !previewed && templateID != "" && strings.TrimSpace(opened.Locator.Metadata["template"]) != templateID {
 		if err := e.service.ApplyTemplateToSession(sessionID, templateID); err != nil {
-			return "", "", fmt.Errorf("taskboard: apply agent template %q: %w", templateID, err)
+			return taskboard.Execution{}, fmt.Errorf("taskboard: apply agent template %q: %w", templateID, err)
 		}
 	}
 
@@ -189,40 +215,65 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 		Key:        "card-" + card.ID,
 		ProjectDir: rootDir,
 	}
+	execution := taskboard.Execution{ID: executionID, SessionID: sessionID, Status: taskboard.ExecutionRunning, Host: hostRef}
 	if previewed {
-		execution, replay, err := e.ledger.StartExecutionAtVersion(card.ID, executionID, sessionID, "taskboard", hostRef, plan.Version)
+		// Reserve the exact turn before committing the execution and before the
+		// worker can call the model. Queue items can be steered into other turns.
+		hostRef.TurnID = session.nextTurnID(e.service.now())
+		var replay bool
+		execution, replay, err = e.ledger.StartExecutionAtVersion(card.ID, executionID, sessionID, "taskboard", hostRef, plan.Version)
 		if err != nil {
 			if errors.Is(err, taskboard.ErrPathConflict) {
 				err = taskboard.ErrPathConflict
 			}
-			return "", "", err
+			return taskboard.Execution{}, err
 		}
 		if replay {
-			return execution.ID, execution.SessionID, nil
+			return execution, nil
 		}
 	} else if _, err := e.ledger.StartExecution(card.ID, executionID, sessionID, "taskboard", hostRef); err != nil {
-		return "", "", err
+		return taskboard.Execution{}, err
 	}
-	if sess, err := e.service.requireSession(sessionID); err == nil && sess.agent != nil {
+	if session.agent != nil {
 		if previewed && templateID != "" {
 			// Use the payload that matched the preview even if the registry changed
 			// during session open or the worker was already loaded at an older revision.
-			sess.applyTemplate(plan.template)
+			session.applyTemplate(plan.template)
 		}
 		// Keep the taskboard tool available on top of the template's exact set.
-		sess.agent.ActivateBundles("task_board")
+		session.agent.ActivateBundles("task_board")
 	}
 	envelope := message.NewRuntimeEnvelope(message.SourceBackground, sessionID, "taskboard", executionPrompt(card, rootDir), e.service.now(), map[string]string{
 		taskboardCardIDMetadataKey: card.ID,
 		taskboardTitleMetadataKey:  card.Title,
 	})
-	if _, err := e.service.SubmitAsync(ctx, sessionID, envelope, SubmitOptions{QueueMode: QueueModeFollowUp}); err != nil {
-		// The execution record is started by the timeout path; surface the
-		// delivery failure so the card does not silently hang.
-		_, _ = e.ledger.FinishExecution(card.ID, executionID, taskboard.ExecutionCancelled, "投递到会话失败")
-		return "", "", fmt.Errorf("taskboard: 投递执行任务到会话 %s 失败: %w", sessionID, err)
+	if previewed {
+		releaseTurn := release
+		release = nil // The async submit now owns the gate.
+		_, err = e.service.submitAsyncWithGate(context.Background(), session, envelope, releaseTurn, hostRef.TurnID)
+	} else {
+		_, err = e.service.SubmitAsync(ctx, sessionID, envelope, SubmitOptions{QueueMode: QueueModeFollowUp})
 	}
-	return executionID, sessionID, nil
+	if err != nil {
+		_, _ = e.ledger.FinishExecution(card.ID, executionID, taskboard.ExecutionCancelled, "投递到会话失败")
+		if previewed {
+			e.service.startQueuedTurns(session)
+		}
+		return taskboard.Execution{}, fmt.Errorf("taskboard: 投递执行任务到会话 %s 失败: %w", sessionID, err)
+	}
+	return execution, nil
+}
+
+func (s *Service) linkTaskboardTurnDelivery(sessionID, turnID string, envelope message.Envelope, delivery *events.TurnDelivery) {
+	cardID := envelope.Metadata[taskboardCardIDMetadataKey]
+	if cardID == "" || delivery == nil {
+		return
+	}
+	if ledger := s.TaskboardLedger(); ledger != nil {
+		if err := ledger.LinkExecutionDelivery(cardID, sessionID, turnID, delivery.ID); err != nil {
+			logger.Warnf("link taskboard delivery for %s/%s: %v", sessionID, turnID, err)
+		}
+	}
 }
 
 // projectRoot resolves the project's default root dir (its first work dir) for

@@ -109,7 +109,7 @@ func (s *Service) SubmitStepTask(ctx context.Context, sessionID string, envelope
 	}
 	envelope.Source = message.SourceStep
 	runCtx := context.WithValue(context.Background(), stepTaskPolicyKey{}, policy)
-	return s.submitAsyncWithGate(runCtx, session, envelope, release)
+	return s.submitAsyncWithGate(runCtx, session, envelope, release, "")
 }
 
 func (s *Service) prepareStepTaskPolicy(session *sessionState, opts StepTaskOptions) (stepTaskPolicy, error) {

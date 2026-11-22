@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tim5wang/godex/internal/core/conversation"
+	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 )
@@ -37,16 +38,13 @@ func (e *TaskboardExecutor) Observe(ctx context.Context, cardID, executionID str
 	if !ok {
 		return taskboard.ExecutionObservation{}, false, fmt.Errorf("taskboard: execution %s not found on card %s", executionID, cardID)
 	}
-	sessionID := ex.SessionID
-	if sessionID == "" && ex.Host != nil {
-		sessionID = ex.Host.SessionID
-	}
+	sessionID := executionSessionID(ex)
 	if sessionID == "" {
 		// No session recorded yet; nothing to observe.
 		return taskboard.ExecutionObservation{}, false, nil
 	}
 
-	snapshot, err := e.service.Snapshot(ctx, sessionID)
+	snapshot, err := e.executionSnapshot(ctx, sessionID, ex)
 	if err != nil {
 		// Session unavailable on disk / not loadable: the run cannot be live,
 		// so report it as not running without fabricating a stage.
@@ -74,6 +72,7 @@ const reconcileStallThreshold = 30 * time.Minute
 //     task where an active turn is still making progress);
 //   - otherwise writes the observation snapshot back so the board shows where
 //     the run is (thinking / tool call / waiting approval);
+//   - repairs missing links to persisted deliveries from reserved dispatch turns;
 //   - additionally flags card-level ledger inconsistencies that are not running
 //     zombies but leave the board ambiguous (G4, e.g. in_progress with holder
 //     residue but no running execution).
@@ -86,21 +85,36 @@ func (e *TaskboardExecutor) Reconcile(ctx context.Context) (taskboard.ReconcileR
 	started := e.service.now()
 	report := taskboard.ReconcileReport{StartedAt: started}
 	for _, card := range e.ledger.ListCards(taskboard.CardFilter{}) {
-		// ---- Pass 1: running executions (observe / finalize / stall) ----
-		for i := range card.Executions {
-			ex := &card.Executions[i]
-			if ex.Status != taskboard.ExecutionRunning {
+		// ---- Pass 1: running executions and missing delivery links ----
+		for _, ex := range card.Executions {
+			running := ex.Status == taskboard.ExecutionRunning
+			needsDelivery := ex.Host != nil && ex.Host.TurnID != "" && ex.DeliveryID == "" &&
+				(running || ex.Status == taskboard.ExecutionCompleted)
+			if !running && !needsDelivery {
 				continue
 			}
-			report.Scanned++
-			sessionID := executionSessionID(card, *ex)
+			if running {
+				report.Scanned++
+			}
+			sessionID := executionSessionID(ex)
 			if sessionID == "" {
 				continue
 			}
-			snapshot, err := e.service.Snapshot(ctx, sessionID)
+			snapshot, err := e.executionSnapshot(ctx, sessionID, ex)
 			if err != nil {
 				// Not loadable = the persisted session is gone; leave it to a
 				// repair/cleanup step rather than auto-finalizing on a guess.
+				continue
+			}
+			completed := ex.Host != nil && ex.Host.TurnID != "" && len(snapshot.Turns) == 1 && snapshot.Turns[0].Status == "completed"
+			if completed && needsDelivery {
+				if delivery := snapshot.Turns[0].Delivery; delivery != nil {
+					if err := e.ledger.LinkExecutionDelivery(card.ID, sessionID, ex.Host.TurnID, delivery.ID); err != nil {
+						return report, err
+					}
+				}
+			}
+			if !running {
 				continue
 			}
 			obs, live := observeFromSnapshot(snapshot)
@@ -128,7 +142,7 @@ func (e *TaskboardExecutor) Reconcile(ctx context.Context) (taskboard.ReconcileR
 					report.Finalized++
 					result.Action = taskboard.ActionFinalized
 				}
-			} else if !live && e.isStalled(ex, snapshot) {
+			} else if !live && obs.Stage != taskboard.StageWaitingApproval && e.isStalled(&ex, snapshot) {
 				result.Stall = true
 				result.StallReason = "idle_no_progress"
 				result.Action = taskboard.ActionStalled
@@ -196,7 +210,7 @@ func (e *TaskboardExecutor) isStalled(ex *taskboard.Execution, snapshot Snapshot
 
 // executionSessionID resolves the observe-able session for an execution (the
 // isolated execution session, falling back to the host session).
-func executionSessionID(card taskboard.Card, ex taskboard.Execution) string {
+func executionSessionID(ex taskboard.Execution) string {
 	if ex.SessionID != "" {
 		return ex.SessionID
 	}
@@ -204,6 +218,53 @@ func executionSessionID(card taskboard.Card, ex taskboard.Execution) string {
 		return ex.Host.SessionID
 	}
 	return ""
+}
+
+// executionSnapshot projects the session onto the reserved dispatch turn.
+// Recovery reads the durable snapshot without opening or resuming the session.
+func (e *TaskboardExecutor) executionSnapshot(ctx context.Context, sessionID string, ex taskboard.Execution) (Snapshot, error) {
+	if ex.Host == nil || ex.Host.TurnID == "" {
+		return e.service.Snapshot(ctx, sessionID)
+	}
+	turnID := ex.Host.TurnID
+	var snapshot Snapshot
+	var turn TurnRecord
+	session, err := e.service.requireSessionFor(ctx, sessionID)
+	if err == nil {
+		session.mu.RLock()
+		if session.active != nil && session.active.id == turnID {
+			snapshot.ActiveTurnID = turnID
+			snapshot.ActivePhase = session.active.phase
+		}
+		session.mu.RUnlock()
+		turn, _ = session.turnRecordByID(turnID)
+	}
+	// A live completion can be visible just before its checkpoint is saved.
+	// Only a persisted completion may repair a missing ledger reference.
+	if err != nil || (turn.Status == "completed" && ex.DeliveryID == "") {
+		e.service.configMu.RLock()
+		stored, err := e.service.readSessionForOpen(sessionID)
+		e.service.configMu.RUnlock()
+		if err != nil {
+			return Snapshot{}, err
+		}
+		if stored.Manifest == nil {
+			return Snapshot{}, newSessionNotFoundError(sessionID)
+		}
+		if owner, ok := memory.OwnerFromContext(ctx); ok {
+			if _, err := resolveSessionMemoryOwner(sessionID, stored.Manifest, []memory.Owner{owner}); err != nil {
+				return Snapshot{}, err
+			}
+		}
+		turn = TurnRecord{}
+		if index := turnRecordIndex(stored.Turns, turnID); index >= 0 {
+			turn = stored.Turns[index]
+		}
+	}
+	if turn.ID != "" {
+		snapshot.Turns = []TurnRecord{turn}
+	}
+	return snapshot, nil
 }
 
 // lastTurnUpdatedAt returns the most recent turn update time, or the zero time
@@ -236,10 +297,7 @@ func (e *TaskboardExecutor) Recover(ctx context.Context, cardID, executionID, te
 	if !ok {
 		return "", fmt.Errorf("taskboard: execution %s not found on card %s", executionID, cardID)
 	}
-	sessionID := ex.SessionID
-	if sessionID == "" && ex.Host != nil {
-		sessionID = ex.Host.SessionID
-	}
+	sessionID := executionSessionID(ex)
 	if sessionID == "" {
 		return "", fmt.Errorf("taskboard: execution %s has no session to recover", executionID)
 	}
@@ -271,10 +329,10 @@ func (e *TaskboardExecutor) Retry(ctx context.Context, cardID, executionID strin
 	if !ok {
 		return "", fmt.Errorf("taskboard: execution %s not found on card %s", executionID, cardID)
 	}
-	sessionID := ex.SessionID
-	if sessionID == "" && ex.Host != nil {
-		sessionID = ex.Host.SessionID
+	if ex.Host != nil && ex.Host.TurnID != "" {
+		return "", fmt.Errorf("taskboard: preview and dispatch card %s again to create a new execution attempt", cardID)
 	}
+	sessionID := executionSessionID(ex)
 	if sessionID == "" {
 		return "", fmt.Errorf("taskboard: execution %s has no session to retry", executionID)
 	}
@@ -341,6 +399,9 @@ func observeFromSnapshot(snapshot Snapshot) (taskboard.ExecutionObservation, boo
 			obs.LastError = strings.TrimSpace(last.Error)
 		}
 		status := strings.TrimSpace(last.Status)
+		if status == "pending_approval" {
+			obs.Stage = taskboard.StageWaitingApproval
+		}
 		if obs.ErrorType == "" && status == "error" {
 			obs.ErrorType = classifyExecutionError(obs, last)
 			if obs.Stage == "" {

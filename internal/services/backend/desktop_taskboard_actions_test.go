@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tim5wang/godex/internal/agent"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/conversation"
+	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/message"
@@ -113,12 +117,6 @@ func TestDesktopTaskboardComposesReadPreviewAndIdempotentStart(t *testing.T) {
 	if output := capabilityToolOutput(t, snapshot, "legacy-card-list", false); !strings.Contains(output, cardID) || strings.Contains(output, foreign.ID) {
 		t.Fatalf("reactivated board crossed the desktop boundary: %q", output)
 	}
-	if output := capabilityToolOutput(t, snapshot, "start-7", false); output == "" {
-		t.Fatal("first dispatch had no output")
-	}
-	if output := capabilityToolOutput(t, snapshot, "start-8", false); output == "" {
-		t.Fatal("dispatch replay had no output")
-	}
 	first, replay := capabilities.Receipts[2], capabilities.Receipts[3]
 	if first.Delivery.Kind != "taskboard_execution" || first.Delivery != replay.Delivery {
 		t.Fatalf("dispatch replay receipts differ: %+v, %+v", first, replay)
@@ -127,14 +125,137 @@ func TestDesktopTaskboardComposesReadPreviewAndIdempotentStart(t *testing.T) {
 	if err != nil || len(card.Executions) != 1 || card.Executions[0].ID != first.Delivery.ID {
 		t.Fatalf("dispatch created multiple executions: %+v, %v", card.Executions, err)
 	}
-	workerID := card.Executions[0].SessionID
+	execution := card.Executions[0]
+	workerID := execution.SessionID
+	if execution.Host == nil || execution.Host.TurnID == "" {
+		t.Fatalf("dispatch did not reserve a turn: %+v", execution)
+	}
+	for _, call := range []string{"start-7", "start-8"} {
+		var receipt map[string]string
+		output := capabilityToolOutput(t, snapshot, call, false)
+		if err := json.Unmarshal([]byte(output), &receipt); err != nil || receipt["turn_id"] != execution.Host.TurnID {
+			t.Fatalf("dispatch receipt %s = %q, %v", call, output, err)
+		}
+	}
 	waitForBackendSnapshot(t, service, workerID, func(s Snapshot) bool { return !s.Running })
+	card, err = service.TaskboardLedger().GetCard(cardID)
+	if err != nil || card.Executions[0].DeliveryID != execution.Host.TurnID+":delivery" || card.Status != taskboard.StatusInProgress {
+		t.Fatalf("worker delivery or review state = %+v, %v", card, err)
+	}
 	store, err := service.WorkContexts()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if role, err := store.SessionRole(ctx, scope, desktop.ID, workerID); err != nil || role != "worker" {
 		t.Fatalf("execution session role = %q, %v", role, err)
+	}
+}
+
+func TestDesktopTaskboardReconcileRepairsPersistedDelivery(t *testing.T) {
+	for _, store := range []string{"json", "sqlite"} {
+		t.Run(store, func(t *testing.T) {
+			cfg := newTestConfig(t)
+			cfg.Storage.SessionBackend = store
+			cfg.Storage.SQLitePath = filepath.Join(cfg.StateDir, "session-store.sqlite")
+			workerStarted := make(chan struct{}, 1)
+			workerRelease := make(chan struct{})
+			defer func() {
+				if workerRelease != nil {
+					close(workerRelease)
+				}
+			}()
+			caller := &stubCaller{started: workerStarted, block: workerRelease, responses: []protocol.Response{
+				{Content: []protocol.Block{protocol.TextBlock("The original worker delivery.")}},
+				{Content: []protocol.Block{protocol.TextBlock("An unrelated follow-up delivery.")}},
+			}}
+			service := newTestService(cfg, caller)
+			ctx, desktop, _ := taskCapabilityDesktop(t, service)
+			scope := workcontext.Scope{TenantID: "tenant", OwnerID: "owner"}
+			task, err := service.DelegateWork(ctx, scope, desktop.ID, WorkDelegationInput{
+				RequestID: "reconcile-delivery", Title: "Check evidence", Acceptance: []string{"Report the result"}, TemplateID: "minimal",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger := service.TaskboardLedger()
+			executor := NewTaskboardExecutor(service, ledger)
+			plan, err := executor.prepareDesktopDispatch(ctx, task.Card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			execution, err := executor.executeDispatchPlan(ctx, task.Card, plan, "original-dispatch", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-workerStarted:
+			case <-time.After(3 * time.Second):
+				t.Fatal("worker failed to start")
+			}
+			replayed, err := executor.executeDispatchPlan(ctx, task.Card, plan, execution.ID, true)
+			if err != nil || replayed.ID != execution.ID || replayed.Host == nil || replayed.Host.TurnID != execution.Host.TurnID {
+				t.Fatalf("busy worker replay = %+v, %v", replayed, err)
+			}
+			if _, err := executor.executeDispatchPlan(ctx, task.Card, plan, "other-dispatch", true); !errors.Is(err, ErrSessionBusy) {
+				t.Fatalf("busy worker accepted a new dispatch: %v", err)
+			}
+			card, err := ledger.GetCard(task.Card.ID)
+			if err != nil || len(card.Executions) != 1 {
+				t.Fatalf("busy worker changed execution count: %+v, %v", card.Executions, err)
+			}
+			if _, err := ledger.MoveCard(card.ID, card.Version, taskboard.StatusInReview, execution.SessionID); err != nil {
+				t.Fatal(err)
+			}
+			// Fail only the ledger write after the worker's session has saved its delivery.
+			blocker := filepath.Join(cfg.StateDir, "taskboard", "ledger.json.tmp")
+			if err := os.Mkdir(blocker, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			close(workerRelease)
+			workerRelease = nil
+			waitForBackendSnapshot(t, service, execution.SessionID, func(s Snapshot) bool { return !s.Running })
+			if err := os.Remove(blocker); err != nil {
+				t.Fatal(err)
+			}
+			card, err = ledger.GetCard(card.ID)
+			if err != nil || card.Executions[0].DeliveryID != "" {
+				t.Fatalf("failed receipt write left ledger changed: %+v, %v", card.Executions, err)
+			}
+			followUp, err := service.SubmitAsync(ctx, execution.SessionID, message.NewRuntimeEnvelope(message.SourceBackground,
+				execution.SessionID, "operator", "Unrelated follow-up.", time.Now(), map[string]string{taskboardCardIDMetadataKey: card.ID}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot := waitForBackendSnapshot(t, service, execution.SessionID, func(s Snapshot) bool { return !s.Running })
+			if followUp.TurnID == execution.Host.TurnID || turnRecordByID(snapshot.Turns, followUp.TurnID).Delivery == nil {
+				t.Fatalf("follow-up did not produce a distinct delivery: %+v", followUp)
+			}
+
+			restarted := newTestService(cfg, &stubCaller{})
+			ledger = restarted.TaskboardLedger()
+			executor = NewTaskboardExecutor(restarted, ledger)
+			foreign := memory.WithOwner(ctx, memory.Owner{TenantID: "tenant", UserID: "other"})
+			if _, err := executor.Reconcile(foreign); err != nil {
+				t.Fatal(err)
+			}
+			card, err = ledger.GetCard(card.ID)
+			if err != nil || card.Executions[0].DeliveryID != "" {
+				t.Fatalf("foreign reconciliation linked a delivery: %+v, %v", card.Executions, err)
+			}
+			for i := 0; i < 2; i++ {
+				if _, err := executor.Reconcile(ctx); err != nil {
+					t.Fatal(err)
+				}
+				recovered, err := ledger.GetCard(card.ID)
+				if err != nil || recovered.Executions[0].DeliveryID != execution.Host.TurnID+":delivery" ||
+					recovered.Status != taskboard.StatusInReview || recovered.Version != card.Version+1 {
+					t.Fatalf("reconcile %d linked the wrong delivery or changed review state: %+v, %v", i, recovered, err)
+				}
+			}
+			if _, err := restarted.Snapshot(ctx, execution.SessionID); !errors.Is(err, ErrSessionNotFound) {
+				t.Fatalf("reconciliation opened the worker session: %v", err)
+			}
+		})
 	}
 }
 
@@ -238,11 +359,11 @@ func TestDesktopTaskboardDispatchBindsThePreviewedTemplateRevision(t *testing.T)
 	}
 
 	// Exercise a registry change after validation and before opening the worker.
-	_, workerID, err := executor.executeDispatchPlan(ctx, card, plan, "validated-template", true)
+	execution, err := executor.executeDispatchPlan(ctx, card, plan, "validated-template", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot := waitForBackendSnapshot(t, service, workerID, func(s Snapshot) bool { return !s.Running })
+	snapshot := waitForBackendSnapshot(t, service, execution.SessionID, func(s Snapshot) bool { return !s.Running })
 	active := snapshot.ToolCatalog.ActiveTools
 	if !slices.Contains(active, "read_file") || slices.Contains(active, "find") {
 		t.Fatalf("worker did not use the validated revision: %v", active)

@@ -416,6 +416,7 @@ func (l *Ledger) ListCards(filter CardFilter) []Card {
 		if filter.Urgency != "" && card.Urgency != filter.Urgency {
 			continue
 		}
+		card.Executions = slices.Clone(card.Executions)
 		out = append(out, card)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -1054,6 +1055,38 @@ func versionForExecution(l *Ledger, cardID string) int {
 		return card.Version
 	}
 	return -1
+}
+
+// LinkExecutionDelivery records a successful delivery for the exact host turn.
+// Replaying a receipt is safe, including after the card has gone to review.
+func (l *Ledger) LinkExecutionDelivery(cardID, sessionID, turnID, deliveryID string) error {
+	if sessionID == "" || turnID == "" || deliveryID == "" {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	card, err := l.findCardLocked(cardID)
+	if err != nil || card.Deleted {
+		return nil
+	}
+	for i, execution := range card.Executions {
+		if execution.Host == nil || execution.Host.SessionID != sessionID || execution.Host.TurnID != turnID ||
+			execution.SessionID != sessionID || execution.DeliveryID != "" ||
+			(execution.Status != ExecutionRunning && execution.Status != ExecutionCompleted) {
+			continue
+		}
+		previous := *card
+		_, err := l.mutateCard(cardID, card.Version, "taskboard", func(card *Card) error {
+			card.Executions = slices.Clone(card.Executions)
+			card.Executions[i].DeliveryID = deliveryID
+			return nil
+		})
+		if err != nil {
+			*card = previous
+		}
+		return err
+	}
+	return nil
 }
 
 // SetExecutionJobSession records the isolated execution session's own id

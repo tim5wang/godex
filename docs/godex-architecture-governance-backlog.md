@@ -142,12 +142,14 @@
 ### C01 最终交付与事件投影 · M
 
 - [ ] 在 `internal/domain/events`、`backend/turn.go`、`httpapi` 及 Web timeline adapter 添加可持久化的 delivery 记录及兼容投影。先用现有文本、工具、审批、附件和错误事件派生，逐步让 Harness 显式发出完成项。按事件类型和入口权限投影，内部诊断通过单独授权的调试入口读取。
+- [x] 把 Cron 和 Heartbeat 的交付文本选择收口到 `internal/domain/events`，两者从同一个事件转译提取正文和记账尾注，复用原有回归用例。
 - 验收流式、重连和刷新选中同一最终交付，最后一个工具调用或短尾注不会替换正文，老数据还能展示。失败保留具体阻塞和现成产物。B01、A02 通过后开工。回退为现有 timeline 展示，并保留可忽略的扩展事件。
 
 ### R01 性能 fixture 和前缀收敛 · M
 
 - [ ] 以 A03 的捕获和 `agent/context.go`、`system_prompt_dynamic.go`、`cache_stats.go` 为起点，固定 section/schema 顺序，对每次变化标记原因。把按轮变化且语义允许的内容放入动态尾部，减少 Tool/Skill catalog 重复说明。保持 compaction 和模型输入语义。
 - 验收 stable fixture 连续 20 轮的稳定前缀相同，重放不改变序列化顺序，角色/工具可用性变化有明确指纹。B03 接入后测 1 次按动作加载与回收。初始目标为有代表性的 fixture 中工具 schema 与 catalog token 合计中位数下降至少 25%，无授权误回归，任务通过率不降。真实缓存 hit rate 按 Provider 单独比较。回退用旧上下文组装器或关闭单项节策略。
+- [x] 首轮收敛把提示中的 bundle 目录缩为名称，详细说明保留在 `tool_exchange`。A03 回环 fixture 增加 20 轮连续前缀断言和工具目录估算。56 个请求的目录中位数由 517 降至 343，schema 与工具目录合计由 6,099 降至 5,925，下降 2.9%。后续按真实模型任务与 Provider 用量继续验证。
 
 ### R02 场景化回复和渠道适配 · M
 

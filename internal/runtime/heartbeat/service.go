@@ -594,33 +594,21 @@ func (s *Service) ruleLocator(rule Rule, runID string) rtbackend.SessionLocator 
 }
 
 type replyPlanCollector struct {
-	// text picks what the delivery carries: the conclusion, not the concatenation
-	// of every checklist narration line (see channels.ReplyTextAssembler).
-	text      channels.ReplyTextAssembler
+	text      events.ReplyTextAssembler
 	notices   []string
 	tools     []channels.ReplyTool
 	artifacts []channels.ReplyArtifact
 }
 
 func (c *replyPlanCollector) Emit(event events.Event) {
+	c.text.Observe(event)
 	switch event.Type {
-	case events.EventAssistantTextDelta:
-		if payload, ok := event.Payload.(events.TextPayload); ok {
-			c.text.Streamed(payload.Text)
-		}
-	case events.EventAssistantMessageComplete:
-		if payload, ok := event.Payload.(events.TextPayload); ok {
-			c.text.Completed(payload.Text)
-		}
 	case events.EventWarningRaised, events.EventErrorRaised:
 		if payload, ok := event.Payload.(events.NoticePayload); ok && strings.TrimSpace(payload.Message) != "" {
 			c.notices = append(c.notices, strings.TrimSpace(payload.Message))
 		}
 	case events.EventToolCallFinished:
 		if payload, ok := event.Payload.(events.ToolCallPayload); ok {
-			if channels.IsLedgerRecordingTool(payload.Name, payload.Input) && strings.TrimSpace(payload.Error) == "" {
-				c.text.RecordingToolCalled()
-			}
 			c.tools = append(c.tools, channels.ReplyTool{
 				ID:     payload.ID,
 				Name:   payload.Name,

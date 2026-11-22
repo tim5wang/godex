@@ -1,11 +1,11 @@
-package channels
+package events
 
 import (
 	"strings"
 	"unicode/utf8"
 )
 
-// ReplyTextAssembler chooses the text a scheduled or heartbeat delivery carries.
+// ReplyTextAssembler chooses the answer a turn delivers.
 //
 // Two naive options are both wrong:
 //   - concatenating every streamed delta ships the whole "let me check…" narration
@@ -22,6 +22,25 @@ type ReplyTextAssembler struct {
 	// recording is set when a recording call lands between messages, which is
 	// what makes a following short line a closing note rather than the answer.
 	recording bool
+}
+
+// Observe consumes the runtime events that affect the delivered text.
+func (a *ReplyTextAssembler) Observe(event Event) {
+	switch event.Type {
+	case EventAssistantTextDelta:
+		if payload, ok := event.Payload.(TextPayload); ok {
+			a.Streamed(payload.Text)
+		}
+	case EventAssistantMessageComplete:
+		if payload, ok := event.Payload.(TextPayload); ok {
+			a.Completed(payload.Text)
+		}
+	case EventToolCallFinished:
+		if payload, ok := event.Payload.(ToolCallPayload); ok && strings.TrimSpace(payload.Error) == "" &&
+			IsLedgerRecordingTool(payload.Name, payload.Input) {
+			a.RecordingToolCalled()
+		}
+	}
 }
 
 // Streamed records one assistant text delta (fallback only).

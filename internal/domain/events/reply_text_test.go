@@ -1,4 +1,4 @@
-package channels
+package events
 
 import "testing"
 
@@ -18,9 +18,11 @@ func TestReplyTextAssemblerDeliversAnswerNotNarration(t *testing.T) {
 func TestReplyTextAssemblerKeepsReportWhenWrapUpFollowsRecording(t *testing.T) {
 	report := "Board sweep finished: 2 cards in review, 1 blocked on credentials, no new failures."
 	var a ReplyTextAssembler
-	a.Completed(report)
-	a.RecordingToolCalled()
-	a.Completed("已记录，无新请求。")
+	a.Observe(Event{Type: EventAssistantMessageComplete, Payload: TextPayload{Text: report}})
+	a.Observe(Event{Type: EventToolCallFinished, Payload: ToolCallPayload{
+		Name: "work_context", Input: map[string]any{"action": "checkpoint"},
+	}})
+	a.Observe(Event{Type: EventAssistantMessageComplete, Payload: TextPayload{Text: "已记录，无新请求。"}})
 
 	got := a.Text()
 	if len(got) < len(report) || got[:len(report)] != report {

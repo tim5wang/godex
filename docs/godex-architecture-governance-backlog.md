@@ -76,15 +76,18 @@
 - [ ] 在 `internal/core/identity`、`internal/runtime/httpapi` 和 `backend` 定义源自可信上下文的 Actor、Action、Resource、Revision、Decision。首版注册桌面架构读取、预览、提交、撤回，贯穿 HTTP 与模型调用。命令提交验证预览绑定、当前 ACL、版本和幂等键。
 - 验收同会话分别用 owner、同租户其他用户、跨租户、只读设备、lead、worker、过期 grant、错误 node 模拟。不同入口响应语义一致。拒绝后数据库、日志和事件无非预期副作用。运行 `go test ./internal/core/identity ./internal/runtime/httpapi ./internal/services/backend -count=1`。回退关闭新动作注册，旧 HTTP 写路由继续可用。
 
-### B03 会话 Overlay 和按动作投影 · M
+### B03 任务内能力选择和按动作投影 · L
 
-- [ ] 在 `agent/session_template.go`、`toolruntime`、`tools/tool_exchange.go` 和 `backend` 复用现有激活能力。先在 fake caller 上实现“发现 → 获取短 schema → 执行 → 按 TTL 回收”。写入覆盖项、当前版本、来源、有效期与审计引用。解析时保留模板 exact 集和旧 `tool_exchange` 行为。
-- 验收模板未许可不显示或执行目标能力。同一会话可启用、禁用、撤销、重开后恢复；另一会话不继承。加载一项时仅对应 schema 进入模型请求。现有 Job/Taskboard 的直接激活路径有针对性覆盖，进入新操作的执行时鉴权不因旧激活方式改变。测试 `go test ./internal/toolruntime ./internal/tools ./internal/agent/... ./internal/services/backend -count=1`。回退禁用投影，将旧 bundle 恢复为来源。
+- [ ] **B03a** 从 `backend.startUserTurnLocked`、现有 SessionContext 和模板生成任务内的可选能力视图。先使用现有 turn ID，后台任务关联实际 job。保留模板 exact 集、Agent Step key overlay 和 step narrowing 语义。记录本轮有效版本、作用范围、预算及授权来源。
+- [ ] **B03b** 在 `toolruntime`、`tools/tool_exchange.go` 和 `agent/context.go` 实现最小描述检索、具体动作 schema 装载和任务结束释放。视图过滤权限与可用性，schema 只投影当前所需动作。已生成工具请求到执行时仍验权。现有 Job/Taskboard 直接激活路径纳入回归。
+- [ ] **B03c** 提供只读执行摘要及撤销路径。记录选中动作、权限与成本、等待原因和产物引用。在现有 turn 事件或快照呈现，Web 与 TUI 可查看。执行恢复按原有 turn/job 和回执，撤销由当前授权覆盖，任务临时能力不随 Session 默认继承。
+- 验收用 fake caller 分别运行简单任务、同轮组合两种能力、并发撤销、额度耗尽和重开恢复。第二任务不继承首个任务的临时能力，下一请求没有多余 schema。测试 `go test ./internal/toolruntime ./internal/tools ./internal/agent/... ./internal/services/backend -count=1`。回退禁用任务能力视图与投影，将旧 bundle 恢复为模型请求来源。 [对话级运行时编排](./conversation-runtime-orchestration.md)
 
-### B04 工作桌面架构操作纵切 · M
+### B04 自主发现桌面能力并交付架构草稿 · L
 
-- [ ] 在 `core/workcontext/architecture.go` 和 `routes_work_contexts.go` 接 B02/B03。把 PUT 请求转接到同一服务并保持响应形状。给 Web 和新客户端加 `If-Match` 或等价字段，连同 Agent 写入一起进行原子版本比较。旧客户端的无条件 PUT 兼容只在过渡期开放，并单独计量。保存可定位 revision 和撤回补偿，复用现有架构节点校验。
-- 验收 Agent 只在当前授权桌面做读取、预览和更新。Web 刷新显示同一 revision。并行编辑会有一方看到冲突，旧版本可通过一次补偿恢复，journal 重放仍能定位修改。运行 `go test ./internal/core/workcontext ./internal/services/backend ./internal/runtime/httpapi -count=1` 和 `cd ui/web && corepack pnpm exec playwright test e2e/work-desktop.spec.ts`。回退保留旧读写格式和已写 revision，撤下新工具入口。
+- [ ] **B04a** 在当前桌面注册按需读取和生成图草稿的能力。复用现有架构模型及附件/产物引用，先走单 Agent。测试入口只提供用户目标、范围和证据约束，核对模型自行选择读能力和交付能力、组织结果与回收 schema。
+- [ ] **B04b** 在 `core/workcontext/architecture.go` 和 `routes_work_contexts.go` 接 B02/B03。注册正式修改的预览、提交和补偿。将旧 PUT 转到同一服务并保持响应形状。给 Web 和新客户端加 `If-Match` 或等价字段，连同 Agent 写入一起进行原子版本比较。旧客户端的无条件 PUT 兼容只在过渡期开放，并单独计量。
+- 验收最初指令无工具名或步骤，Agent 自选能力并交付草稿。用真实模型复验有干扰候选、主选能力不可用和替代交付三种输入，按结果和边界判定。用户授权范围内直接执行，需加授权的正式修改只暂停该动作。错版本保留草稿，重复提交可查回执，正式变更可以补偿。运行 `go test ./internal/core/workcontext ./internal/services/backend ./internal/runtime/httpapi -count=1` 和 `cd ui/web && corepack pnpm exec playwright test e2e/work-desktop.spec.ts`。回退保留旧读写格式和已写 revision，撤下新工具入口。
 
 ### B05 扩展治理动作 · L
 
@@ -123,8 +126,8 @@
 
 ### C03 单次可恢复委派 · M
 
-- [ ] 在 `workerruntime/types.go`、本地实现、 `backend/taskboard_executor.go` 和 WorkContext 委派处先做一条稳定的 `context → card → execution → session/job → delivery` 路径。沿现有 durable store 加幂等请求、attempt、取消/预算和回执处理。选择 Taskboard 执行器作为首接入端，现有 worker sessions 兼容。
-- 验收重复触发只有一个有效执行，进程崩溃后找到已完成的回执，取消后迟到结果不能推进状态，同一工作区冲突可见，人工验收后才完成卡片。 `go test ./internal/workerruntime ./internal/plugins/taskboard ./internal/services/backend ./internal/agent -count=1` 加定向 race。依赖 B02/B06/C01，可和 R02 并行。回退关闭新适配，保留已落账 job/执行引用。
+- [ ] 在 `workerruntime/types.go`、本地实现、`backend/taskboard_executor.go` 和 WorkContext 委派处先做一条稳定的 `context → card → execution → session/job → delivery` 路径。把已受权的只读 worker 放入 B03 可选能力视图，主 Agent 可自行选择直接处理或派工。向 worker 传更窄的资源和预算，沿现有 durable store 记录幂等请求、attempt、取消和回执。
+- 验收同一架构草稿场景覆盖容易与可并行两种输入。前者就地完成，后者在已授权范围内验证一次并行派工。重复触发只有一个有效执行，进程崩溃后找到已完成回执，权限撤销或取消后迟到结果不能推进状态，人工验收后才完成卡片。 `go test ./internal/workerruntime ./internal/plugins/taskboard ./internal/services/backend ./internal/agent -count=1` 加定向 race。依赖 B02/B03/B04/B06/C01，可和 R02 并行。回退关闭新适配，保留已落账 job/执行引用。
 
 ### C04 具名数字员工 MVP · M
 
@@ -134,6 +137,7 @@
 ### C05 FlowSession 与 LongTask 接收统一交付 · M
 
 - [ ] 先将 `flow_session_runtime.go` 映射到 C01/C03 的执行引用与取消结果，再按同一记录接 LongTask。优先保留各自业务状态与 scheduler。引入公共预算计量和可恢复结果查看。
+- [ ] 将一个版本固定且输入、权限、执行预算可校验的已有 FlowRun 加入 B03 的能力视图，验证 Agent 能按任务调用并用回执继续交付。现有 FlowRun 支持的审批、取消与恢复可从父会话定位。
 - 验收复用 `TestFlowSessionLLMResultBeforeCheckpointReplaysAfterRestart`、`TestFlowSessionTurnInterruptSkipsOldWorkAndFencesLateResult` 和 `TestFlowSessionServiceSideEffectReplayUsesStableIdempotencyKey`。断线、重复提交、过期 worker 通过，主 Agent 使用持久链接查看子任务证据。回退维持原本调度路径与事件格式。
 
 ### C06 数字员工试点的注意力和并发评估 · M
@@ -196,7 +200,7 @@
 
 | 场景 | 关键断言 | 最迟验收 |
 | --- | --- | --- |
-| 控制桌面 | owner 利用 TUI 请求更新桌面架构，模型仅加载需要的 schema，Web 展示预览和结果，能按 revision 回退。第二用户无法读取或写入。 | M1 |
+| 对话编排 | owner 在 TUI 提出架构草稿目标，Agent 自行组合桌面读取与交付，Web 展示证据和用过的能力。正式提交按授权和 revision 执行，第二用户无法访问，结束后临时能力释放。 | M1 |
 | 双端交付 | Web 从活跃 turn 断线后继续，Wear 看到同一交付的有界摘要。失败、审批、最终答案和产物各有可定位状态。 | M2 |
 | 并行委派 | 先重试同一个请求，再中止节点并恢复。工作目录与预算隔离，迟到结果不覆盖新 attempt，用户可以验收有证据的成果。 | M2/M3 |
 | 记忆迁移 | 候选、失效、已审和 scoped 数据按原权限读，影子不影响正式状态，迁移后跨用户或桌面的引用无泄漏，回退可验证。 | M3 |

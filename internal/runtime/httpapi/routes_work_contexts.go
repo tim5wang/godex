@@ -18,7 +18,7 @@ import (
 // It does not accidentally give relay-only tenant accounts center execution.
 func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, protected func(http.Handler) http.Handler) {
 	gated := requireCenterExecution(protected)
-	handle := func(pattern string, fn func(*http.Request, *workcontext.Store, workcontext.Scope) (any, error)) {
+	handle := func(pattern string, fn workContextRoute) {
 		mux.Handle(pattern, gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			principal, ok := PrincipalFromContext(r.Context())
 			if !ok || !principal.Valid() {
@@ -41,6 +41,8 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 				switch {
 				case errors.Is(err, workcontext.ErrNotFound), errors.Is(err, taskboard.ErrCardNotFound):
 					status = http.StatusNotFound
+				case errors.Is(err, workcontext.ErrArchitectureDenied):
+					status = http.StatusForbidden
 				case errors.Is(err, workcontext.ErrConflict), errors.Is(err, workcontext.ErrArchived), errors.Is(err, taskboard.ErrVersionConflict):
 					status = http.StatusConflict
 				case errors.Is(err, workcontext.ErrInvalid):
@@ -55,6 +57,7 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 	registerMemoryEntityRoutes(handle)
 	id := func(r *http.Request) string { return strings.TrimSpace(r.PathValue("id")) }
 	invalidJSON := func(err error) error { return fmt.Errorf("%w: %v", workcontext.ErrInvalid, err) }
+	registerWorkArchitectureRoutes(handle, service, invalidJSON)
 	handle("GET /v1/work-contexts", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		return s.List(r.Context(), scope)
 	})
@@ -256,18 +259,6 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 	// Plan items: a table, so each row is editable in place and queryable.
 	handle("GET /v1/work-contexts/{id}/todos", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		return s.ListTodos(r.Context(), scope, id(r))
-	})
-	handle("GET /v1/work-contexts/{id}/architecture", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
-		return s.GetArchitecture(r.Context(), scope, id(r))
-	})
-	// PUT, not PATCH: an architecture is one document (see workcontext.Architecture), so
-	// the whole tree is replaced and validated as a unit.
-	handle("PUT /v1/work-contexts/{id}/architecture", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
-		var input workcontext.Architecture
-		if err := decodeJSON(r, &input); err != nil {
-			return nil, invalidJSON(err)
-		}
-		return s.SaveArchitecture(r.Context(), scope, id(r), input)
 	})
 	handle("POST /v1/work-contexts/{id}/todos", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		var input workcontext.TodoInput

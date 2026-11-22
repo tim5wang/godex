@@ -295,6 +295,9 @@ func (a *Agent) registerToolsWith(handler *tools.ToolHandler) {
 	if a.workContextTool != nil {
 		a.registerToolTo(handler, a.workContextTool, tools.ToolMeta{Bundle: bundleWorkContext, DefaultActive: true, Summary: "current desktop work state and evidence-backed memory"})
 	}
+	if a.workArchitectureTool != nil {
+		a.registerToolTo(handler, a.workArchitectureTool, workArchitectureToolMeta)
+	}
 	a.registerToolTo(handler, tools.NewSkillTool(a), tools.ToolMeta{AlwaysActive: true})
 	a.registerToolTo(handler, tools.NewListPackagesTool(a), tools.ToolMeta{Bundle: bundlePackages, Summary: "declaration-only package and prompt ecosystem"})
 	a.registerToolTo(handler, tools.NewInstallPackageTool(a), tools.ToolMeta{Bundle: bundlePackages, Summary: "declaration-only package and prompt ecosystem"})

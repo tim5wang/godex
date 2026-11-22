@@ -45,3 +45,20 @@ func (a *Agent) SetWorkContextTool(tool tools.Tool) {
 }
 
 func (a *Agent) WorkContextToolMounted() bool { return a.workContextTool != nil }
+
+var workArchitectureToolMeta = tools.ToolMeta{
+	Bundle:  "work_architecture",
+	Summary: "read and preview the bound desktop architecture, and publish or restore a confirmed revision",
+}
+
+// SetWorkArchitectureTool mounts the session-bound capability in its own
+// inactive bundle so the regular desktop prompt carries no architecture schema.
+func (a *Agent) SetWorkArchitectureTool(tool tools.Tool) {
+	if a == nil || tool == nil || a.workArchitectureTool != nil {
+		return
+	}
+	a.workArchitectureTool = tool
+	if a.toolHandler != nil {
+		a.registerToolTo(a.toolHandler, tool, workArchitectureToolMeta)
+	}
+}

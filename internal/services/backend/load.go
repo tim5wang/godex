@@ -132,6 +132,7 @@ func (s *Service) loadSessionForNode(sessionID string, locator SessionLocator, r
 	// unrelated Agents neither see it in the catalog nor can activate it later.
 	if s.workContextToolEnabled(sessionID, session.locator.Metadata["template"]) {
 		a.SetWorkContextTool(s.newWorkContextTool(sessionID))
+		a.SetWorkArchitectureTool(s.newWorkArchitectureTool(sessionID))
 	}
 	// New-chat mode (locator metadata "mode", e.g. "minimal") pins the
 	// initial active tool set and prompt complexity at creation time. It is

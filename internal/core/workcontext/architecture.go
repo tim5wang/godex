@@ -67,10 +67,18 @@ func (s *Store) GetArchitecture(ctx context.Context, scope Scope, contextID stri
 	if _, err := s.getContext(ctx, tenantID, ownerID, contextID); err != nil {
 		return Architecture{}, err
 	}
+	return readArchitecture(ctx, s.db, tenantID, ownerID, contextID)
+}
+
+type architectureReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func readArchitecture(ctx context.Context, reader architectureReader, tenantID, ownerID, contextID string) (Architecture, error) {
 	var payload string
 	var revision int
 	var updatedAt string
-	err := s.db.QueryRowContext(ctx, `
+	err := reader.QueryRowContext(ctx, `
 		SELECT payload_json, revision, updated_at FROM wc_architectures
 		WHERE tenant_id=? AND context_id=? AND owner_id=?`, tenantID, contextID, ownerID).
 		Scan(&payload, &revision, &updatedAt)
@@ -116,41 +124,48 @@ func (s *Store) SaveArchitecture(ctx context.Context, scope Scope, contextID str
 	if _, err := requireEditableContextTx(ctx, tx, tenantID, ownerID, contextID); err != nil {
 		return Architecture{}, err
 	}
-	now := nowRFC3339()
-	var prevRevision int
-	err = tx.QueryRowContext(ctx, `
-		SELECT revision FROM wc_architectures WHERE tenant_id=? AND context_id=? AND owner_id=?`,
-		tenantID, contextID, ownerID).Scan(&prevRevision)
-	if err != nil && err != sql.ErrNoRows {
-		return Architecture{}, err
-	}
-	nextRevision := prevRevision + 1
-	normalized.Revision = nextRevision
-	normalized.UpdatedAt = now
-	payload, err := json.Marshal(normalized)
+	current, err := readArchitecture(ctx, tx, tenantID, ownerID, contextID)
 	if err != nil {
 		return Architecture{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `
+	saved, err := writeArchitectureTx(ctx, tx, tenantID, ownerID, contextID, current.Revision, normalized, nowRFC3339())
+	if err != nil {
+		return Architecture{}, err
+	}
+	return saved, tx.Commit()
+}
+
+func writeArchitectureTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID, contextID string, previousRevision int, arch Architecture, now string) (Architecture, error) {
+	arch.Revision = previousRevision + 1
+	arch.UpdatedAt = now
+	payload, err := json.Marshal(arch)
+	if err != nil {
+		return Architecture{}, err
+	}
+	result, err := tx.ExecContext(ctx, `
 		INSERT INTO wc_architectures(tenant_id, context_id, owner_id, payload_json, revision, updated_at)
 		VALUES(?, ?, ?, ?, ?, ?)
 		ON CONFLICT(tenant_id, context_id) DO UPDATE SET
-			payload_json=excluded.payload_json, revision=excluded.revision,
-			updated_at=excluded.updated_at, owner_id=excluded.owner_id`,
-		tenantID, contextID, ownerID, string(payload), nextRevision, now); err != nil {
+			payload_json=excluded.payload_json, revision=excluded.revision, updated_at=excluded.updated_at
+		WHERE wc_architectures.revision=? AND wc_architectures.owner_id=excluded.owner_id`,
+		tenantID, contextID, ownerID, string(payload), arch.Revision, now, previousRevision)
+	if err != nil {
 		return Architecture{}, err
 	}
-	// An event, because re-declaring the structure of the project is a decision worth
-	// seeing in the stream's timeline — not a silent settings change.
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return Architecture{}, err
+	}
+	if changed != 1 {
+		return Architecture{}, ErrConflict
+	}
+	// A formal change is visible in the same desktop timeline as legacy saves.
 	if err := recordEventTx(ctx, tx, tenantID, contextID, "architecture_saved",
-		fmt.Sprintf("架构更新：%d 个节点", len(normalized.Nodes)), "desktop",
-		fmt.Sprintf("architecture:%d", nextRevision), now); err != nil {
+		fmt.Sprintf("架构更新：%d 个节点", len(arch.Nodes)), "desktop",
+		fmt.Sprintf("architecture:%d", arch.Revision), now); err != nil {
 		return Architecture{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return Architecture{}, err
-	}
-	return normalized, nil
+	return arch, nil
 }
 
 // normalizeArchitecture trims, validates and canonicalizes a document.

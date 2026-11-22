@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/tim5wang/godex/internal/core/memory"
 	pkgregistry "github.com/tim5wang/godex/internal/core/packages"
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/security"
@@ -16,12 +17,11 @@ import (
 )
 
 func (s *Service) SecuritySummary(ctx context.Context) (security.CIKSummary, error) {
-	_ = ctx
 	cfg := s.cfg
 	if cfg == nil {
 		return security.CIKSummary{}, fmt.Errorf("missing config")
 	}
-	recent, _ := s.SecurityAudit(context.Background(), 10)
+	recent, _ := s.SecurityAudit(ctx, 10)
 	policy := security.SecurityPolicy{
 		InteractiveApprovalEnabled: cfg.Tools.Permissions.InteractiveApprovalEnabled,
 		InteractiveApprovalMode:    cfg.Tools.Permissions.InteractiveApprovalMode,
@@ -74,7 +74,6 @@ func (s *Service) SecuritySummary(ctx context.Context) (security.CIKSummary, err
 
 // SecurityAudit returns recent security audit events.
 func (s *Service) SecurityAudit(ctx context.Context, limit int) ([]security.SecurityEvent, error) {
-	_ = ctx
 	if limit <= 0 {
 		limit = 50
 	}
@@ -88,6 +87,7 @@ func (s *Service) SecurityAudit(ctx context.Context, limit int) ([]security.Secu
 	}
 	defer file.Close()
 	var eventsOut []security.SecurityEvent
+	owner, scoped := memory.OwnerFromContext(ctx)
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64<<10), 2<<20)
 	for scanner.Scan() {
@@ -97,6 +97,10 @@ func (s *Service) SecurityAudit(ctx context.Context, limit int) ([]security.Secu
 		}
 		var event security.SecurityEvent
 		if err := json.Unmarshal([]byte(line), &event); err == nil {
+			if scoped && event.Category == architectureAuditCategory &&
+				(event.Metadata["tenant_id"] != owner.TenantID || event.Metadata["owner_id"] != owner.UserID) {
+				continue
+			}
 			eventsOut = append(eventsOut, event)
 		}
 	}

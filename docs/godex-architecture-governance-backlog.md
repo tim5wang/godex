@@ -79,8 +79,10 @@
 
 ### B02 统一授权操作和审计 · M
 
-- [ ] 在 `internal/core/identity`、`internal/runtime/httpapi` 和 `backend` 定义源自可信上下文的 Actor、Action、Resource、Revision、Decision。首版注册桌面架构读取、预览、提交、撤回，贯穿 HTTP 与模型调用。命令提交验证预览绑定、当前 ACL、版本和幂等键。
-- 验收同会话分别用 owner、同租户其他用户、跨租户、只读设备、lead、worker、过期 grant、错误 node 模拟。不同入口响应语义一致。拒绝后数据库、日志和事件无非预期副作用。运行 `go test ./internal/core/identity ./internal/runtime/httpapi ./internal/services/backend -count=1`。回退关闭新动作注册，旧 HTTP 写路由继续可用。
+- [x] 桌面架构读取、预览、提交与补偿共用身份策略和 SQLite 操作。HTTP 从 Principal 提取身份。模型从可信的会话与 turn 取身份，执行时重新读取绑定与角色。lead 可预览，worker 可读取，授权中的节点、动作、预览和 revision 需要与正式变更一致。
+- [x] HTTP 在 `/v1/work-contexts/{id}/architecture` 下提供 `preview`、`commit`、`withdraw`。预览接受 `if_revision` 与完整 `draft`，有效期为 30 分钟。提交与补偿接受 `preview_id` 和 `idempotency_key`。补偿只可恢复当前提交的前一版并生成新 revision。正式版本、幂等回执与操作事件在同一事务落库。
+- [x] 模型通过默认关闭的 `work_architecture` bundle 按需加载 schema。回归覆盖模型准备草稿、用户确认提交、重启读取预览、版本冲突、角色变化、跨 owner、只读设备、过期授权和错误节点。运行 `go test ./internal/core/identity ./internal/core/workcontext ./internal/runtime/httpapi ./internal/services/backend -count=1`。
+- 现有 `tool_exchange` 授权策略继续管理 bundle 启用。任务内授权发放和撤销接入 B03，Web 的确认体验和旧 PUT 的版本化迁移由 B04 承接。回退关闭新动作入口并保留既有 HTTP 架构读写格式。
 
 ### B03 任务内能力选择和按动作投影 · L
 

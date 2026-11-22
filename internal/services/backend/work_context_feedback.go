@@ -48,6 +48,7 @@ func (s *Service) refreshWorkContextFeedback(session *sessionState, queries ...s
 	session.mu.Unlock()
 	if session.agent.WorkContextToolMounted() || binding.ContextID != "" {
 		session.agent.SetWorkContextTool(s.newWorkContextTool(session.id, binding))
+		session.agent.SetWorkArchitectureTool(s.newWorkArchitectureTool(session.id))
 	}
 	if binding.Err != nil || binding.ContextID == "" {
 		message := ""

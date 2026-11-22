@@ -12,13 +12,14 @@ import (
 // Checkpoints are resolved to the immutable revision, never the current pointer.
 type EventDetail struct {
 	Event
-	Checkpoint *Checkpoint `json:"checkpoint,omitempty"`
-	SessionID  string      `json:"session_id,omitempty"`
-	TurnID     string      `json:"turn_id,omitempty"`
-	Request    string      `json:"request,omitempty"`
-	Result     string      `json:"result,omitempty"`
-	Status     string      `json:"status,omitempty"`
-	Target     string      `json:"target,omitempty"`
+	Checkpoint   *Checkpoint        `json:"checkpoint,omitempty"`
+	SessionID    string             `json:"session_id,omitempty"`
+	TurnID       string             `json:"turn_id,omitempty"`
+	Request      string             `json:"request,omitempty"`
+	Result       string             `json:"result,omitempty"`
+	Status       string             `json:"status,omitempty"`
+	Target       string             `json:"target,omitempty"`
+	Architecture *ArchitectureAudit `json:"architecture,omitempty"`
 }
 
 func (s *Store) EventDetail(ctx context.Context, scope Scope, contextID, eventID string) (EventDetail, error) {

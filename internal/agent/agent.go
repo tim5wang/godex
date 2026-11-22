@@ -36,6 +36,8 @@ import (
 
 // Agent is the main agent orchestrator.
 type Agent struct {
+	workArchitectureTool tools.Tool
+
 	cfg             *config.Config
 	toolHandler     *tools.ToolHandler
 	todoMgr         *todo.Manager

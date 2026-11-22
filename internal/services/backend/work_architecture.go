@@ -1,0 +1,157 @@
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/tim5wang/godex/internal/core/conversation"
+	"github.com/tim5wang/godex/internal/core/identity"
+	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/domain/security"
+	"github.com/tim5wang/godex/internal/tools"
+)
+
+const architectureAuditCategory = "architecture_operation"
+
+// RunWorkArchitecture runs an interactive operation as the principal already
+// authenticated by the transport. The backing node comes from the local host.
+func (s *Service) RunWorkArchitecture(ctx context.Context, principal identity.Principal, contextID string, command workcontext.ArchitectureCommand) (workcontext.ArchitectureResult, error) {
+	nodeID := s.workArchitectureNode()
+	return s.runWorkArchitecture(ctx, identity.Actor{Principal: principal, NodeID: nodeID}, nodeID, contextID, command)
+}
+
+func (s *Service) workArchitectureNode() string {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	return s.localSessionNodeID()
+}
+
+func (s *Service) runWorkArchitecture(ctx context.Context, actor identity.Actor, nodeID, contextID string, command workcontext.ArchitectureCommand) (workcontext.ArchitectureResult, error) {
+	store, err := s.WorkContexts()
+	if err != nil {
+		return workcontext.ArchitectureResult{}, err
+	}
+	resource := identity.Resource{
+		NodeID: nodeID, ID: strings.TrimSpace(contextID),
+		TenantID: actor.Principal.TenantID, OwnerID: actor.Principal.UserID,
+	}
+	result, decision, err := store.RunArchitecture(ctx, actor, resource, command, s.now())
+	if !result.Replayed {
+		s.auditArchitectureOperation(actor, resource, command.Action, decision, result, err)
+	}
+	return result, err
+}
+
+func (s *Service) auditArchitectureOperation(actor identity.Actor, resource identity.Resource, action identity.Action, decision identity.Decision, result workcontext.ArchitectureResult, err error) {
+	outcome, severity := "completed", "info"
+	if err != nil {
+		outcome, severity = "rejected", "warning"
+	}
+	metadata := map[string]string{
+		"tenant_id": resource.TenantID, "owner_id": resource.OwnerID,
+		"node_id": resource.NodeID, "desktop_id": resource.ID,
+		"actor_id": actor.Principal.UserID, "turn_id": actor.TurnID,
+		"decision": decision.Reason, "outcome": outcome, "grant_id": decision.DelegationID,
+	}
+	if err == nil {
+		metadata["revision"] = strconv.Itoa(result.Architecture.Revision)
+		metadata["preview_id"] = result.PreviewID
+	}
+	s.appendSecurityEvent(security.SecurityEvent{
+		Category: architectureAuditCategory, Action: string(action), Severity: severity,
+		SessionID: actor.SessionID, Source: actor.Principal.AuthMethod,
+		Summary: "Desktop architecture operation " + outcome, Metadata: metadata,
+	})
+}
+
+func (s *Service) callWorkArchitectureTool(ctx context.Context, sessionID string, command workcontext.ArchitectureCommand) (tools.ToolResult, error) {
+	session, err := s.requireSessionFor(ctx, sessionID)
+	if err != nil {
+		return tools.ToolResult{}, err
+	}
+	usage, _ := conversation.UsageContextFromContext(ctx)
+	if usage.SessionID != sessionID || usage.TurnID == "" {
+		return tools.ToolResult{}, fmt.Errorf("%w: architecture tools require a session turn", workcontext.ErrArchitectureDenied)
+	}
+	// The runner sets the usage context, including a new turn ID on approval
+	// resume. A resume can execute before that turn has a persisted record.
+	store, err := s.WorkContexts()
+	if err != nil {
+		return tools.ToolResult{}, err
+	}
+	scope, contextID, err := store.SessionBinding(ctx, sessionID)
+	if err != nil {
+		return tools.ToolResult{}, err
+	}
+	owner := session.memoryOwner
+	if owner.TenantID != scope.TenantID || owner.UserID != scope.OwnerID {
+		return tools.ToolResult{}, workcontext.ErrNotFound
+	}
+	actor := identity.Actor{
+		Principal: identity.Principal{TenantID: owner.TenantID, UserID: owner.UserID, Kind: identity.KindUser, AuthMethod: "session_turn"},
+		NodeID:    session.ownerNodeID, SessionID: sessionID, TurnID: usage.TurnID, JobID: usage.JobID,
+		Grant: identity.OperationGrantFromContext(ctx),
+	}
+	result, err := s.runWorkArchitecture(ctx, actor, s.workArchitectureNode(), contextID, command)
+	if err != nil {
+		return tools.ToolResult{}, err
+	}
+	raw, err := json.Marshal(result)
+	return tools.ToolResult{Text: string(raw), Structured: result}, err
+}
+
+func architectureToolAction(action string) identity.Action {
+	switch action {
+	case "read":
+		return identity.ArchitectureRead
+	case "preview":
+		return identity.ArchitecturePreview
+	case "commit":
+		return identity.ArchitectureCommit
+	case "withdraw":
+		return identity.ArchitectureWithdraw
+	default:
+		return ""
+	}
+}
+
+type workArchitectureArgs struct {
+	Action string `json:"action"`
+	workcontext.ArchitectureCommand
+}
+
+func (s *Service) newWorkArchitectureTool(sessionID string) tools.Tool {
+	spec := tools.NewToolSpec("work_architecture", "Read or preview the current desktop architecture. For a preview supply if_revision and a whole draft. Give the returned preview ID to the owner. Commit and withdraw require a matching host grant.", workArchitectureToolSchema(), nil)
+	return tools.NewTypedTool(spec, func(ctx context.Context, input workArchitectureArgs) (tools.ToolResult, error) {
+		input.ArchitectureCommand.Action = architectureToolAction(input.Action)
+		return s.callWorkArchitectureTool(ctx, sessionID, input.ArchitectureCommand)
+	})
+}
+
+func workArchitectureToolSchema() map[string]any {
+	text := map[string]string{"type": "string"}
+	return map[string]any{
+		"type": "object", "required": []string{"action"},
+		"properties": map[string]any{
+			"action":      map[string]any{"type": "string", "enum": []string{"read", "preview", "commit", "withdraw"}},
+			"if_revision": map[string]string{"type": "integer"},
+			"preview_id":  text, "idempotency_key": text,
+			"draft": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"nodes": map[string]any{"type": "array", "items": map[string]any{
+						"type": "object", "required": []string{"id", "name", "kind"},
+						"properties": map[string]any{
+							"id": text, "name": text, "parent_id": text, "note": text,
+							"kind":  map[string]any{"type": "string", "enum": workcontext.ValidArchitectureKinds},
+							"paths": map[string]any{"type": "array", "items": text},
+						},
+					}},
+				},
+			},
+		},
+	}
+}

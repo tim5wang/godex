@@ -25,7 +25,7 @@ import (
 // funcs run AFTER the literal is built, so a number used in both is silently overwritten
 // by the init() one — which is exactly how a new migration can be defined, type-check,
 // and never run. Numbers 7-12 are owned by those init() funcs; new tables start at 13.
-const schemaVersion = 13
+const schemaVersion = 14
 
 // statusArkid is the terminal read-only status.
 const statusArchived = "archived"
@@ -546,6 +546,19 @@ var migrations = map[int][]string{
 			updated_at TEXT NOT NULL,
 			PRIMARY KEY (tenant_id, context_id)
 		)`,
+	},
+	14: {
+		`CREATE TABLE wc_architecture_changes (
+			id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, context_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+			node_id TEXT NOT NULL, session_id TEXT NOT NULL, base_revision INTEGER NOT NULL,
+			before_json TEXT NOT NULL, proposal_json TEXT NOT NULL, expires_at TEXT NOT NULL,
+			commit_key TEXT NOT NULL DEFAULT '', committed_json TEXT NOT NULL DEFAULT '',
+			withdraw_key TEXT NOT NULL DEFAULT '', withdrawn_json TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE UNIQUE INDEX wc_architecture_commit_key ON wc_architecture_changes
+			(tenant_id, context_id, owner_id, commit_key) WHERE commit_key <> ''`,
+		`CREATE UNIQUE INDEX wc_architecture_withdraw_key ON wc_architecture_changes
+			(tenant_id, context_id, owner_id, withdraw_key) WHERE withdraw_key <> ''`,
 	},
 }
 

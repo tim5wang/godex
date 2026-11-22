@@ -5,11 +5,12 @@ COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 BUILD_DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 LDFLAGS := -s -w -X github.com/tim5wang/godex/internal/version.Version=$(VERSION) -X github.com/tim5wang/godex/internal/version.Commit=$(COMMIT) -X github.com/tim5wang/godex/internal/version.Date=$(BUILD_DATE)
 PPROF_FLAG = $(if $(strip $(PPROF_ADDR)),--pprof-addr=$(PPROF_ADDR),)
-GO_PACKAGES := ./cmd/... ./examples/... ./internal/...
+GO_PACKAGES := ./cmd/... ./examples/... ./internal/... ./react/...
 GO_TEST_PARALLEL ?= 4
 WEB_TEST_MAX_WORKERS ?= 4
+STARTUP_BASELINE_P95_MS ?= 831.7
 
-.PHONY: dev dev-fast dev-voice dev-frontend web web-dev web-typecheck web-bundle-check web-clean docs-dev docs-build docs-check smoke verify build-linux build-minimal release release-clean deploy-linux
+.PHONY: dev dev-fast dev-voice dev-frontend web web-dev web-typecheck web-bundle-check web-clean docs-dev docs-build docs-check smoke verify react-check build-linux build-minimal release release-startup-check release-clean deploy-linux
 
 # ── Web UI build targets ───────────────────────────────────────────
 
@@ -61,6 +62,10 @@ verify:
 	cd ui/web && corepack pnpm run typecheck
 	cd ui/web && corepack pnpm exec vitest run --maxWorkers=$(WEB_TEST_MAX_WORKERS)
 	$(MAKE) web-bundle-check
+
+## react-check: Test a standalone consumer and report the stripped size
+react-check:
+	go test ./internal/architecture -run '^TestExternalReactModule$$' -count=1 -v
 
 # ── Development targets ────────────────────────────────────────────
 
@@ -126,7 +131,7 @@ build-minimal:
 	fi
 	@echo "[minimal] final binary: $$(ls -lh $(APP) | awk '{print $$5}')"
 
-release: release-clean web
+release: release-clean react-check web
 	mkdir -p "$(DIST_DIR)"
 	set -eu; \
 	build() { \
@@ -162,6 +167,16 @@ release: release-clean web
 
 release-clean:
 	rm -rf "$(DIST_DIR)"
+
+## release-startup-check: Compare the packaged macOS arm64 binary with A03
+release-startup-check:
+	@test "$$(uname -sm)" = "Darwin arm64" || { echo "A03 startup comparison requires macOS arm64" >&2; exit 1; }
+	@set -eu; \
+	scratch="$$(mktemp -d)"; \
+	trap 'rm -rf "$$scratch"' EXIT; \
+	pkg="$(APP)-$(VERSION)-mac-apple"; \
+	tar -xzf "$(DIST_DIR)/$$pkg.tar.gz" -C "$$scratch" "$$pkg/$(APP)"; \
+	python3 scripts/measure_local_startup.py "$$scratch/$$pkg/$(APP)" --baseline-p95-ms "$(STARTUP_BASELINE_P95_MS)"
 
 deploy-linux: build-linux
 	@echo "[deploy] compressing godex-linux-amd64 (gzip)..."

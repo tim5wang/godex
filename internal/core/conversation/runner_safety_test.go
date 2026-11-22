@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -52,8 +53,9 @@ func TestRunnerEmptyResponseStreakReturnsHardError(t *testing.T) {
 	// "diagnostic handoff" instruction. The safety valve sends the SAME
 	// (non-finalizing) request and then errors — total calls = retries + the
 	// exhausted call, never a fabricated handoff.
-	if caller.calls != defaultMaxEmptyResponses+1 {
-		t.Fatalf("expected %d model calls (retries + exhausted call), got %d", defaultMaxEmptyResponses+1, caller.calls)
+	const expectedCalls = 4
+	if caller.calls != expectedCalls {
+		t.Fatalf("expected %d model calls (retries + exhausted call), got %d", expectedCalls, caller.calls)
 	}
 	if len(messages) != 1 {
 		t.Fatalf("expected no assistant messages appended for the empty streak, got %d messages", len(messages))
@@ -162,7 +164,7 @@ func TestLoopGuardNoMutationSpiralNeverAborts(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		responses = append(responses, protocol.Response{Content: []protocol.Block{
 			protocol.TextBlock("checking"),
-			protocol.ToolUseBlock("tool-1", "bash", map[string]interface{}{"command": "grep check-" + itoa(i)}),
+			protocol.ToolUseBlock("tool-1", "bash", map[string]interface{}{"command": "grep check-" + strconv.Itoa(i)}),
 		}})
 	}
 	// The model eventually answers; the loop must never be aborted by the
@@ -229,7 +231,7 @@ func TestLoopGuardNoMutationResetsOnResearchNotesWrite(t *testing.T) {
 		if kind == "write" {
 			block = protocol.ToolUseBlock("tool-1", "write_file", map[string]interface{}{"path": "notes.md"})
 		} else {
-			block = protocol.ToolUseBlock("tool-1", "read_file", map[string]interface{}{"path": "file-" + itoa(i) + ".go"})
+			block = protocol.ToolUseBlock("tool-1", "read_file", map[string]interface{}{"path": "file-" + strconv.Itoa(i) + ".go"})
 		}
 		responses = append(responses, protocol.Response{Content: []protocol.Block{protocol.TextBlock("checking"), block}})
 	}

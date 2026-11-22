@@ -90,6 +90,27 @@ tar -xzf "$dist_dir/godex-v1.6.0-mac-apple.tar.gz" -C "$dist_dir" godex-v1.6.0-m
 python3 scripts/measure_local_startup.py "$dist_dir/godex-v1.6.0-mac-apple/godex" --samples 5
 ```
 
+## M4 复用与分发验收
+
+`github.com/tim5wang/godex/react` 提供 Caller、工具注册、事件、取消和 JSON v1 快照。外部计算器在临时 Go module 中用公开路径测试成功，包括完成工具批次后取消并恢复。依赖闭包只有 Go 标准库、`react` 及 GoDex 的共享 loop、模型上下文和消息契约三个内部包。macOS arm64 剥离调试信息后的示例为 2,623,570 字节。现有 GoDex 客户端经适配使用同一个 loop，延续产品的事件与持久化契约。
+
+`make verify` 通过 Go 测试、静态检查、文档构建、Web 测试及路由体积门禁。发布包通过本机空状态启动、自身节点发现、代理元数据和文件列表冒烟。`make release` 的四个平台包通过校验。
+
+| 平台 | GoDex 二进制字节 | 较 A03 增幅 |
+| --- | ---: | ---: |
+| Linux x86-64 | 81,903,778 | 1.38% |
+| macOS arm64 | 79,534,914 | 1.24% |
+| macOS x86-64 | 84,431,904 | 1.37% |
+| Windows x86-64 | 82,518,528 | 1.39% |
+
+macOS arm64 以 A03 记录的 831.7 ms 为基准，p95 上限为 914.87 ms。每组包含解包后首次运行。换序对照中，候选两组 p95 分别为 3,843.3 ms 与 839.6 ms，A03 分别为 834.5 ms 与 830.0 ms。另一次连续对照为候选 3,938.3 ms、A03 1,149.4 ms。候选组的后续启动约 67–84 ms。独立 `GODEBUG=inittrace=1` 定位测试中，A03 也出现约 3.89 秒的首次启动，其中首次 Go 初始化日志在约 3.80 秒才出现。候选的一次 1.22 秒启动中，Go 初始化日志在约 1.12 秒才出现。已观测到的主要等待发生在可见的 Go 初始化前。现有证据无法归因到新增依赖或资产。保留全部冷样本，门禁结果仍有波动。项目许可证待确定。
+
+```sh
+make react-check
+make release DIST_DIR="$dist_dir"
+make release-startup-check DIST_DIR="$dist_dir"
+```
+
 ## M2 验收
 
 ### 交付与版本

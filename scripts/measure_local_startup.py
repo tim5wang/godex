@@ -22,6 +22,13 @@ def positive_int(value):
     return number
 
 
+def positive_ms(value):
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("must be a finite positive duration")
+    return number
+
+
 def unused_port():
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -92,14 +99,26 @@ def main():
     parser = argparse.ArgumentParser(description="Measure native GoDex startup readiness.")
     parser.add_argument("binary", type=Path)
     parser.add_argument("--samples", type=positive_int, default=5)
+    parser.add_argument("--baseline-p95-ms", type=positive_ms, help="comparable readiness p95, with a 10%% growth budget")
     args = parser.parse_args()
     binary = args.binary.expanduser().resolve(strict=True)
     samples = [measure(binary, number) for number in range(1, args.samples + 1)]
-    print(json.dumps({
+    report = {
         "samples": samples,
         "ready_ms": summarize([sample["ready_ms"] for sample in samples]),
         "rss_kib": summarize([sample["rss_kib"] for sample in samples]),
-    }))
+    }
+    if args.baseline_p95_ms is not None:
+        actual = report["ready_ms"]["p95"]
+        report["p95_budget"] = {
+            "baseline_ms": args.baseline_p95_ms,
+            "max_growth_percent": 10,
+            "growth_percent": (actual / args.baseline_p95_ms - 1) * 100,
+            "passed": actual <= args.baseline_p95_ms * 1.10,
+        }
+    print(json.dumps(report))
+    if "p95_budget" in report and not report["p95_budget"]["passed"]:
+        sys.exit("release startup p95 exceeds the comparison budget")
 
 
 if __name__ == "__main__":

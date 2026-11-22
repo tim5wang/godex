@@ -1,4 +1,4 @@
-package conversation
+package turnloop
 
 import (
 	"context"
@@ -164,7 +164,7 @@ func (r Runner) callModelForTurn(ctx context.Context, req protocol.Request, iter
 			r.emitPhase(PhaseEvent{Phase: PhaseInterrupted, Iteration: iteration, Model: req.Model, Message: callErr.Error(), RecoveryHint: result.RecoveryHint})
 			return nil, false, req, callErr
 		}
-		if IsContextLengthError(callErr) && r.OnContextOverflow != nil && overflowRecoveries < options.maxContextOverflowRecoveries {
+		if r.OnContextOverflow != nil && r.IsContextOverflow != nil && overflowRecoveries < options.maxContextOverflowRecoveries && r.IsContextOverflow(callErr) {
 			recoveryStarted := time.Now()
 			overflowRecoveries++
 			r.emitPhase(PhaseEvent{Phase: PhaseRecoveryAttempt, Iteration: iteration, Model: req.Model, Message: fmt.Sprintf("provider context overflow; compacting and retrying (%d/%d): %v", overflowRecoveries, options.maxContextOverflowRecoveries, callErr), RecoveryHint: "The provider rejected the request for exceeding its context window; the runner compacted history and retried."})
@@ -182,7 +182,7 @@ func (r Runner) callModelForTurn(ctx context.Context, req protocol.Request, iter
 			}
 			result.Metrics.RecoveryMS += time.Since(recoveryStarted).Milliseconds()
 		}
-		class := ClassifyTurnError(callErr)
+		class := ClassifyTurnError(callErr, r.ClassifyProviderError)
 		if (class == TurnErrorRetryable || class == TurnErrorTransient) && attempt < options.maxModelRetries {
 			recoveryStarted := time.Now()
 			if r.OnStreamReset != nil {

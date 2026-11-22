@@ -19,6 +19,13 @@ const expectedPlatforms = {
   "mac-apple": "godex",
   "linux-x86-64": "godex",
 };
+const a03BinaryBytes = {
+  "win-x86-64": 81386496,
+  "mac-x86-64": 83293904,
+  "mac-apple": 78557282,
+  "linux-x86-64": 80785570,
+};
+const maxBinaryGrowthPercent = 5;
 const maxExtractBytes = 256 * 1024 * 1024;
 
 function parseOptions(args) {
@@ -203,12 +210,38 @@ function createReleaseManifest(options) {
   const artifacts = archives.map((name) =>
     verifyArchive(path.join(distDir, name), metadata, host),
   );
-  const releaseManifest = { ...metadata, artifacts };
+  const binaryBudget = artifacts.map((artifact) => {
+    const platform = artifact.platform;
+    const baseline = a03BinaryBytes[platform];
+    const actual = artifact.files.find((file) => file.path === expectedPlatforms[platform]).size_bytes;
+    const growth = ((actual - baseline) / baseline) * 100;
+    console.log(`[release] ${platform}: ${actual} binary bytes (${growth.toFixed(2)}% vs A03)`);
+    return {
+      platform,
+      baseline_bytes: baseline,
+      binary_bytes: actual,
+      growth_percent: growth,
+      passed: growth <= maxBinaryGrowthPercent,
+    };
+  });
+  const releaseManifest = {
+    ...metadata,
+    artifacts,
+    binary_budget: {
+      baseline_commit: "f73451172cf5",
+      max_growth_percent: maxBinaryGrowthPercent,
+      platforms: binaryBudget,
+    },
+  };
   jsonFile(path.join(distDir, "release-manifest.json"), releaseManifest);
   writeFileSync(
     path.join(distDir, "SHA256SUMS"),
     `${artifacts.map((artifact) => `${artifact.sha256}  ${artifact.file}`).join("\n")}\n`,
   );
+  const exceeded = binaryBudget.filter((entry) => !entry.passed);
+  if (exceeded.length > 0) {
+    throw new Error(`A03 binary budget exceeded: ${exceeded.map((entry) => entry.platform).join(", ")}`);
+  }
   console.log(`[release] verified ${artifacts.length} archives`);
 }
 

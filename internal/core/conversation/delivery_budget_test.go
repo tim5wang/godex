@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,7 +14,7 @@ func TestDeliveryBudgetRequiresAnswerDespiteFileWrites(t *testing.T) {
 	var responses []protocol.Response
 	for i := 0; i < 4; i++ {
 		responses = append(responses, protocol.Response{Content: []protocol.Block{
-			protocol.ToolUseBlock(itoa(i), "write_file", map[string]interface{}{"path": "notes-" + itoa(i)}),
+			protocol.ToolUseBlock(strconv.Itoa(i), "write_file", map[string]interface{}{"path": "notes-" + strconv.Itoa(i)}),
 		}})
 	}
 	responses = append(responses, protocol.Response{Content: []protocol.Block{protocol.TextBlock("Verified A; B is still unverified.")}})
@@ -61,7 +62,7 @@ func TestDeliveryCheckpointTextIsRetainedAndResetsSilentBudget(t *testing.T) {
 		if i == 2 {
 			blocks = append(blocks, protocol.TextBlock("Verified A; checking the remaining boundary case."))
 		}
-		blocks = append(blocks, protocol.ToolUseBlock(itoa(i), "read_file", map[string]interface{}{"path": "source-" + itoa(i)}))
+		blocks = append(blocks, protocol.ToolUseBlock(strconv.Itoa(i), "read_file", map[string]interface{}{"path": "source-" + strconv.Itoa(i)}))
 		responses = append(responses, protocol.Response{Content: blocks})
 	}
 	responses = append(responses, protocol.Response{Content: []protocol.Block{protocol.TextBlock("A and the boundary case are verified.")}})
@@ -100,7 +101,7 @@ func TestDeliveryBudgetDoesNotExecuteUnexpectedToolCalls(t *testing.T) {
 	caller := &fakeCaller{}
 	for i := 0; i < 3; i++ {
 		caller.responses = append(caller.responses, protocol.Response{Content: []protocol.Block{
-			protocol.ToolUseBlock(itoa(i), "write_file", map[string]interface{}{"path": "notes-" + itoa(i)}),
+			protocol.ToolUseBlock(strconv.Itoa(i), "write_file", map[string]interface{}{"path": "notes-" + strconv.Itoa(i)}),
 		}})
 	}
 	executions := 0

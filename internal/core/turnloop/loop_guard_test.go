@@ -1,4 +1,4 @@
-package conversation
+package turnloop
 
 import (
 	"strings"
@@ -45,9 +45,9 @@ func todoWriteExecuted(id string) ExecutedTool {
 
 func TestLoopGuardStaleTodoTriggersRecover(t *testing.T) {
 	guard := newLoopGuard(loopGuardConfig{
-		MaxRepeatedTools:    10, // disable the other detectors
-		MaxRecoveries:       2,
-		StaleTodoThreshold:  3,
+		MaxRepeatedTools:   10, // disable the other detectors
+		MaxRecoveries:      2,
+		StaleTodoThreshold: 3,
 	})
 	provider := fakeTodoProvider{
 		itemID:     42,

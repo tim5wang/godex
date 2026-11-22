@@ -250,12 +250,13 @@
 
 ### P01 外部程序使用 Go Agent 核心 · M
 
-- [ ] 在 A04 后试验公开的最小 ReAct 包。注入 Caller、Tool、事件 sink、取消与可选快照；外部临时 module 仅使用公开 import 路径。稳定命名和数据类型前用 B01/B06 的实际消费者确认接口语义。
+- [x] 交付 `github.com/tim5wang/godex/react` 试验接口。外部注入 Caller、Tool 和事件处理，支持取消及快照。GoDex 原生 Agent、Harness 和委派路径复用同一个 loop。API 与快照按试验版本固定，稳定版接口仍需实际消费者确认。 [P01/P02 验收](./godex-refactor-baseline.md#m4-复用与分发验收)
 - 验收外部 `go test` 能注册 fake 工具、执行一轮、取消并恢复。用 `go list -deps` 检查不会拉入 Web、渠道或平台服务及非必需 SDK，并报告最小程序构建体积。回退停用公开 wrapper，宿主通过既有接口运行。
 
 ### P02 逐步收敛包依赖与轻量分发 · M
 
-- [ ] 在 `internal/architecture` 增加 P01 对外兼容和依赖约束，按实际用例继续拆 turn、storage、tool 和 delivery 模块。在 `Makefile` 与现有 release 脚本中承接体积测试，保留平台清单和完整二进制。外部发布前由项目所有者决定许可证，随包提供依赖许可、最小示例和版本兼容说明。移除旧桥接以客户端迁移和持久化兼容证明为准。
+- [x] 独立 module 验证外部 API、取消恢复和依赖闭包。保留现有宿主的 Provider、Session、Tool 和 Delivery 契约。发布归档保留平台清单和完整二进制，加入 A03 的体积比较及可独立运行的冷启动门禁。随试验包提供最小示例、快照兼容说明及 Go 许可证。
+- [ ] 项目所有者确定 GoDex 许可证后完成正式开源分发。正式候选仍需提供完整的首次启动样本并确认门禁结论。 [P01/P02 验收](./godex-refactor-baseline.md#m4-复用与分发验收)
 - 验收 `make verify`、本机 smoke 和 `make release DIST_DIR="$(mktemp -d)"`。对 A03 记录的可比平台，二进制大小增幅超过 5% 或冷启动 p95 增幅超过 10% 要标出主要依赖或资产与去留决策，作为试行门槛。回退到上一个可发布的兼容构建。
 
 ## 7. 跨里程碑验收场景

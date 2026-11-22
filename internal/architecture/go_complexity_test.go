@@ -25,7 +25,7 @@ func TestGoFunctionComplexityBudget(t *testing.T) {
 	repoRoot := architectureRepoRoot(t)
 	seenExceptions := make(map[string]bool, len(goFunctionComplexityExceptions))
 	var violations []string
-	for _, sourceDir := range []string{"cmd", "internal"} {
+	for _, sourceDir := range []string{"cmd", "internal", "react"} {
 		err := filepath.WalkDir(filepath.Join(repoRoot, sourceDir), func(path string, entry os.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr

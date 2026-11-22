@@ -377,7 +377,7 @@ func (s *Store) memoryEntityCatalogWithFacts(ctx context.Context, scope Scope, i
 		return catalog, err
 	}
 	for _, f := range facts {
-		catalog.Groups[f.ID] = entityGroup(id, f.Scope)
+		catalog.Groups[f.ID] = f.CatalogGroup()
 	}
 	for _, e := range entities {
 		if !e.Active {

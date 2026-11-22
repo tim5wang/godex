@@ -21,9 +21,10 @@ import (
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/scope"
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/platform/retrieval"
 )
 
-const mappingVersion = 2
+const mappingVersion = 3
 
 type Manifest struct {
 	WorkspaceID string          `json:"workspace_id"`
@@ -44,9 +45,10 @@ type PartitionSpec struct {
 // DesktopSnapshot extends the existing desktop detail with optional reviewed
 // identities from the same owner, desktop and frozen revision.
 type DesktopSnapshot struct {
-	Context  workcontext.Context        `json:"context"`
-	Facts    []workcontext.Fact         `json:"facts"`
-	Entities []workcontext.MemoryEntity `json:"memory_entities,omitempty"`
+	Context         workcontext.Context          `json:"context"`
+	Facts           []workcontext.Fact           `json:"facts"`
+	Entities        []workcontext.MemoryEntity   `json:"memory_entities,omitempty"`
+	EntityRelations []workcontext.EntityRelation `json:"memory_entity_relations,omitempty"`
 }
 
 type migrationRecord struct {
@@ -80,6 +82,7 @@ type migrationPartition struct {
 	Report  partitionReport
 	Records []migrationRecord
 	Facts   map[string]workcontext.Fact
+	Catalog *retrieval.Catalog
 }
 
 type migrationReport struct {
@@ -332,6 +335,7 @@ func loadDesktop(root *os.Root, part *migrationPartition, at time.Time) error {
 	for i := range part.Records {
 		part.Records[i].Aliases = aliases[part.Records[i].ID]
 	}
+	part.Catalog = snapshotCatalog(detail, part.Facts, aliases, at)
 	return nil
 }
 

@@ -80,15 +80,16 @@ type report struct {
 }
 
 type evaluationFixture struct {
-	Dir       string
-	Desktop   *workcontext.Store
-	Scope     workcontext.Scope
-	Primary   workcontext.Context
-	Other     workcontext.Context
-	Personal  *memory.Manager
-	FactIDs   map[string]string
-	MemoryIDs map[string]string
-	Forbidden map[string]bool
+	Dir         string
+	Desktop     *workcontext.Store
+	Scope       workcontext.Scope
+	Primary     workcontext.Context
+	Other       workcontext.Context
+	Personal    *memory.Manager
+	FactIDs     map[string]string
+	MemoryIDs   map[string]string
+	Forbidden   map[string]bool
+	WithCatalog bool
 }
 
 type shadowEvidence struct {
@@ -298,7 +299,7 @@ func evaluateReport(label string, rawCorpus []byte, withCatalog, withPlan, shado
 	if shadow {
 		fixture := evaluationFixture{
 			Dir: dir, Desktop: store, Scope: scope, Primary: c, Other: other, Personal: m,
-			FactIDs: desktopIDs, MemoryIDs: personalIDs, Forbidden: forbidden,
+			FactIDs: desktopIDs, MemoryIDs: personalIDs, Forbidden: forbidden, WithCatalog: withCatalog,
 		}
 		if err := evaluateShadow(ctx, fixture, &out); err != nil {
 			return out, err

@@ -16,18 +16,7 @@ func rankStoredMemories(query string, records []StoredMemory, limit int, diagnos
 	docs := make([]retrieval.Document, 0, len(records))
 	byID := make(map[string]StoredMemory, len(records))
 	for _, r := range records {
-		kind, group := string(r.Type), "personal"
-		version := 0
-		for _, tag := range r.Tags {
-			if tag == "decision" {
-				kind = "decision"
-			}
-		}
-		if r.Origin != nil {
-			group = r.Origin.ContextID + "\x00" + r.Origin.Applicability
-			version = r.Origin.FactVersion
-		}
-		docs = append(docs, retrieval.Document{ID: r.ID, Title: r.Title, Text: r.Summary + "\n" + r.Content, Entities: []string{sourceRelevanceText(r.Source)}, Kind: kind, Group: group, Source: r.Source, Version: version})
+		docs = append(docs, r.RecallDocument())
 		byID[r.ID] = r
 	}
 	var trace *retrieval.Diagnostics
@@ -44,4 +33,20 @@ func rankStoredMemories(query string, records []StoredMemory, limit int, diagnos
 		out = append(out, r)
 	}
 	return out
+}
+
+// RecallDocument exposes the ranking fields of a scoped memory record.
+func (r StoredMemory) RecallDocument() retrieval.Document {
+	kind, group := string(r.Type), "personal"
+	version := 0
+	for _, tag := range r.Tags {
+		if tag == "decision" {
+			kind = "decision"
+		}
+	}
+	if r.Origin != nil {
+		group = r.Origin.ContextID + "\x00" + r.Origin.Applicability
+		version = r.Origin.FactVersion
+	}
+	return retrieval.Document{ID: r.ID, Title: r.Title, Text: r.Summary + "\n" + r.Content, Entities: []string{sourceRelevanceText(r.Source)}, Kind: kind, Group: group, Source: r.Source, Version: version}
 }

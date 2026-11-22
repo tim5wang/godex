@@ -20,6 +20,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/scope"
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/platform/retrieval"
 	"github.com/tim5wang/godex/internal/services/memorymigration"
 )
 
@@ -81,6 +82,10 @@ func evaluateShadow(ctx context.Context, fixture evaluationFixture, out *report)
 			}
 			detail.Entities = append(detail.Entities, page.Items...)
 			cursor = page.NextCursor
+		}
+		detail.EntityRelations, err = fixture.Desktop.ListEntityRelations(ctx, fixture.Scope, desktop.ID)
+		if err != nil {
+			return err
 		}
 		if err := writeFixtureJSON(filepath.Join(source, desktop.ID+".json"), detail); err != nil {
 			return err
@@ -182,28 +187,61 @@ func evaluateShadow(ctx context.Context, fixture evaluationFixture, out *report)
 			continue
 		}
 		name := engine.name + "/gmem"
+		rankedName := engine.name + "/gmem-ranked"
 		out.Shadow.EvidenceErrors[engine.name] = 0
+		out.Shadow.EvidenceErrors[rankedName] = 0
 		err := readShadowPartition(ctx, target, engine.spec, func(db *sqlite.DB, key string) error {
 			recaller := recall.New(db.Ports(), recall.Config{}, nil)
-			for _, control := range out.Results[engine.name] {
-				row := result{Query: control.Query, Expected: control.Expected, Split: control.Split, Plan: control.Plan, Retrieved: []string{}}
-				start := time.Now()
-				found, err := recallSnapshot(ctx, recaller, engine.scope, at, pairedQuery(control))
+			var catalog retrieval.Catalog
+			if fixture.WithCatalog {
+				var err error
+				catalog, err = memorymigration.ReadCatalog(ctx, db.Store(), key, engine.scope, at)
 				if err != nil {
 					return err
 				}
-				for _, item := range found {
-					m := item.Memory
-					evidence := compareEvidence(ctx, db.Store(), m, at, key, engine.ids, engine.evidence)
-					row.Evidence = append(row.Evidence, evidence)
-					if !evidence.Valid {
-						out.Shadow.EvidenceErrors[engine.name]++
-					}
-					row.Retrieved = append(row.Retrieved, evidence.ID)
-					row.Tokens += utf8.RuneCountInString(m.Content) / 2
+			}
+			reader := shadowReader{store: db.Store(), scope: engine.scope, key: key, at: at, labels: engine.ids, expected: engine.evidence}
+			for _, control := range out.Results[engine.name] {
+				row := result{Query: control.Query, Expected: control.Expected, Split: control.Split, Plan: control.Plan, Retrieved: []string{}}
+				ranked := row
+				start := time.Now()
+				query := pairedQuery(control)
+				found, err := recallWindow(ctx, recaller, engine.scope, at, query, shadowCandidateLimit)
+				if err != nil {
+					return err
 				}
-				row.MS = elapsedMS(start)
+				candidates := make([]shadowCandidate, 0, len(found))
+				for i, item := range found {
+					candidate, err := reader.read(ctx, item.Memory)
+					if err != nil {
+						return err
+					}
+					candidates = append(candidates, candidate)
+					if i < 5 {
+						appendShadowResult(&row, candidate)
+						if !candidate.evidence.Valid {
+							out.Shadow.EvidenceErrors[engine.name]++
+						}
+					}
+					if i+1 == min(5, len(found)) {
+						row.MS = elapsedMS(start)
+					}
+				}
+				if len(found) == 0 {
+					row.MS = elapsedMS(start)
+				}
 				out.Results[name] = append(out.Results[name], row)
+				matches, invalid, err := reader.rank(ctx, query, catalog, candidates)
+				if err != nil {
+					return err
+				}
+				out.Shadow.EvidenceErrors[rankedName] += invalid
+				for _, match := range matches {
+					appendShadowResult(&ranked, match.candidate)
+					ranked.Signals = append(ranked.Signals, match.signals)
+				}
+				ranked.MS = elapsedMS(start)
+				out.Results[rankedName] = append(out.Results[rankedName], ranked)
 			}
 			return nil
 		})
@@ -215,26 +253,28 @@ func evaluateShadow(ctx context.Context, fixture evaluationFixture, out *report)
 		if err != nil {
 			return err
 		}
-		for _, split := range []string{"development", "holdout", "all"} {
-			got := summarize(out.Results[name], split, fixture.Forbidden)
-			out.Metrics[name+"/"+split] = got
-			if got.Queries == 0 {
-				continue
-			}
-			want := out.Metrics[engine.name+"/"+split]
-			if out.CorpusSHA == g01CorpusSHA && split == "holdout" {
-				want.Recall = 1
-				want.NoResultAccuracy = 1
-				want.Precision = max(want.Precision, 16.0/17)
-				minimumMRR := 1.0
-				if engine.name == "desktop" {
-					minimumMRR = 31.0 / 32
+		for _, selection := range []struct{ name, evidence string }{{name, engine.name}, {rankedName, rankedName}} {
+			for _, split := range []string{"development", "holdout", "all"} {
+				got := summarize(out.Results[selection.name], split, fixture.Forbidden)
+				out.Metrics[selection.name+"/"+split] = got
+				if got.Queries == 0 {
+					continue
 				}
-				want.MRR = max(want.MRR, minimumMRR)
+				want := out.Metrics[engine.name+"/"+split]
+				if out.CorpusSHA == g01CorpusSHA && split == "holdout" {
+					want.Recall = 1
+					want.NoResultAccuracy = 1
+					want.Precision = max(want.Precision, 16.0/17)
+					minimumMRR := 1.0
+					if engine.name == "desktop" {
+						minimumMRR = 31.0 / 32
+					}
+					want.MRR = max(want.MRR, minimumMRR)
+				}
+				out.Shadow.QualityPassed[selection.name+"/"+split] = got.Forbidden == 0 &&
+					out.Shadow.EvidenceErrors[selection.evidence] == 0 && got.Recall >= want.Recall &&
+					got.Precision >= want.Precision && got.MRR >= want.MRR && got.NoResultAccuracy >= want.NoResultAccuracy
 			}
-			out.Shadow.QualityPassed[engine.name+"/"+split] = got.Forbidden == 0 &&
-				out.Shadow.EvidenceErrors[engine.name] == 0 && got.Recall >= want.Recall &&
-				got.Precision >= want.Precision && got.MRR >= want.MRR && got.NoResultAccuracy >= want.NoResultAccuracy
 		}
 	}
 	out.Shadow.IsolationChecks, err = checkShadowIsolation(ctx, target, specs[2], specs[4], at)
@@ -283,41 +323,25 @@ func sqliteSize(path string) (int64, error) {
 }
 
 func recallSnapshot(ctx context.Context, r *recall.Recaller, scope store.Scope, at time.Time, query string) ([]recall.RecallItem, error) {
+	return recallWindow(ctx, r, scope, at, query, 5)
+}
+
+func recallWindow(ctx context.Context, r *recall.Recaller, scope store.Scope, at time.Time, query string, limit int) ([]recall.RecallItem, error) {
 	if query == "" {
 		return nil, nil
 	}
 	stamp := at.Unix()
 	res, err := r.Recall(ctx, recall.RecallRequest{
-		Query: query, Scope: scope, AsOf: &stamp, Budget: recall.Budget{Final: 5}, Lanes: []recall.LaneName{recall.LaneLexical},
+		Query: query, Scope: scope, AsOf: &stamp, Budget: recall.Budget{PerLane: shadowCandidateLimit, Final: limit},
+		Lanes: []recall.LaneName{recall.LaneLexical},
 	})
 	return res.Items, err
 }
 
-func compareEvidence(ctx context.Context, s store.Store, m store.Memory, at time.Time, key string, labels map[string]string, expected map[string]shadowSource) shadowEvidence {
-	out := shadowEvidence{ID: m.ID}
-	e, err := s.GetEpisode(ctx, m.SourceEpisode)
-	if err != nil {
-		return out
-	}
-	var payload struct {
-		Status string       `json:"status"`
-		Source shadowSource `json:"source"`
-		Body   string       `json:"body"`
-	}
-	if err := json.Unmarshal([]byte(e.Content), &payload); err != nil {
-		return out
-	}
-	want, ok := expected[payload.Source.ID]
-	if label, ok := labels[payload.Source.ID]; ok {
-		out.ID = label
-	}
-	out.Source, out.SourceVersion, out.State = payload.Source.Source, payload.Source.Version, payload.Status
-	stamp := at.Unix()
-	out.Valid = ok && payload.Source == want && payload.Body == m.Content && e.Namespace == "godex:"+key &&
-		m.ID == memorymigration.MemoryID(key, want.ID) && e.Scope == m.Scope && payload.Status == "current" &&
-		m.Version == 1 && m.TCreated == stamp && m.TValid <= stamp && (m.TInvalid == 0 || stamp < m.TInvalid) &&
-		m.TExpired == 0 && m.RecallCount == 0
-	return out
+func appendShadowResult(row *result, candidate shadowCandidate) {
+	row.Evidence = append(row.Evidence, candidate.evidence)
+	row.Retrieved = append(row.Retrieved, candidate.evidence.ID)
+	row.Tokens += utf8.RuneCountInString(candidate.body) / 2
 }
 
 func readShadowPartition(ctx context.Context, dir string, spec memorymigration.PartitionSpec, read func(*sqlite.DB, string) error) error {

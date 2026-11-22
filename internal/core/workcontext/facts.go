@@ -541,7 +541,7 @@ func rankFacts(query string, facts []Fact, catalog retrieval.Catalog, diagnostic
 	docs := make([]retrieval.Document, 0, len(facts))
 	byID := make(map[string]Fact, len(facts))
 	for _, f := range facts {
-		docs = append(docs, retrieval.Document{ID: f.ID, Title: f.Title, Text: f.Content, Entities: []string{f.Subject, f.Predicate}, Kind: f.Kind, Group: f.ContextID + "\x00" + dreamScopeKey(f.Scope) + "\x00" + f.Subject + "\x00" + f.Predicate, Source: f.Source, Version: f.Version})
+		docs = append(docs, f.RecallDocument())
 		byID[f.ID] = f
 	}
 	var trace *retrieval.Diagnostics
@@ -557,4 +557,14 @@ func rankFacts(query string, facts []Fact, catalog retrieval.Catalog, diagnostic
 		out = append(out, f)
 	}
 	return out
+}
+
+// RecallDocument exposes the ranking fields of a scoped desktop fact.
+func (f Fact) RecallDocument() retrieval.Document {
+	return retrieval.Document{ID: f.ID, Title: f.Title, Text: f.Content, Entities: []string{f.Subject, f.Predicate}, Kind: f.Kind, Group: f.CatalogGroup() + "\x00" + f.Subject + "\x00" + f.Predicate, Source: f.Source, Version: f.Version}
+}
+
+// CatalogGroup identifies this fact's applicability within its desktop.
+func (f Fact) CatalogGroup() string {
+	return entityGroup(f.ContextID, f.Scope)
 }

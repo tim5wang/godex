@@ -16,6 +16,26 @@ type Catalog struct {
 	Relations []CatalogRelation
 	Groups    map[string]string // document id -> applicability group
 }
+
+// RelatedEvidenceIDs returns the proof records for directly adjacent matches.
+// It uses the same ambiguity and applicability checks as result ranking.
+func (c Catalog) RelatedEvidenceIDs(query string) []string {
+	plan := planCatalog(query, c)
+	seen := map[string]bool{}
+	var ids []string
+	for entityID, edges := range plan.related {
+		group := plan.names[entityID].Group
+		for _, edge := range edges {
+			if group != "" && c.Groups[edge.FactID] == group && !seen[edge.FactID] {
+				seen[edge.FactID] = true
+				ids = append(ids, edge.FactID)
+			}
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 type CatalogEntity struct {
 	ID, Kind, Name, Group string
 	Aliases               []string

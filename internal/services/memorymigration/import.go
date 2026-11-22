@@ -215,6 +215,18 @@ func writePartition(ctx context.Context, file string, at time.Time, part migrati
 				}
 			}
 		}
+		if part.Catalog != nil {
+			content, err := json.Marshal(part.Catalog)
+			if err != nil {
+				return err
+			}
+			if err := tx.PutEpisode(txCtx, store.Episode{
+				ID: catalogEpisodeID, Scope: part.Report.Scope, Namespace: namespace, Role: "catalog",
+				At: at.Unix(), Content: string(content), ContentHash: hash(content),
+			}); err != nil {
+				return err
+			}
+		}
 		return tx.PutEpisode(txCtx, store.Episode{
 			ID: receiptID, Scope: part.Report.Scope, Namespace: namespace, Role: "migration",
 			At: at.Unix(), Content: proof, ContentHash: hash([]byte(proof)),

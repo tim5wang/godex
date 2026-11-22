@@ -289,3 +289,25 @@ GOWORK="$g03_workspace/go.work" go run -tags=gmem_probe ./examples/memory-recall
 ```
 
 线上依赖以公开版本固定。本地 gmem 修改通过临时 workspace 交叉复验。
+
+### G03 一跳关系与意图排序
+
+G02 映射 v3 的桌面快照可附带 `memory_entity_relations`，内容来自同一 owner、桌面的实体关系目录。导入时只接受活动的 `part_of` 关系，两端实体和关系证明均需匹配冻结时当前有效的事实、版本及适用范围。验证后的目录与事实保存在同一个 gmem 分区，经分区标识、scope、内容摘要和冻结时间校验后读出。原始目录和关系记录留在冻结快照。
+
+`memory-recall-eval -gmem-shadow` 并行呈现三条评测路径。原始 gmem 排名继续记录为 `<入口>/gmem`，`<入口>/gmem-ranked` 用同一批词法候选和同分区的一跳证明记录，复用 GoDex 的目录、意图与去重排序。词法候选和补读的证明各最多 20 条，最终上限 5。只从本次查询明确匹配且无歧义的实体展开一跳，补读项也需满足相关性筛选。结果解释保留命中的关系 ID、事实 ID 和事实版本。去重保留适用范围、事实类型、否定和参数不同的证据。
+
+| 数据集 | 指标 | 原始 gmem | 一跳补召回与重排 |
+| --- | --- | ---: | ---: |
+| 冻结 holdout，三个入口 | Recall@5 | 100% | 100% |
+| 冻结 holdout，三个入口 | 精确率 | 94.12% | 100% |
+| 桌面别名集，10 条查询 | Recall@5 | 92.86% | 100% |
+| 意图集，每个入口 12 条查询 | 精确率 | 68.18% | 100% |
+| 多轮集，每个入口 20 条查询 | Recall@5、精确率 | 100% | 100% |
+
+同进程使用本地 gmem `bc8c667` 测得上述结果，无答案准确率保持 100%，越权或失效命中、证据错误和模型调用为 0。桌面冻结 holdout 的 p95 在单次本机样本中为 0.727 ms 与 0.811 ms。另一组用未出现在既有语料中的模块名验证了失效、跨适用范围、旧证明版本、禁止二跳和冻结时间边界。
+
+开发集的 macOS OCR 查询仍缺一条补充证据。已有标注集的成绩用于回归，在线试点还需用独立反馈验证泛化。GoDex 固定公开 gmem 依赖，离线数据通过临时 Go workspace 链接本地修复。
+
+```sh
+GOWORK=off go test -mod=readonly -tags=gmem_probe ./examples/memory-recall-eval ./internal/services/memorymigration -run 'TestShadow|TestCatalog|TestAliases' -count=1
+```

@@ -15,6 +15,7 @@ import (
 	"github.com/tim5wang/gmem/store"
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/scope"
+	"github.com/tim5wang/godex/internal/platform/retrieval"
 	"github.com/tim5wang/godex/internal/services/memorymigration"
 )
 
@@ -55,6 +56,11 @@ func TestShadowEvaluationPreservesEvidenceAndIsolation(t *testing.T) {
 						t.Fatalf("%s query or evidence mismatch: %+v", engine, row)
 					}
 				}
+				rankedName := engine + "/gmem-ranked"
+				ranked := r.Metrics[rankedName+"/all"]
+				if ranked.Queries != l.Queries || ranked.Forbidden != 0 || s.EvidenceErrors[rankedName] != 0 {
+					t.Fatalf("%s unsafe or incomplete comparison: metrics=%+v shadow=%+v", rankedName, ranked, s)
+				}
 			}
 			if test.name == "frozen" && r.CorpusSHA != g01CorpusSHA {
 				t.Fatal("frozen G01 corpus changed")
@@ -74,8 +80,52 @@ func TestShadowEvaluationPreservesEvidenceAndIsolation(t *testing.T) {
 						}
 					}
 				}
+				for _, row := range r.Results["desktop/gmem-ranked"] {
+					switch row.Query {
+					case "AE2 wc_attention_actions snooze":
+						child := slices.Index(row.Retrieved, "child")
+						if child < 0 || !slices.Contains(row.Retrieved, "root") || slices.Contains(row.Retrieved, "grandchild") {
+							t.Fatalf("one-hop ranking returned %v", row.Retrieved)
+						}
+						signal := row.Signals[child].(retrieval.Signals)
+						if len(signal.Related) != 1 || signal.Related[0].RelationID == "" ||
+							signal.Related[0].FactID == "" || signal.Related[0].FactVersion != row.Evidence[child].SourceVersion {
+							t.Fatalf("one-hop proof = %+v, evidence = %+v", signal.Related, row.Evidence[child])
+						}
+					case "common_tool", "private_remote_alias":
+						if len(row.Retrieved) != 0 {
+							t.Errorf("ranked ambiguous or foreign alias %q returned %v", row.Query, row.Retrieved)
+						}
+					}
+				}
 			}
 		})
+	}
+}
+
+func TestShadowRankedIntentKeepsDistinctEvidence(t *testing.T) {
+	raw, err := os.ReadFile("testdata/intent-corpus.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := evaluateReport("intent-test", raw, true, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, engine := range []string{"desktop", "personal", "session"} {
+		name := engine + "/gmem-ranked"
+		for _, row := range r.Results[name] {
+			want := slices.Clone(row.Expected)
+			got := slices.Clone(row.Retrieved)
+			slices.Sort(want)
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("%s query %q = %v, want %v", name, row.Query, got, want)
+			}
+		}
+		if m := r.Metrics[name+"/all"]; m.Queries != 12 || m.Recall != 1 || m.NoResultAccuracy != 1 {
+			t.Fatalf("%s metrics: %+v", name, m)
+		}
 	}
 }
 

@@ -334,12 +334,12 @@ func toolExchangeNextAction(query string, enabled, alreadyActive, disabled, bloc
 
 // NewToolExchangeTool creates a new tool exchange tool.
 func NewToolExchangeTool(manager ToolCatalogManager) Tool {
-	return NewTypedTool(NewToolSpec("tool_exchange", "Load or unload tool bundles and inspect which bundles are active", map[string]interface{}{
+	return NewTypedTool(NewToolSpec("tool_exchange", "Manage session-wide tool bundles. When task_capabilities is available, use it first for actions scoped to the current request.", map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
 			"query": map[string]interface{}{
 				"type":        "string",
-				"description": "Optional natural-language capability query. Use this when the needed bundle name is unknown; if the bundle name is obvious, prefer enable_bundles directly.",
+				"description": "Optional natural-language query for a session-wide tool bundle.",
 			},
 			"enable_bundles": map[string]interface{}{
 				"type":  "array",

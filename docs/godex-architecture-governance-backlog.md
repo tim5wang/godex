@@ -105,9 +105,10 @@
 
 ### B04 自主发现桌面能力并交付架构草稿 · L
 
-- [ ] **B04a** 在当前桌面注册按需读取和生成图草稿的能力。复用现有架构模型及附件/产物引用，先走单 Agent。测试入口只提供用户目标、范围和证据约束，核对模型自行选择读能力和交付能力、组织结果与回收 schema。
+- [x] **B04a** 通过同一对话按需组合架构读取和草稿预览。工作桌面模板引导助手优先发现本轮动作，受限角色按可用能力交付。离线测试验证 schema 回收，真实模型复验用同一张合成桌面构造三种任务。
 - [x] **B04b** 桌面 Web 全量编辑使用 `if_revision`，冲突时保留表格草稿。旧 PUT 与 B02 的预览、提交和补偿共用授权、版本比较和审计路径，响应结构兼容。审计单独标记无条件写入，部署可开启 `runtime.require_architecture_revision` 结束兼容。B03 回执可打开原预览，由用户确认发布或撤回。
 - 验收最初指令无工具名或步骤，Agent 自选能力并交付草稿。用真实模型复验有干扰候选、主选能力不可用和替代交付三种输入，按结果和边界判定。用户授权范围内直接执行，需加授权的正式修改只暂停该动作。错版本保留草稿，重复提交可查回执，正式变更可以补偿。运行 `go test ./internal/core/workcontext ./internal/services/backend ./internal/runtime/httpapi -count=1` 和 `cd ui/web && corepack pnpm exec playwright test e2e/work-desktop.spec.ts`。回退保留旧读写格式和已写 revision，撤下新工具入口。
+- 2026-11-22 使用 `GODEX_M1_LIVE_PROFILE=deepseek.deepseek-v4.1-flash go test ./internal/services/backend -run '^TestLiveDesktopArchitectureDelivery$' -v -count=1` 通过三个场景。有无关待办时完成一次读取和一次草稿预览，成员会话只读后用回复交付，指定 Mermaid 时只读后从对话交付。正式修订均保持为 1。Chromium 桌面工作台与回执用例合计 58 项通过。
 
 ### B05 扩展治理动作 · L
 

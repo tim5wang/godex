@@ -429,7 +429,7 @@ type taskCapabilityArgs struct {
 }
 
 func (s *TaskCapabilities) controlTool() Tool {
-	spec := NewToolSpec(taskCapabilitiesTool, "Discover specialized actions for the current task. List short descriptions, select a needed action to load its schema in the next request, release it when finished, or inspect task limits and selection status.", map[string]any{
+	spec := NewToolSpec(taskCapabilitiesTool, "Discover permitted actions for the current task. Check this before enabling bundles for the same work. List short descriptions, select a needed action to load its schema in the next request, release it when finished, or inspect task limits and selection status.", map[string]any{
 		"type": "object", "required": []string{"action"},
 		"properties": map[string]any{
 			"action": map[string]any{"type": "string", "enum": []string{"list", "select", "release", "status"}},

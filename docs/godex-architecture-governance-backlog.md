@@ -57,6 +57,7 @@
 
 - [ ] 复用 `internal/core/llmcapture` 的请求指纹和前缀差异、`internal/agent/cache_stats.go` 的 usage。用单轮、20 轮稳定历史、高频进展、切 bundle 及 compaction fixture 报告 schema/系统/动态尾部 token、共享前缀、provider cache-read / input、总 token、首字延迟和完成率。按冷/热、模型与端点分组，用合成数据。 [现有诊断](./codex-cache.md)
 - [ ] 记录 Web/Wear/IM 文本预算样例，统计前端首次载入压缩体积。由相同提交和同一 Web 资产运行 release，测平台归档、实际二进制和空状态启动。固定 Go/pnpm 版本和命令。
+- 进展：编排默认页改为进入「流程库」时加载流程代码。本地 `make web-bundle-check` 的编排路由冷加载预算测量从 1304.4 KiB 降到 773.1 KiB，上限 1280.0 KiB。生产构建的 Chromium smoke 覆盖默认编排页、两个旧入口、切换标签和实际资源请求。
 - 验收可用同一 fixture 重跑，并有可比的计量口径。真实模型样本需注明 Provider 缓存能力、请求参数和样本数。参考命令 `make web-bundle-check` 与 `make release DIST_DIR="$(mktemp -d)"`。回退使用现有 usage 和 release 检查。
 
 ### A04 缩小 Serve 装配面 · M

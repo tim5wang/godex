@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
-import { Tabs } from "antd";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { Spin, Tabs } from "antd";
 import { useLocation } from "react-router-dom";
 import { useI18n } from "../../i18n";
 import { BusinessAgentsPage } from "../business-agents/BusinessAgentsPage";
-import { FlowsPage } from "../flows/FlowsPage";
+
+const FlowsPage = lazy(() =>
+  import("../flows/FlowsPage").then(({ FlowsPage }) => ({ default: FlowsPage })),
+);
 
 const AGENT_TAB = "agents";
 const FLOW_TAB = "flows";
@@ -51,7 +54,11 @@ export function OrchestrationPage() {
           {
             key: FLOW_TAB,
             label: t("orchestration.tabFlows"),
-            children: <FlowsPage />,
+            children: (
+              <Suspense fallback={<Spin />}>
+                <FlowsPage />
+              </Suspense>
+            ),
           },
         ]}
       />

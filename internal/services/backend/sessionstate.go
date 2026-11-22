@@ -266,6 +266,9 @@ func (s *sessionState) updateTurnStatus(turnID, status, pendingRequestID, errorT
 	s.turnsMu.Lock()
 	defer s.turnsMu.Unlock()
 	idx := turnRecordIndex(s.turns, turnID)
+	if status == "canceling" && (idx < 0 || (s.turns[idx].Status != "running" && s.turns[idx].Status != "canceling")) {
+		return
+	}
 	record := TurnRecord{ID: turnID, StartedAt: now}
 	if idx >= 0 {
 		record = s.turns[idx]

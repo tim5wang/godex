@@ -24,7 +24,18 @@ func (s *Service) ApprovePermission(ctx context.Context, sessionID, requestID st
 	if err != nil {
 		return tools.PermissionResolution{}, err
 	}
-	if isInFlightACPPermission(session.agent.PendingPermissions(sessionID), requestID) {
+	pendingPermissions := session.agent.PendingPermissions(sessionID)
+	for _, pending := range pendingPermissions {
+		if pending.ID == requestID {
+			if worker := s.boundWorkerRecord(session, pending.Request.TurnID); worker != nil {
+				if err := worker.withActiveGrant(ctx, false, nil); err != nil {
+					return tools.PermissionResolution{}, err
+				}
+			}
+			break
+		}
+	}
+	if isInFlightACPPermission(pendingPermissions, requestID) {
 		resolution, err := session.agent.ApprovePendingPermission(sessionID, requestID, scope)
 		if err != nil {
 			return tools.PermissionResolution{}, err
@@ -64,6 +75,9 @@ func (s *Service) ApprovePermission(ctx context.Context, sessionID, requestID st
 			}
 		}
 		resumeTurnID := approvalResumeTurnID(session, resolution.Request.TurnID, resolvedRequestID, session.nextTurnID(s.now()))
+		if s.boundWorkerRecord(session, resolution.Request.TurnID) != nil {
+			resumeTurnID = resolution.Request.TurnID
+		}
 		resolution.ResumeTurnID = resumeTurnID
 		resumeResult, resumeErr := s.resumePendingTurnLocked(ctx, session, requestID, resumeTurnID)
 		resolution.Resumed = true

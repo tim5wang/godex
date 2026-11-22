@@ -122,6 +122,7 @@ export function TaskBoardDialogs({ controller }: { controller: TaskBoardControll
     executeMutation,
     recoverMutation,
     retryMutation,
+    cancelExecutionMutation,
     reconcileMutation,
     deleteMutation,
     grouped,
@@ -358,6 +359,8 @@ export function TaskBoardDialogs({ controller }: { controller: TaskBoardControll
                       onInvalidate={() => detailQuery.refetch()}
                       onRecover={(text) => recoverMutation.mutate({ cardId: detail.id, executionId: execution.id, text })}
                       onRetry={() => retryMutation.mutate({ cardId: detail.id, executionId: execution.id })}
+                      onCancel={() => cancelExecutionMutation.mutate({ cardId: detail.id, executionId: execution.id })}
+                      cancelling={cancelExecutionMutation.isPending}
                     />
                   ))}
                 </div>
@@ -765,6 +768,8 @@ function ExecutionRow({
   onInvalidate,
   onRecover,
   onRetry,
+  onCancel,
+  cancelling,
 }: {
   execution: TaskboardExecution;
   card: TaskboardCard;
@@ -772,10 +777,15 @@ function ExecutionRow({
   onInvalidate: () => void;
   onRecover: (text: string) => void;
   onRetry: () => void;
+  onCancel: () => void;
+  cancelling: boolean;
 }) {
   const { t } = useI18n();
   const [recoveryText, setRecoveryText] = useState("");
   const running = execution.status === "running";
+  const bound = !!execution.host?.turn_id;
+  const canCancel = bound && !execution.delivery_id &&
+    (running || (execution.status === "completed" && card.status === "in_review"));
   const error = !!execution.error_type || !!execution.last_error || execution.status === "failed";
 
   const submitRecover = () => {
@@ -817,7 +827,12 @@ function ExecutionRow({
           {execution.summary}
         </Typography.Paragraph>
       )}
-      {running && (
+      {canCancel && (
+        <Button size="small" danger loading={cancelling} onClick={onCancel}>
+          {t("taskboard.cancelExecution")}
+        </Button>
+      )}
+      {running && !bound && (
         <div style={{ display: "flex", gap: 6, marginTop: 4, alignItems: "center" }}>
           <Input
             size="small"

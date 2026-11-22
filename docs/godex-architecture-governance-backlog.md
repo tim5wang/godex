@@ -168,7 +168,8 @@
 - [x] 成功交付落入会话后关联到原 execution。任务板 reconcile 可从 JSON 或 SQLite 补写丢失的关联，校验会话拥有者并匹配原回合。取消或失败的执行拒绝覆盖，同卡后来发生的会话回合各自保留交付。工作卡的验收仍走既有流程。
 - [ ] 在 `workerruntime/types.go`、本地实现、`backend/taskboard_executor.go` 和 WorkContext 委派处先做一条稳定的 `context → card → execution → session/job → delivery` 路径。把已受权的只读 worker 放入 B03 可选能力视图，主 Agent 可自行选择直接处理或派工。向 worker 传更窄的资源和预算，沿现有 durable store 记录幂等请求、attempt、取消和回执。
 - [x] 为首个预览派工的 worker 保存启动前检查点。对账确认已登记的回合尚未被接受时，关闭该执行并释放卡片供重新预览。新执行通过 `retry_of` 保留来源。已接收记录、在途提交和较新的会话检查点均不会触发此类关闭。缺少可验证的会话检查点时保留原记录。
-- [ ] 为已接受后中断的执行补显式取消与新 attempt 链接，并验证撤权后的迟到结果。
+- [x] 任务板可取消已接收的执行，涵盖在线回合、等待审批和重启后尚未打开的会话。先关闭指定执行，再向在线回合发停止信号。新预览派工保留 `retry_of`，原回合仅允许在授权有效时显式续跑。
+- [x] worker 移卡和交付写回使用同一桌面授权校验，校验会话链接及归档时间。同一会话解绑重绑、桌面归档后恢复，都不能让先前的执行重新取得权限。取消及撤权保留已有执行历史。
 - 验收同一架构草稿场景覆盖容易与可并行两种输入。前者就地完成，后者在已授权范围内验证一次并行派工。重复触发只有一个有效执行，进程崩溃后找到已完成回执，权限撤销或取消后迟到结果不能推进状态，人工验收后才完成卡片。 `go test ./internal/workerruntime ./internal/plugins/taskboard ./internal/services/backend ./internal/agent -count=1` 加定向 race。依赖 B02/B03/B04/B06/C01，可和 R02 并行。回退关闭新适配，保留已落账 job/执行引用。
 
 ### C04 具名数字员工 MVP · M

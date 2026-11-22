@@ -2,12 +2,14 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/memory"
+	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 )
@@ -102,12 +104,9 @@ func (e *TaskboardExecutor) Reconcile(ctx context.Context) (taskboard.ReconcileR
 				// repair/cleanup step rather than auto-finalizing on a guess.
 				continue
 			}
-			completed := ex.Host != nil && ex.Host.TurnID != "" && len(snapshot.Turns) == 1 && snapshot.Turns[0].Status == "completed"
-			if completed && needsDelivery {
-				if delivery := snapshot.Turns[0].Delivery; delivery != nil {
-					if err := e.ledger.LinkExecutionDelivery(card.ID, sessionID, ex.Host.TurnID, delivery.ID); err != nil {
-						return report, err
-					}
+			if needsDelivery {
+				if err := e.reconcileWorkerDelivery(ctx, card, ex, snapshot.Turns); err != nil {
+					return report, err
 				}
 			}
 			if !running {
@@ -182,6 +181,18 @@ func (e *TaskboardExecutor) Reconcile(ctx context.Context) (taskboard.ReconcileR
 	}
 	report.Duration = e.service.now().Sub(started)
 	return report, nil
+}
+
+func (e *TaskboardExecutor) reconcileWorkerDelivery(ctx context.Context, card taskboard.Card, execution taskboard.Execution, turns []TurnRecord) error {
+	if len(turns) != 1 || turns[0].Status != "completed" || turns[0].Delivery == nil {
+		return nil
+	}
+	worker := &taskboardWorkerTurn{e, card, execution}
+	err := worker.linkDelivery(ctx, turns[0].Delivery.ID)
+	if errors.Is(err, workcontext.ErrNotFound) || errors.Is(err, taskboard.ErrInvalidTransition) || errors.Is(err, taskboard.ErrCardNotFound) {
+		return nil
+	}
+	return err
 }
 
 // isStalled reports whether a non-live running execution has made no progress
@@ -342,6 +353,9 @@ func (e *TaskboardExecutor) Recover(ctx context.Context, cardID, executionID, te
 	ex, ok := findExecution(card, executionID)
 	if !ok {
 		return "", fmt.Errorf("taskboard: execution %s not found on card %s", executionID, cardID)
+	}
+	if ex.Host != nil && ex.Host.TurnID != "" {
+		return "", fmt.Errorf("taskboard: resume the bound turn or cancel and preview a fresh execution")
 	}
 	sessionID := executionSessionID(ex)
 	if sessionID == "" {

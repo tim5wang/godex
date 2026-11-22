@@ -78,6 +78,7 @@ import type {
   TaskboardCard,
   TaskboardCardCreateInput,
   TaskboardCardPatchInput,
+  TaskboardExecution,
   TaskboardExecutionObservation,
   TaskboardReconcileReport,
 } from "./types";
@@ -654,6 +655,14 @@ export function recoverTaskboardExecution(token: string | null, id: string, exec
 export function retryTaskboardExecution(token: string | null, id: string, executionId: string) {
   return request<{ turn_id: string; message: string }>(
     `/v1/taskboard/cards/${encodeURIComponent(id)}/executions/${encodeURIComponent(executionId)}/retry`,
+    { method: "POST" },
+    token,
+  );
+}
+
+export function cancelTaskboardExecution(token: string | null, id: string, executionId: string) {
+  return request<{ execution: TaskboardExecution }>(
+    `/v1/taskboard/cards/${encodeURIComponent(id)}/executions/${encodeURIComponent(executionId)}/cancel`,
     { method: "POST" },
     token,
   );

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 )
 
 func init() {
@@ -74,6 +75,35 @@ func (s *Store) SessionRole(ctx context.Context, scope Scope, contextID, session
 	var role string
 	err := s.db.QueryRowContext(ctx, `SELECT s.role FROM wc_context_sessions s JOIN wc_contexts c ON c.tenant_id=s.tenant_id AND c.id=s.context_id WHERE c.tenant_id=? AND c.owner_id=? AND c.id=? AND s.session_id=?`, tenant, owner, contextID, sessionID).Scan(&role)
 	return role, notFound(err)
+}
+
+// WithDelegatedCard serializes a taskboard commit with local changes to the
+// desktop grant. An empty sessionID checks card ownership for operator
+// cancellation, including on archived desktops. commit must only use the
+// taskboard ledger. The connection stays reserved until commit returns.
+func (s *Store) WithDelegatedCard(ctx context.Context, scope Scope, cardID, sessionID, linkID string, startedAt time.Time, commit func() error) error {
+	tenant, owner := scopeArgs(scope)
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var found int
+	err = conn.QueryRowContext(ctx, `
+		SELECT 1 FROM wc_context_tasks t
+		JOIN wc_contexts c ON c.tenant_id=t.tenant_id AND c.id=t.context_id
+		LEFT JOIN wc_context_sessions w ON w.tenant_id=c.tenant_id AND w.context_id=c.id AND w.session_id=?
+		WHERE c.tenant_id=? AND c.owner_id=? AND t.card_id=?
+		AND (?='' OR (c.status<>'archived' AND c.archived_at<? AND w.role='worker'
+			AND w.created_at<=? AND (?='' OR w.id=?)))`,
+		sessionID, tenant, owner, cardID, sessionID, formatStamp(startedAt), formatStamp(startedAt), linkID, linkID).Scan(&found)
+	if err != nil {
+		return notFound(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return commit()
 }
 
 // DelegationBinding is a backend-only ownership lookup from the persisted

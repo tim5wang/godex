@@ -157,8 +157,21 @@ func newTaskboardTool(ledger toolLedger, executor Executor, scope *CardScope) to
 		},
 		"required": []string{"action"},
 	}, nil), func(ctx context.Context, args taskboardArgs) (tools.ToolResult, error) {
+		if guard, ok := ctx.Value(workerTurnKey{}).(workerTurnGuard); ok {
+			return guard(ctx, strings.TrimSpace(args.Action), strings.TrimSpace(args.CardID), func() (tools.ToolResult, error) {
+				return dispatchTaskboard(ctx, ledger, executor, args)
+			})
+		}
 		return dispatchTaskboard(ctx, ledger, executor, args, scope)
 	})
+}
+
+type workerTurnKey struct{}
+type workerTurnGuard func(context.Context, string, string, func() (tools.ToolResult, error)) (tools.ToolResult, error)
+
+// WithWorkerTurn authorizes board operations against the host's bound attempt.
+func WithWorkerTurn(ctx context.Context, guard workerTurnGuard) context.Context {
+	return context.WithValue(ctx, workerTurnKey{}, guard)
 }
 
 // taskboardArgs carries the union of parameters across actions; only the

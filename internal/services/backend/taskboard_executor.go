@@ -9,9 +9,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/core/workcontext"
-	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
-	"github.com/tim5wang/godex/internal/platform/logger"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 )
 
@@ -195,10 +193,13 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 			}
 		}()
 	}
+	var workerLinkID string
 	if workID != "" {
-		if _, err := plan.store.LinkSession(ctx, workScope, workID, workcontext.SessionLink{SessionID: sessionID, Topic: card.Title, Role: "worker"}); err != nil {
+		link, err := plan.store.LinkSession(ctx, workScope, workID, workcontext.SessionLink{SessionID: sessionID, Topic: card.Title, Role: "worker"})
+		if err != nil {
 			return taskboard.Execution{}, fmt.Errorf("taskboard: bind execution to work desktop: %w", err)
 		}
+		workerLinkID = link.ID
 	}
 	// A card keeps one stable execution session. If PJM explicitly changes the
 	// template on a later dispatch, apply the new template to that reused
@@ -223,6 +224,7 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 		// Reserve the exact turn before committing the execution and before the
 		// worker can call the model. Queue items can be steered into other turns.
 		hostRef.TurnID = session.nextTurnID(e.service.now())
+		hostRef.DesktopLinkID = workerLinkID
 		var replay bool
 		execution, replay, err = e.ledger.StartExecutionAtVersion(card.ID, executionID, sessionID, "taskboard", hostRef, plan.Version)
 		if err != nil {
@@ -277,18 +279,6 @@ func (s *Service) ensureDispatchBaseline(ctx context.Context, session *sessionSt
 		return err
 	}
 	return s.persistSession(session, s.now())
-}
-
-func (s *Service) linkTaskboardTurnDelivery(sessionID, turnID string, envelope message.Envelope, delivery *events.TurnDelivery) {
-	cardID := envelope.Metadata[taskboardCardIDMetadataKey]
-	if cardID == "" || delivery == nil {
-		return
-	}
-	if ledger := s.TaskboardLedger(); ledger != nil {
-		if err := ledger.LinkExecutionDelivery(cardID, sessionID, turnID, delivery.ID); err != nil {
-			logger.Warnf("link taskboard delivery for %s/%s: %v", sessionID, turnID, err)
-		}
-	}
 }
 
 // projectRoot resolves the project's default root dir (its first work dir) for

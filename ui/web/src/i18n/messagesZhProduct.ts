@@ -417,6 +417,9 @@ export const zhProductMessages = {
       retry: "重试",
       retrySubmitted: "重试已提交",
       retryFailed: "重试回合失败",
+      cancelExecution: "取消执行",
+      executionCancelled: "执行已取消",
+      executionCancelFailed: "取消执行失败",
       action: {
         plan: "规划",
         claim: "认领",

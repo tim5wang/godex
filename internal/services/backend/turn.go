@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
+
 	"github.com/tim5wang/godex/internal/agent"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/conversation"
@@ -14,9 +17,8 @@ import (
 	"github.com/tim5wang/godex/internal/domain/security"
 	"github.com/tim5wang/godex/internal/domain/task"
 	"github.com/tim5wang/godex/internal/domain/todo"
+	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/tools"
-	"strings"
-	"time"
 )
 
 func (s *Service) Submit(ctx context.Context, sessionID string, envelope message.Envelope) (*SubmitResult, error) {
@@ -310,13 +312,25 @@ func (s *Service) GetTurn(ctx context.Context, sessionID, turnID string) (*TurnR
 
 // CancelTurn requests cancellation of the active asynchronous turn.
 func (s *Service) CancelTurn(ctx context.Context, sessionID, turnID string) (*CancelTurnResult, error) {
-	_ = ctx
 	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	activeTurnID, ok := session.cancelActiveTurn(turnID)
+	activeTurnID := session.activeTurnID()
+	if activeTurnID == "" || (strings.TrimSpace(turnID) != "" && activeTurnID != strings.TrimSpace(turnID)) {
+		return nil, newTurnNotFoundError(turnID)
+	}
+	worker := s.boundWorkerRecord(session, activeTurnID)
+	if worker != nil {
+		if _, err := worker.markCancelled(ctx); err != nil {
+			return nil, err
+		}
+	}
+	_, ok := session.cancelActiveTurn(activeTurnID)
 	if !ok {
+		if worker != nil {
+			return &CancelTurnResult{SessionID: sessionID, TurnID: activeTurnID, Status: "canceled", UpdatedAt: s.now()}, nil
+		}
 		return nil, newTurnNotFoundError(turnID)
 	}
 	now := s.now()
@@ -435,6 +449,9 @@ func (s *Service) RetryTurnAsync(ctx context.Context, sessionID, turnID string) 
 	if previous.Envelope == nil {
 		return nil, newTurnNotRetryableError(turnID, "original input was not persisted")
 	}
+	if s.boundWorkerTurn(sessionID, previous.ID, *previous.Envelope) != nil {
+		return nil, newTurnNotRetryableError(turnID, "preview the desktop card again for a new execution")
+	}
 	currentMessages := session.agent.GetMessages()
 	if previous.PriorMessageCount < 0 || previous.PriorMessageCount > len(currentMessages) {
 		return nil, newTurnNotRetryableError(turnID, "conversation has changed since the original turn")
@@ -494,6 +511,11 @@ func (s *Service) resumeTurnWithGate(session *sessionState, turnID string, relea
 		return nil, err
 	}
 	sessionID := session.id
+	if worker := s.boundWorkerTurn(sessionID, record.ID, *record.Envelope); worker != nil {
+		if err := worker.withActiveGrant(context.Background(), false, nil); err != nil {
+			return nil, newTurnNotResumableError(record.ID, "desktop worker grant is no longer active")
+		}
+	}
 	if automatic && !session.claimAutomaticResume(record.ID) {
 		return nil, newTurnNotResumableError(record.ID, "automatic resume is no longer pending")
 	}
@@ -587,6 +609,9 @@ func (s *Service) startUserTurnLocked(session *sessionState, envelope message.En
 }
 
 func (s *Service) startUserTurnWithIDLocked(session *sessionState, envelope message.Envelope, persistRunning bool, turnID string) (preparedUserTurn, *SubmitResult, error) {
+	if recoveryOf := envelope.Metadata["recovery_of_turn_id"]; recoveryOf != "" && s.boundWorkerRecord(session, recoveryOf) != nil {
+		return preparedUserTurn{}, nil, newTurnNotResumableError(recoveryOf, "resume the exact desktop worker turn")
+	}
 	harness, err := resolveTurnHarness(session, envelope)
 	if err != nil {
 		return preparedUserTurn{}, nil, err
@@ -717,6 +742,10 @@ func (s *Service) startUserTurnWithIDLocked(session *sessionState, envelope mess
 
 func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionState, turnID string, envelope message.Envelope, runtimeCtx automation.SessionContext, priorMessageCount int, capabilityMode turnCapabilityMode) (*SubmitResult, error) {
 	sessionID := session.id
+	worker := s.boundWorkerTurn(sessionID, turnID, envelope)
+	if worker != nil {
+		ctx = taskboard.WithWorkerTurn(ctx, worker.guardTool)
+	}
 	verification, closeVerification, verificationErr := s.beginMemoryVerification(ctx, session, turnID)
 	defer closeVerification()
 	workspaceBefore := captureLedgerWorkspace(session.agent.SandboxBinding())
@@ -752,6 +781,9 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 	runErr := verificationErr
 	if runErr == nil {
 		runErr = harnessErr
+	}
+	if runErr == nil && worker != nil {
+		runErr = worker.withActiveGrant(ctx, false, nil)
 	}
 	if runErr == nil {
 		options := agent.RunOptions{
@@ -837,104 +869,9 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 		s.syncACPSessionIDs(session, requestedHarness)
 	}
 	runErr = s.finishMemoryVerificationRun(ctx, verification, runErr)
-	returnErr := runErr
-	submitStatus := "completed"
-	pendingApproval := false
-	pendingRequestID := ""
-	var pendingErr tools.ErrPermissionPending
-	turnCanceled := runErr != nil && errors.Is(context.Cause(ctx), ErrTurnCanceled)
-	if errors.As(runErr, &pendingErr) {
-		pendingApproval = true
-		pendingRequestID = strings.TrimSpace(pendingErr.RequestID)
-		submitStatus = "pending_approval"
-		returnErr = nil
-		session.agent.SetPendingResume(pendingRequestID, priorMessageCount, envelope, runtimeCtx, session.pendingTurnInjections(turnID)...)
-	} else if turnCanceled {
-		submitStatus = "canceled"
-		returnErr = nil
-		session.agent.ClearPendingResume()
-	} else {
-		session.agent.ClearPendingResume()
-	}
-	artifactAttachments, artifactWarnings := s.materializeArtifactPaths(sessionID, artifactEvents.Paths())
-	if len(artifactAttachments) > 0 {
-		session.agent.AppendAssistantDelivery("", "", artifactAttachments)
-	}
-	updatedAt := s.now()
-	status := submitStatus
-	if runErr != nil && !pendingApproval && !turnCanceled {
-		status = "error"
-	}
-	if status != "pending_approval" {
-		session.promoteTurnInjectionsToQueue(turnID, updatedAt)
-		_ = s.writeSessionQueue(session)
-	}
-	errorText := ""
-	if status == "error" && runErr != nil {
-		// 5.2 Turn Error layering: a NonRetryableTurnError carries a precise
-		// user-facing message (e.g. an invalid request shape) that should
-		// surface verbatim; every other failure keeps the raw error so
-		// provider internals stay debuggable without leaking via the UI.
-		if conversation.ClassifyTurnError(runErr) == conversation.TurnErrorNonRetryable {
-			errorText = conversation.TurnFailureMessage(runErr)
-		} else {
-			errorText = runErr.Error()
-		}
-	}
-	status = memoryVerificationTurnStatus(status, runErr)
-	delivery := session.recordTurnDelivery(turnID, status, pendingRequestID, reply.Text(), artifactAttachments, runErr)
-	session.updateTurnStatus(turnID, status, pendingRequestID, errorText, updatedAt)
-	if status == "error" {
-		session.updateTurnPhase(turnID, conversation.PhaseError, "", "", updatedAt)
-	} else if status == "canceled" || status == "interrupted" {
-		session.updateTurnPhase(turnID, conversation.PhaseInterrupted, "", "", updatedAt)
-	}
-	changedFiles, changesKnown := ledgerWorkspaceChanges(workspaceBefore)
-	ledgerErr := s.updateProjectLedgerFromTurn(session, turnID, envelope, status, runErr, priorMessageCount, updatedAt, changedFiles, changesKnown)
-	turnWriteErr := s.writeSessionTurns(session)
-	persistErr := s.persistSession(session, updatedAt)
-	for _, err := range []error{ledgerErr, turnWriteErr, persistErr} {
-		if err == nil {
-			continue
-		}
-		if returnErr == nil {
-			returnErr = err
-		} else {
-			session.events.Emit(events.Event{
-				SessionID: sessionID,
-				TurnID:    turnID,
-				Type:      events.EventWarningRaised,
-				Timestamp: updatedAt,
-				Payload: events.NoticePayload{
-					Message: fmt.Sprintf("failed to persist session state: %v", err),
-				},
-			})
-		}
-	}
-	for _, warning := range artifactWarnings {
-		session.events.Emit(events.Event{
-			SessionID: sessionID,
-			TurnID:    turnID,
-			Type:      events.EventWarningRaised,
-			Timestamp: updatedAt,
-			Payload:   events.NoticePayload{Message: warning},
-		})
-	}
-
-	if turnWriteErr == nil && persistErr == nil && status == "completed" {
-		s.linkTaskboardTurnDelivery(sessionID, turnID, envelope, delivery)
-	}
-	s.publishTurnCompletion(session, turnID, status, updatedAt, priorMessageCount, persistErr == nil, delivery)
-
-	return &SubmitResult{
-		SessionID:        sessionID,
-		TurnID:           turnID,
-		Completed:        runErr == nil,
-		Status:           status,
-		PendingApproval:  pendingApproval,
-		PendingRequestID: pendingRequestID,
-		UpdatedAt:        updatedAt,
-	}, returnErr
+	return s.commitAgentTurnOutcome(ctx, session, preparedUserTurn{
+		TurnID: turnID, Envelope: envelope, RuntimeContext: runtimeCtx, PriorMessageCount: priorMessageCount,
+	}, worker, reply.Text(), artifactEvents.Paths(), workspaceBefore, runErr)
 }
 
 func (s *Service) checkpointRunningTurn(session *sessionState, turnID, harnessID string) {

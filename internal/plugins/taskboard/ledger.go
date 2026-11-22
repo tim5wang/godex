@@ -1041,7 +1041,8 @@ func (l *Ledger) startExecutionLocked(cardID, executionID, sessionID, actor stri
 		}
 		if last := len(card.Executions) - 1; last >= 0 && host != nil && host.TurnID != "" {
 			previous := card.Executions[last]
-			if previous.Status == ExecutionFailed && previous.ErrorType == ErrTypeDispatch {
+			if previous.Host != nil && previous.Host.TurnID != "" &&
+				(previous.Status == ExecutionFailed || previous.Status == ExecutionCancelled) {
 				execution.RetryOf = previous.ID
 			}
 		}
@@ -1141,6 +1142,17 @@ func (l *Ledger) FinishExecution(cardID, executionID, status, summary string) (C
 // state. Overrides every running execution with the same id (there is at most
 // one running execution per execution id).
 func (l *Ledger) FinishExecutionWithObs(cardID, executionID, status, summary string, obs ExecutionObservation) (Card, error) {
+	return l.finishExecution(cardID, executionID, status, summary, obs, false)
+}
+
+// CancelBoundExecution closes exactly one desktop attempt. The worker can have
+// moved its card to review before returning the final delivery.
+func (l *Ledger) CancelBoundExecution(cardID, executionID, reason string) (Card, error) {
+	return l.finishExecution(cardID, executionID, ExecutionCancelled, reason,
+		ExecutionObservation{Stage: StageInterrupted, ErrorType: ErrTypeCancelled, LastError: reason}, true)
+}
+
+func (l *Ledger) finishExecution(cardID, executionID, status, summary string, obs ExecutionObservation, boundCancel bool) (Card, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	card, err := l.findCardLocked(cardID)
@@ -1153,28 +1165,43 @@ func (l *Ledger) FinishExecutionWithObs(cardID, executionID, status, summary str
 	default:
 		return Card{}, fmt.Errorf("taskboard: invalid execution status %q", status)
 	}
-	previous := *card
-	finished, err := l.mutateCard(cardID, version, "taskboard", func(card *Card) error {
-		for i := range card.Executions {
-			if card.Executions[i].ID == executionID && card.Executions[i].Status == ExecutionRunning {
-				card.Executions = slices.Clone(card.Executions)
-				card.Executions[i].Status = status
-				card.Executions[i].Summary = strings.TrimSpace(summary)
-				card.Executions[i].EndedAt = l.now()
-				card.Executions[i].UpdatedAt = l.now()
-				applyObservation(&card.Executions[i], obs)
-				if card.Holder == card.Executions[i].SessionID {
-					card.Holder = ""
-				}
-				return nil
-			}
+	for i, execution := range card.Executions {
+		if execution.ID != executionID {
+			continue
 		}
-		return fmt.Errorf("taskboard: running execution %s not found on card %s", executionID, cardID)
-	})
-	if err != nil {
-		*card = previous
+		if boundCancel {
+			if execution.Host == nil || execution.Host.TurnID == "" || card.Deleted {
+				return Card{}, ErrInvalidTransition
+			}
+			if execution.Status == ExecutionCancelled {
+				return *card, nil
+			}
+			if card.Status == StatusDone || execution.DeliveryID != "" ||
+				(execution.Status != ExecutionRunning && execution.Status != ExecutionCompleted) {
+				return Card{}, ErrInvalidTransition
+			}
+		} else if execution.Status != ExecutionRunning {
+			continue
+		}
+		previous := *card
+		finished, err := l.mutateCard(cardID, version, "taskboard", func(card *Card) error {
+			card.Executions = slices.Clone(card.Executions)
+			card.Executions[i].Status = status
+			card.Executions[i].Summary = strings.TrimSpace(summary)
+			card.Executions[i].EndedAt = l.now()
+			card.Executions[i].UpdatedAt = l.now()
+			applyObservation(&card.Executions[i], obs)
+			if card.Holder == card.Executions[i].SessionID {
+				card.Holder = ""
+			}
+			return nil
+		})
+		if err != nil {
+			*card = previous
+		}
+		return finished, err
 	}
-	return finished, err
+	return Card{}, fmt.Errorf("taskboard: running execution %s not found on card %s", executionID, cardID)
 }
 
 // UpdateExecutionObservation writes a live observation snapshot (stage / error

@@ -15,6 +15,7 @@ import (
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/domain/security"
 	"github.com/tim5wang/godex/internal/platform/fsutil"
+	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/sessiongraph"
 	"github.com/tim5wang/godex/internal/sessionstore"
 	"io"
@@ -1011,11 +1012,24 @@ func (s *Service) writeSessionQueue(session *sessionState) error {
 
 func (s *Service) recoverInterruptedTurn(session *sessionState, now time.Time) error {
 	turnID := session.interruptedTurnIDFromRecords()
+	// A cold taskboard cancellation leaves the worker checkpoint untouched
+	// until the conversation is opened again.
+	if turnID == "" && session.locator.Channel == taskboardSessionChannel {
+		if latest := session.turnRecords(1); len(latest) == 1 && (latest[0].Status == "pending_approval" || latest[0].Status == "interrupted") {
+			if worker := s.boundWorkerRecord(session, latest[0].ID); worker != nil && worker.run.Status == taskboard.ExecutionCancelled {
+				return s.settleCancelledWorkerTurn(session, latest[0].ID, now)
+			}
+		}
+	}
 	if turnID == "" {
 		turnID = interruptedTurnID(session.timeline.Entries(0))
 	}
 	if turnID == "" {
 		return nil
+	}
+	worker := s.boundWorkerRecord(session, turnID)
+	if worker != nil && worker.run.Status == taskboard.ExecutionCancelled {
+		return s.settleCancelledWorkerTurn(session, turnID, now)
 	}
 	session.updateTurnStatus(turnID, "interrupted", "", "Previous process stopped before this turn completed.", now)
 	session.markTurnResumeAvailable(turnID, "Previous process stopped before this turn completed. Use resume to continue from the persisted checkpoint.", now)
@@ -1045,7 +1059,8 @@ func (s *Service) recoverInterruptedTurn(session *sessionState, now time.Time) e
 		Timestamp: now,
 		Payload:   events.TurnPayload{Status: "interrupted"},
 	})
-	autoResume := !session.isTaskStepSession() && s.cfg != nil && s.cfg.Runtime.Recovery.AutoResumeInterruptedTurns && !session.hasQueuedRecoveryFor(turnID)
+	autoResume := !session.isTaskStepSession() && s.cfg != nil && s.cfg.Runtime.Recovery.AutoResumeInterruptedTurns &&
+		!session.hasQueuedRecoveryFor(turnID) && worker == nil
 	if autoResume {
 		if state, scoped := session.scheduleCapabilityResume(turnID); scoped {
 			if state == automaticResumeAttempted {

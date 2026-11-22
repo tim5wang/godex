@@ -1,6 +1,7 @@
 package taskboard
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -326,6 +327,20 @@ func (p *Plugin) handleRetryExecution(w http.ResponseWriter, r *http.Request) (a
 		return nil, err
 	}
 	return map[string]any{"turn_id": turnID, "message": "retry submitted"}, nil
+}
+
+func (p *Plugin) handleCancelExecution(w http.ResponseWriter, r *http.Request) (any, error) {
+	exec, ok := p.executor.(interface {
+		Cancel(context.Context, string, string) (Execution, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("taskboard: executor does not support cancellation")
+	}
+	run, err := exec.Cancel(r.Context(), pathID(r), pathExecutionID(r))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"execution": run}, nil
 }
 
 func (p *Plugin) handleReconcile(w http.ResponseWriter, r *http.Request) (any, error) {

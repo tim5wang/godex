@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +24,7 @@ import (
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/services/commands"
 	"github.com/tim5wang/godex/internal/toolruntime"
+	"github.com/tim5wang/godex/internal/tools"
 )
 
 func TestDesktopTaskboardComposesReadPreviewAndIdempotentStart(t *testing.T) {
@@ -152,10 +155,12 @@ func TestDesktopTaskboardComposesReadPreviewAndIdempotentStart(t *testing.T) {
 }
 
 func TestDesktopTaskboardReconcileRepairsPersistedDelivery(t *testing.T) {
-	for _, store := range []string{"json", "sqlite"} {
-		t.Run(store, func(t *testing.T) {
+	for _, mode := range []string{"json", "sqlite", "revoked"} {
+		t.Run(mode, func(t *testing.T) {
 			cfg := newTestConfig(t)
-			cfg.Storage.SessionBackend = store
+			if mode == "sqlite" {
+				cfg.Storage.SessionBackend = "sqlite"
+			}
 			cfg.Storage.SQLitePath = filepath.Join(cfg.StateDir, "session-store.sqlite")
 			workerStarted := make(chan struct{}, 1)
 			workerRelease := make(chan struct{})
@@ -230,6 +235,11 @@ func TestDesktopTaskboardReconcileRepairsPersistedDelivery(t *testing.T) {
 			if followUp.TurnID == execution.Host.TurnID || turnRecordByID(snapshot.Turns, followUp.TurnID).Delivery == nil {
 				t.Fatalf("follow-up did not produce a distinct delivery: %+v", followUp)
 			}
+			if mode == "revoked" {
+				if err := plan.store.UnlinkSession(ctx, scope, desktop.ID, execution.SessionID); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			restarted := newTestService(cfg, &stubCaller{})
 			ledger = restarted.TaskboardLedger()
@@ -247,6 +257,13 @@ func TestDesktopTaskboardReconcileRepairsPersistedDelivery(t *testing.T) {
 					t.Fatal(err)
 				}
 				recovered, err := ledger.GetCard(card.ID)
+				if mode == "revoked" {
+					if err != nil || recovered.Executions[0].DeliveryID != "" || recovered.Executions[0].Status != taskboard.ExecutionCancelled ||
+						recovered.Status != taskboard.StatusInReview || recovered.Version != card.Version+1 {
+						t.Fatalf("reconcile %d accepted a stale delivery: %+v, %v", i, recovered, err)
+					}
+					continue
+				}
 				if err != nil || recovered.Executions[0].DeliveryID != execution.Host.TurnID+":delivery" ||
 					recovered.Status != taskboard.StatusInReview || recovered.Version != card.Version+1 {
 					t.Fatalf("reconcile %d linked the wrong delivery or changed review state: %+v, %v", i, recovered, err)
@@ -267,11 +284,13 @@ func TestDesktopTaskboardReconcileClosesUnacceptedDispatch(t *testing.T) {
 		{name: "json", storage: "json"},
 		{name: "sqlite", storage: "sqlite"},
 		{name: "newer checkpoint", storage: "json"},
+		{name: "cold cancellation", storage: "sqlite"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := newTestConfig(t)
 			cfg.Storage.SessionBackend = test.storage
 			cfg.Storage.SQLitePath = filepath.Join(cfg.StateDir, "session-store.sqlite")
+			cfg.Runtime.Recovery.AutoResumeInterruptedTurns = true
 			service := newTestService(cfg, &stubCaller{})
 			ctx, desktop, _ := taskCapabilityDesktop(t, service)
 			scope := workcontext.Scope{TenantID: "tenant", OwnerID: "owner"}
@@ -322,6 +341,13 @@ func TestDesktopTaskboardReconcileClosesUnacceptedDispatch(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				if test.name == "cold cancellation" {
+					envelope := message.NewRuntimeEnvelope(message.SourceBackground, worker.SessionID, "taskboard",
+						"Work accepted just before shutdown.", service.now(), map[string]string{taskboardCardIDMetadataKey: task.Card.ID})
+					if _, _, err := service.startUserTurnWithIDLocked(session, envelope, true, host.TurnID); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}()
 			untouched := newTestService(cfg, &stubCaller{responses: []protocol.Response{
 				{Content: []protocol.Block{protocol.TextBlock("The retried dispatch delivered.")}},
@@ -338,7 +364,25 @@ func TestDesktopTaskboardReconcileClosesUnacceptedDispatch(t *testing.T) {
 				}
 				return
 			}
-			if report, err := executor.Reconcile(ctx); err != nil || report.Finalized != 1 {
+			if test.name == "cold cancellation" {
+				plugins := untouched.PluginManager()
+				if _, err := plugins.Activate(ctx, taskboard.NewPlugin(recoveredLedger, executor, nil)); err != nil {
+					t.Fatal(err)
+				}
+				mux := http.NewServeMux()
+				plugins.MountRoutes(mux)
+				url := "/v1/taskboard/cards/" + task.Card.ID + "/executions/reserved/cancel"
+				for _, request := range []struct {
+					ctx    context.Context
+					status int
+				}{{foreign, http.StatusNotFound}, {ctx, http.StatusOK}, {ctx, http.StatusOK}} {
+					res := httptest.NewRecorder()
+					mux.ServeHTTP(res, httptest.NewRequest(http.MethodPost, url, nil).WithContext(request.ctx))
+					if res.Code != request.status {
+						t.Fatalf("cancel HTTP status = %d, expected %d: %s", res.Code, request.status, res.Body.String())
+					}
+				}
+			} else if report, err := executor.Reconcile(ctx); err != nil || report.Finalized != 1 {
 				t.Fatalf("cold reconcile did not close the reservation: %+v, %v", report, err)
 			}
 			if report, err := executor.Reconcile(ctx); err != nil || report.Finalized != 0 {
@@ -348,8 +392,12 @@ func TestDesktopTaskboardReconcileClosesUnacceptedDispatch(t *testing.T) {
 				t.Fatalf("reconcile loaded or started the worker: %v", err)
 			}
 			card, err := recoveredLedger.GetCard(task.Card.ID)
-			if err != nil || len(card.Executions) != 1 || card.Executions[0].ErrorType != taskboard.ErrTypeDispatch ||
-				card.Executions[0].Status != taskboard.ExecutionFailed || card.Holder != "" || card.Status != taskboard.StatusInProgress {
+			wantStatus, wantError, wantTurns := taskboard.ExecutionFailed, taskboard.ErrTypeDispatch, 1
+			if test.name == "cold cancellation" {
+				wantStatus, wantError, wantTurns = taskboard.ExecutionCancelled, taskboard.ErrTypeCancelled, 2
+			}
+			if err != nil || len(card.Executions) != 1 || card.Executions[0].ErrorType != wantError ||
+				card.Executions[0].Status != wantStatus || card.Holder != "" || card.Status != taskboard.StatusInProgress {
 				t.Fatalf("reservation was not released correctly: %+v, %v", card, err)
 			}
 			freshPlan, err := executor.prepareDesktopDispatch(ctx, card)
@@ -362,8 +410,154 @@ func TestDesktopTaskboardReconcileClosesUnacceptedDispatch(t *testing.T) {
 				t.Fatalf("new attempt did not preserve lineage: %+v, %v", execution, err)
 			}
 			snapshot := waitForBackendSnapshot(t, untouched, worker.SessionID, func(s Snapshot) bool { return !s.Running })
-			if len(snapshot.Turns) != 1 || snapshot.Turns[0].ID != execution.Host.TurnID || snapshot.Turns[0].Delivery == nil {
+			if len(snapshot.Turns) != wantTurns || turnRecordByID(snapshot.Turns, execution.Host.TurnID).Delivery == nil {
 				t.Fatalf("worker ran anything besides the fresh attempt: %+v", snapshot.Turns)
+			}
+		})
+	}
+}
+
+func TestDesktopTaskboardLateWorkerCannotAdvanceCard(t *testing.T) {
+	for _, action := range []string{"authorized", "cancel", "relink", "archive", "archive and restore", "approve", "cancel pending"} {
+		t.Run(action, func(t *testing.T) {
+			cfg := newTestConfig(t)
+			started, release := make(chan struct{}), make(chan struct{})
+			defer func() {
+				if release != nil {
+					close(release)
+				}
+			}()
+			var cardID string
+			var cardVersion int
+			calls := 0
+			providerGate := release
+			approval := action == "approve" || action == "cancel pending"
+			caller := taskCapabilityCaller(func(_ context.Context, _ protocol.Request) (*protocol.Response, error) {
+				calls++
+				if calls == 1 {
+					close(started)
+					<-providerGate
+					if approval {
+						return &protocol.Response{Content: []protocol.Block{protocol.ToolUseBlock("ask", "bash", map[string]any{
+							"command": "command -v sh",
+						})}}, nil
+					}
+					return &protocol.Response{Content: []protocol.Block{protocol.ToolUseBlock("late-move", "taskboard", map[string]any{
+						"action": "move", "card_id": cardID, "to": taskboard.StatusInReview, "version": cardVersion,
+					})}}, nil
+				}
+				return &protocol.Response{Content: []protocol.Block{protocol.TextBlock("Worker delivery.")}}, nil
+			})
+			service := trackTestService(cfg, NewService(cfg, agent.NewSharedDependenciesWithCaller(cfg, caller), commands.NewService(cfg)))
+			ctx, desktop, _ := taskCapabilityDesktop(t, service)
+			scope := workcontext.Scope{TenantID: "tenant", OwnerID: "owner"}
+			template := "minimal"
+			if approval {
+				template = "approval-worker"
+				if err := service.SaveAgentTemplate(templates.AgentTemplate{ID: template, Name: "Approval worker", Tools: []string{"bash"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			task, err := service.DelegateWork(ctx, scope, desktop.ID, WorkDelegationInput{
+				RequestID: "late-result", Title: "Check evidence", Acceptance: []string{"Send a report"}, TemplateID: template,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cardID = task.Card.ID
+			ledger := service.TaskboardLedger()
+			executor := NewTaskboardExecutor(service, ledger)
+			plan, err := executor.prepareDesktopDispatch(ctx, task.Card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := executor.executeDispatchPlan(ctx, task.Card, plan, "worker-1", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("worker did not accept the turn")
+			}
+			switch action {
+			case "cancel":
+				if _, err := service.CancelTurn(ctx, run.SessionID, run.Host.TurnID); err != nil {
+					t.Fatal(err)
+				}
+			case "relink":
+				if err := plan.store.UnlinkSession(ctx, scope, desktop.ID, run.SessionID); err != nil {
+					t.Fatal(err)
+				}
+				link, err := plan.store.LinkSession(ctx, scope, desktop.ID, workcontext.SessionLink{SessionID: run.SessionID, Role: "worker"})
+				if err != nil || link.ID == run.Host.DesktopLinkID {
+					t.Fatalf("worker was not assigned a fresh grant: %+v, %v", link, err)
+				}
+			case "archive", "archive and restore":
+				status := "archived"
+				detail, err := plan.store.PromptState(ctx, scope, desktop.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				archived, err := plan.store.Patch(ctx, scope, desktop.ID, workcontext.ContextPatch{Status: &status, IfVersion: detail.Context.Version})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if action == "archive and restore" {
+					active := "active"
+					if _, err := plan.store.Patch(ctx, scope, desktop.ID, workcontext.ContextPatch{Status: &active, IfVersion: archived.Version}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			current, err := ledger.GetCard(cardID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cardVersion = current.Version
+			close(release)
+			release = nil
+			snapshot := waitForBackendSnapshot(t, service, run.SessionID, func(s Snapshot) bool { return !s.Running })
+			if approval {
+				if len(snapshot.PendingPermissions) != 1 || snapshot.PendingPermissions[0].Request.TurnID != run.Host.TurnID {
+					t.Fatalf("worker did not wait for permission on the bound turn: %+v", snapshot.PendingPermissions)
+				}
+				requestID := snapshot.PendingPermissions[0].ID
+				if action == "approve" {
+					result, err := service.ApprovePermission(ctx, run.SessionID, requestID, tools.PermissionGrantOnce)
+					if err != nil || result.ResumeTurnID != run.Host.TurnID || result.ResumeStatus != "completed" {
+						t.Fatalf("approval did not complete the bound turn: %+v, %v", result, err)
+					}
+					return
+				}
+				if _, err := executor.Cancel(ctx, cardID, run.ID); err != nil {
+					t.Fatal(err)
+				}
+				snapshot = waitForBackendSnapshot(t, service, run.SessionID, func(s Snapshot) bool { return !s.Running })
+				if len(snapshot.PendingPermissions) != 0 {
+					t.Fatalf("cancelled turn left a pending permission: %+v", snapshot.PendingPermissions)
+				}
+			}
+			card, err := ledger.GetCard(cardID)
+			if err != nil || len(card.Executions) != 1 {
+				t.Fatalf("card after late tool response: %+v, %v", card, err)
+			}
+			record := turnRecordByID(snapshot.Turns, run.Host.TurnID)
+			if action == "authorized" {
+				capabilityToolOutput(t, snapshot, "late-move", false)
+				if card.Status != taskboard.StatusInReview || card.Executions[0].DeliveryID == "" || record.Status != "completed" {
+					t.Fatalf("current worker grant did not allow review and delivery: %+v, %+v", card, record)
+				}
+				return
+			}
+			if card.Status != taskboard.StatusInProgress || card.Executions[0].Status != taskboard.ExecutionCancelled ||
+				card.Executions[0].DeliveryID != "" || record.Status != "canceled" || record.Delivery != nil {
+				t.Fatalf("late response advanced the card or its delivery: %+v, %+v", card, record)
+			}
+			if action != "cancel" && action != "cancel pending" {
+				if output := capabilityToolOutput(t, snapshot, "late-move", true); !strings.Contains(output, workcontext.ErrNotFound.Error()) {
+					t.Fatalf("late action was blocked for the wrong reason: %s", output)
+				}
 			}
 		})
 	}

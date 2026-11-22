@@ -7,6 +7,7 @@ import { buildChatRoute } from "../../lib/chatRoutes";
 import { showError } from "../../lib/notifications";
 import { useSettingsStore } from "../../store/settings";
 import {
+  cancelTaskboardExecution,
   createCronJob,
   createTaskboardCard,
   createTaskboardProject,
@@ -362,6 +363,17 @@ export function useTaskBoardController() {
     onError: (error) => fail(error, "taskboard.retryFailed"),
   });
 
+  const cancelExecutionMutation = useMutation({
+    mutationFn: ({ cardId, executionId }: { cardId: string; executionId: string }) =>
+      cancelTaskboardExecution(token || null, cardId, executionId),
+    onSuccess: () => {
+      message.success(t("taskboard.executionCancelled"));
+      invalidate();
+      detailQuery.refetch();
+    },
+    onError: (error) => fail(error, "taskboard.executionCancelFailed"),
+  });
+
   const reconcileMutation = useMutation({
     mutationFn: async () => reconcileTaskboard(token || null),
     onSuccess: (report) => {
@@ -663,6 +675,7 @@ export function useTaskBoardController() {
     executeMutation,
     recoverMutation,
     retryMutation,
+    cancelExecutionMutation,
     reconcileMutation,
     deleteMutation,
     grouped,

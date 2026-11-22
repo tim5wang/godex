@@ -417,6 +417,9 @@ export const enProductMessages = {
       retry: "Retry",
       retrySubmitted: "Retry submitted",
       retryFailed: "Failed to retry turn",
+      cancelExecution: "Cancel execution",
+      executionCancelled: "Execution cancelled",
+      executionCancelFailed: "Failed to cancel execution",
       action: {
         plan: "Plan",
         claim: "Claim",

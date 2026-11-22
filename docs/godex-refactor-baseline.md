@@ -147,3 +147,33 @@ GODEX_M2_CACHE_PROFILE=deepseek.deepseek-v4.1-flash go test ./internal/agent -ru
 go test ./internal/services/backend ./internal/runtime/cron -run 'TestWorkEmployee|TestCronDispatchUsesItsClock' -v -count=1
 go test ./internal/services/backend -run 'TestBoundDesktopReview|TestDesktopFlowPins|TestFlowSessionLLMResultBeforeCheckpointReplaysAfterRestart|TestFlowSessionTurnInterruptSkipsOldWorkAndFencesLateResult|TestFlowSessionServiceSideEffectReplayUsesStableIdempotencyKey' -count=1
 ```
+
+## G01 gmem 内嵌验收
+
+试验以 `gmem_probe` 标签编译，通过宿主注入 fake LLM。GoDex 先校验认证 owner 和桌面归属，再按 tenant、owner、desktop 的组合选独立 SQLite 文件。个人库使用 gmem `user` scope，桌面库使用 `project` scope。默认构建的依赖与二进制检查均未出现 gmem 包。试验路径使用临时数据库。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 模块固定 | `v0.0.0-20261121052334-34d58e44a9de` 对应 `34d58e44a9dec234cc944ab28df6e619d73c8cfd`。空模块缓存从公开 Go 代理取得相同校验和。 |
+| SQLite 组合 | GoDex 继续选用 `modernc.org/sqlite v1.49.1`，链接的 SQLite 为 3.53.0。gmem schema 9 可打开、写入、关闭、重开，FTS5、WAL 和外键通过检查。 |
+| 分区 | 6 个库覆盖同租户不同 owner、同名用户在另一租户、同 owner 两桌面和他人桌面。重开后本库召回 6/6，跨库召回、已知 ID 读取和版本历史均为 0 命中。6 个关库文件各一条记录，共 1,449,984 字节，平均 236 KiB。 |
+| 构建体积 | macOS arm64、Go 1.26.4、`CGO_ENABLED=0`、`-trimpath -ldflags '-s -w'`。同一份嵌入 Web 资源，默认 GoDex 79,382,818 字节，临时强制链接试验入口 80,339,938 字节，增量 957,120 字节（1.21%）。 |
+
+体积对照通过临时 `go build -overlay` 在 `cmd/godex` 增加一段由环境条件控制的代码，引用 `OpenGmemProbe`、`Remember`、`Recall`、`Close` 的函数地址，确保链接器保留实际依赖。链接后的二进制通过 `--help` 冒烟。
+
+### 上游需求及后续放行条件
+
+| 项目 | 固定版本实测与处理 |
+| --- | --- |
+| G1 分区 | 相同 scope、相同正文的原始写入在两个 namespace 返回同一 episode ID。共享单库需要 tenant/owner/desktop 分区键贯穿 ID、Get、History、FTS、向量、图和维护操作。G02 先按独立库规划映射，并把小库固定成本纳入容量估算。 |
+| G2 稳定身份、版本和来源 | 结构化写入按 scope、kind、正文派生 32 位摘要 ID。同内容、同时间重放维持 v1，改时间可产生 v2，改正文产生新 ID。结构化写入缺少 `SourceEpisode`，原始抽取保留 episode 引用，门面的 History 返回版本和有效时间字段。需要以外部 ID、来源、有效时间、期望版本和幂等键做原子结构化导入，才能复现 GoDex 的审阅、修改及两条同正文不同来源的记录。 |
+| G3 失效和只读 | `Forget` 写入失效时间并保留历史，Prune 默认保留 Invalidated。默认 `Recall` 仍会从词法结果取出失效条目。试验显式传入 `AsOf`，验证失效后不可召回及失效前仍可回溯。该路径全量读取分区，在线接入前需让各召回通道在候选截断前过滤失效记录，并能按 ID 读取历史版本。 `NoTouching` 当前未从门面传递，带或不带该标志的实测都未改变已有召回计数和版本。正式影子召回应有可测试的只读契约，或使用一致性快照。 |
+| G4 召回质量 | fake LLM 通过宿主接口抽取中文实体，中文短查询和英文别名样例有命中，无答案样例返回空。G03 采用相同语料验证来源、有效时间、排序和降级，另测索引体积、请求量和延迟。 |
+
+G03 比较基线使用 `examples/memory-recall-eval` 原始 48 条数据、40 个查询，语料 SHA-256 为 `220378819a22508d5125d23e65b0e5b4274d9f180070433a95a90704ac45779d`。以其中 20 个 holdout 查询对照，工作桌面和个人召回的 Recall@5、无答案准确率均为 1.00，越权命中为 0，返回项精确率均为 0.9412，MRR 分别为 0.9688 和 1.0000。G03 放行需保持这些正确性指标，并核对证据和状态。单次本机 holdout p95 分别为 0.678 ms、3.548 ms，延迟使用同机配对测量。评测未调用真实模型。
+
+```sh
+GOWORK=off go test -mod=readonly -tags=gmem_probe ./internal/services/backend -run '^TestGmemProbe' -v -count=1
+GOWORK=off go test ./internal/core/memory ./internal/core/workcontext ./internal/services/backend -count=1
+GOWORK=off go run ./examples/memory-recall-eval -label g01-legacy
+```

@@ -207,8 +207,8 @@
 
 ### G01 gmem 内嵌可行性 · S
 
-- [ ] 在可丢弃的测试环境把当前 `../gmem` 作为 Go module 验证，入口为 `gmem/memory`、`store`、`sqlite`。GoDex 侧只加一层从现有 Memory 读写角色映射到 adapter 的试验，注入 fake LLM。检验 SQLite 版本选择、打开/关闭和构建大小。确定可从清洁 checkout 下载和构建的 gmem revision。
-- 验收 `go test ./internal/core/memory ./internal/core/workcontext ./internal/services/backend -count=1` 加两个不同 owner 及 desktop 的集成 fixture。核对 `NoTouching`、稳定 ID、命名空间、版本和 provenance 缺口，按设计文档 G1–G4 上游需求逐项确认。 `go.mod` 使用可复现固定版本。回退关闭 adapter 或移除试验依赖。
+- [x] 以 `gmem_probe` 构建标签验证内嵌，并在 `go.mod` 固定可从公开代理取得的 revision。试验通过 GoDex 的 owner 和桌面权限打开独立数据库，连接现有 gmem 门面、存储和 fake LLM。
+- [x] 验证默认与链接试验的构建大小、SQLite 组合、关库重开、跨 owner/租户/桌面隔离、版本链及来源。迁移先进入 G02 离线映射。G03 在线影子召回前需要解决失效过滤与只读语义。 [G01 验收与上游需求](./godex-refactor-baseline.md#g01-gmem-内嵌验收)
 
 ### G02 分区映射与离线导入 · M
 

@@ -119,6 +119,8 @@ Session 仍保留原始 timeline。另为可读交付增加有类型的投影，
 
 首选宿主直接 import `github.com/tim5wang/gmem/memory` 和必要的存储包，由 GoDex 注入模型调用和权限。可重复构建固定到可取得的版本，生产构建保持同一模块解析方式。用本地可逆试验验证纯 Go SQLite 依赖版本组合、生命周期和大小。gmem `Remember/Recall/Get/List/Forget/History` 及底层版本、FTS、图和维护能力可用。其 `store.Scope` 是 `user/agent/project/global` 枚举，`Namespace` 是 episode 元数据，结构化 ID 由 scope/kind/content 派生，直接 `Get` 和 `History` 接收 ID。无查询 owner/desktop 边界时，按 GoDex 边界隔离实例或库，并由宿主校验每个进入的 ID 与数据边界。一个多租户共享库只有在 gmem 端口与所有读取、图和维护操作都强制 partition 后才采用。
 
+G01 验证了固定版本可嵌入，离线试验采用每个 owner 或桌面一个 SQLite 库。当前版本的默认召回可返回已失效记忆，显式 `AsOf` 路径会全量读取分区。先用合成数据推进 G02，在线影子召回的放行条件见验收记录。 [G01 验收](./godex-refactor-baseline.md#g01-gmem-内嵌验收)
+
 GoDex 的 `per-turn`、`agent-only` 与 `consolidated` 是 `core/memory` 的采集和整理策略。迁移需要保留用户设置对应的写入时机和候选审核。单独核对桌面 fact 生命周期与普通记忆，以确认统一后仍能追溯来源和审阅。
 
 | GoDex 现有语义 | 迁移处理 | 需要向 gmem 提出的能力或先做的实证 |

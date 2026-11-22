@@ -259,12 +259,21 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	p.serveAuthorized(w, r, nodeID, "/"+after, decision, false)
+	p.serveAuthorized(w, r, nodeID, "/"+after, decision, nil)
 }
 
 // ProviderHandler uses the same metered transport with a model-only route,
 // an explicitly authenticated actor and a separate header allowlist.
 func (p *ProxyHandler) ProviderHandler(authorize func(*http.Request, string) (identity.Decision, int)) http.Handler {
+	return p.resourceHandler(protocol.RelayedProviderMessagesPath, providerForwardedHeaders, authorize)
+}
+
+// WorkspaceToolHandler forwards only the receipt identifier to the tool node.
+func (p *ProxyHandler) WorkspaceToolHandler(authorize func(*http.Request, string) (identity.Decision, int)) http.Handler {
+	return p.resourceHandler(protocol.RelayedWorkspaceToolPath, []string{protocol.WorkspaceToolCallIDHeader}, authorize)
+}
+
+func (p *ProxyHandler) resourceHandler(path string, headers []string, authorize func(*http.Request, string) (identity.Decision, int)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		nodeID := r.PathValue("id")
 		decision, status := authorize(r, nodeID)
@@ -272,11 +281,12 @@ func (p *ProxyHandler) ProviderHandler(authorize func(*http.Request, string) (id
 			http.Error(w, http.StatusText(status), status)
 			return
 		}
-		p.serveAuthorized(w, r, nodeID, protocol.RelayedProviderMessagesPath, decision, true)
+		p.serveAuthorized(w, r, nodeID, path, decision, headers)
 	})
 }
 
-func (p *ProxyHandler) serveAuthorized(w http.ResponseWriter, r *http.Request, nodeID, path string, decision identity.Decision, provider bool) {
+// A non-nil headers list marks a scoped resource that requires a relay hop.
+func (p *ProxyHandler) serveAuthorized(w http.ResponseWriter, r *http.Request, nodeID, path string, decision identity.Decision, headers []string) {
 	// Quota (design §7): the tenant's daily byte allowance is checked here, at the
 	// single point every forwarded request passes. AFTER NodeAccess on purpose, so a
 	// request that is not authorised at all is reported as forbidden rather than as
@@ -293,7 +303,7 @@ func (p *ProxyHandler) serveAuthorized(w http.ResponseWriter, r *http.Request, n
 	// Local direct: the center also runs as its own node. Serve the request
 	// in-process with the path the local httpapi expects (relay prefix
 	// stripped), keeping body/query/headers untouched.
-	if !provider && p.localHandler != nil && nodeID == p.localNodeID {
+	if headers == nil && p.localHandler != nil && nodeID == p.localNodeID {
 		clone := r.Clone(r.Context())
 		clone.URL.Path = path
 		clone.RequestURI = ""
@@ -336,12 +346,12 @@ func (p *ProxyHandler) serveAuthorized(w http.ResponseWriter, r *http.Request, n
 	// node it paired with would arrive at the target node with no authority at
 	// all and be rejected — the multi-node remote control would fail at runtime
 	// even though every individual piece looked correct.
-	forwarded := relayForwardedHeaders
-	if provider {
-		forwarded = providerForwardedHeaders
+	if headers == nil {
+		headers = relayForwardedHeaders
+	} else {
 		req.Query = ""
 	}
-	for _, h := range forwarded {
+	for _, h := range headers {
 		if v := r.Header.Get(h); v != "" {
 			req.Headers[h] = v
 		}

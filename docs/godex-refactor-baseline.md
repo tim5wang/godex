@@ -355,3 +355,15 @@ Provider 和会话节点加入同一个中心。Provider 发布 `provider_relay`
 本机三进程验证中心同时通过 Relay 连接独立会话节点与 Provider。真实登录的租户用户在模型完成前收到流式增量，两端用量一致。取消和 Provider 中途断开都关闭假上游，未再派发该模型尝试。另验证另一租户、节点改归其他租户、退出登录、目标缺少能力和节点离线的拒绝结果。调用 ID 在三端日志可关联，Provider 记录的是中心认证的用户与租户。
 
 `TestProviderRelayRechecksActorAndTarget` 验证节点与凭据检查。`TestProviderRelayDropsCallerSecretsAndClosesOnDisconnect` 覆盖转发白名单、身份伪造及实际中继断开。`TestGatewayCallerBindsRelayCredentialToCenter` 验证目标中心绑定及 turn 结束后的授权关闭。回退时把 `base_url` 切回 Provider 直连地址，或切换回本地 profile。
+
+## N02b 工具 Relay 节点放置
+
+会话节点和工具节点加入同一中心。会话节点配置 `control.tool_node_id`，工具节点管理员配置 `control.tool_export_dir` 并重启，使 registry 收到 `workspace_list_relay` 能力。导出必须是工具节点工作区内真实存在的相对子目录，路径的每一级都检查符号链接和打开后的目录身份。工具只读一层，最多返回 100 个条目的名称和类型。清空目标节点配置即可撤下能力。清空导出配置可停用执行和回执访问，节点上的 SQLite 回执可保留。
+
+经中心转发的已认证实时 HTTP turn 可以用 `tool_exchange` 启用 `remote_workspace` bundle。启用操作沿用会话的审批策略。中心对每次调用和查询验证登录状态与 registry 能力。租户节点仅允许当前 owner 访问导出，未绑定租户的节点沿用单机管理员授权。工具节点复核 Relay 信任和用户身份。Relay 转发执行 ID 和已认证身份，登录凭据留在会话节点的实时 turn 与中心之间。
+
+`remote_workspace_list` 用空参数执行一次，传 `receipt_id` 查询原始结果。遇到响应中断，工具返回 ID 供查询。工具节点按节点、租户、用户和导出保存回执，同一 ID 的重复提交返回已有尝试。已接收的只读尝试可以在连接断开后完成。新尝试用同一条 SQLite 记录获取租约，提交条件同时检查租约令牌和有效期。查询返回 `missing`、`running`、`expired`、`complete` 或 `failed`。过期且无结果的尝试，可由授权调用方在专用 HTTP 路由用同一 ID 重新提交，Agent 的回执查询只做读取。
+
+本机四进程使用中心、会话 owner、Provider、工具四个 GoDex 实例和可控的 Anthropic SSE 上游。已登录的租户用户通过中心发起 turn。模型先启用 bundle，再经 `toolruntime` 执行目录清单和回执查询。临时会话节点在审批配置中预先允许了 `tool_exchange`。断线演练锁住工具节点的 SQLite 写入，在请求到达后断开调用连接，释放锁后观察到回执持久化。重启工具节点并变更目录，GET 与同 ID POST 仍返回第一次清单。验证跨租户、节点易主、退出登录、通用代理、能力缺失、非法参数和节点离线均无法取得导出结果。N02a 三进程演练复验流式、用量、取消和 Provider 断线。
+
+`TestWorkspaceToolRelayRequiresCurrentNodeOwner` 覆盖同租户共享与所有权检查。`TestWorkspaceReceiptReplayAndScope` 和 `TestWorkspaceReceiptConcurrentClaimAndFencing` 覆盖工作区隔离、重复请求、租约过期及迟到提交。`TestRemoteWorkspaceToolLooksUpInterruptedReceipt` 验证响应丢失后按 ID 查询。试点回执保存在工具节点 `state/remote-tools/workspace-list.db`，保留期留给后续生产化设计。

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/config"
+	"github.com/tim5wang/godex/internal/core/placement"
 )
 
 func TestGatewayCallerDoesNotRepeatOrMoveAnAttempt(t *testing.T) {
@@ -70,7 +71,7 @@ func TestGatewayCallerBindsRelayCredentialToCenter(t *testing.T) {
 		Provider: config.ProviderGoDexGateway, Model: "fixture",
 		BaseURL: server.URL + "/api/control/nodes/model-node/provider", APIKey: "gdx_fixture",
 	})
-	for _, ctx := range []context.Context{t.Context(), WithGatewayRelayAuth(t.Context(), "https://different.example", "center-login")} {
+	for _, ctx := range []context.Context{t.Context(), placement.WithRelayAuth(t.Context(), "https://different.example", "center-login")} {
 		if _, err := caller.Call(ctx, protocol.Request{}); err == nil {
 			t.Fatal("call succeeded without credential for the configured center")
 		}
@@ -78,8 +79,8 @@ func TestGatewayCallerBindsRelayCredentialToCenter(t *testing.T) {
 	if got := calls.Load(); got != 0 {
 		t.Fatalf("unauthorized attempts sent %d HTTP requests", got)
 	}
-	ctx := WithGatewayRelayAuth(t.Context(), server.URL+"/api/", "center-login")
-	ctx, closeGrant := BindGatewayRelayAuth(ctx)
+	ctx := placement.WithRelayAuth(t.Context(), server.URL+"/api/", "center-login")
+	ctx, closeGrant := placement.BindRelayAuth(ctx)
 	defer closeGrant()
 	if _, err := caller.Call(ctx, protocol.Request{}); err != nil {
 		t.Fatal(err)

@@ -11,45 +11,9 @@ import (
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/core/llm"
+	"github.com/tim5wang/godex/internal/core/placement"
 	"github.com/tim5wang/godex/internal/platform/logger"
 )
-
-type gatewayRelayAuthKey struct{}
-
-type gatewayRelayAuth struct {
-	center   string
-	token    string
-	lifetime context.Context
-}
-
-// WithGatewayRelayAuth attaches credentials from a trusted HTTP turn adapter.
-// The caller uses them only for its configured center's Provider route.
-func WithGatewayRelayAuth(ctx context.Context, center, token string) context.Context {
-	return context.WithValue(ctx, gatewayRelayAuthKey{}, gatewayRelayAuth{
-		center: strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(center), "/"), "/api"),
-		token:  token,
-	})
-}
-
-// CarryGatewayRelayAuth moves only the in-memory grant into an admitted turn.
-func CarryGatewayRelayAuth(ctx, turn context.Context) context.Context {
-	if auth, ok := ctx.Value(gatewayRelayAuthKey{}).(gatewayRelayAuth); ok {
-		return context.WithValue(turn, gatewayRelayAuthKey{}, auth)
-	}
-	return turn
-}
-
-// BindGatewayRelayAuth lets the turn close the grant even if a descendant
-// detaches from the turn's cancellation context.
-func BindGatewayRelayAuth(turn context.Context) (context.Context, context.CancelFunc) {
-	auth, ok := turn.Value(gatewayRelayAuthKey{}).(gatewayRelayAuth)
-	if !ok {
-		return turn, nil
-	}
-	lifetime, closeGrant := context.WithCancel(turn)
-	auth.lifetime = lifetime
-	return context.WithValue(turn, gatewayRelayAuthKey{}, auth), closeGrant
-}
 
 type gatewayCallError struct{ error }
 
@@ -104,23 +68,16 @@ func (c *gatewayCaller) invoke(ctx context.Context, req protocol.Request, handle
 	}
 	client := *c.client
 	if c.center != "" {
-		auth, _ := ctx.Value(gatewayRelayAuthKey{}).(gatewayRelayAuth)
-		if auth.center != c.center || auth.token == "" {
-			return nil, NewNonRetryableTurnError("GoDex Provider relay requires a live authenticated turn from the configured center")
-		}
-		if auth.lifetime != nil {
-			if err := auth.lifetime.Err(); err != nil {
+		authorized, token, cleanup, err := placement.AuthorizeRelay(ctx, c.center)
+		if err != nil {
+			if err == context.Canceled || err == context.DeadlineExceeded {
 				return nil, err
 			}
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithCancel(ctx)
-			stop := context.AfterFunc(auth.lifetime, cancel)
-			defer func() {
-				stop()
-				cancel()
-			}()
+			return nil, NewNonRetryableTurnError(err.Error())
 		}
-		client.providerRelayToken = auth.token
+		defer cleanup()
+		ctx = authorized
+		client.providerRelayToken = token
 	}
 	req.Model = c.model
 	req.Stream = handler != nil

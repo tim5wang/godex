@@ -33,6 +33,8 @@ const (
 	bundleLSP        = "lsp"
 )
 
+const bundleRemoteWorkspace = "remote_workspace"
+
 // builtinPluginOwner* identify the owning dynamic component of builtin tools
 // that are registered through the pluginrt ownership model. UnregisterOwner
 // with one of these ids cleanly removes the whole builtin group.
@@ -261,6 +263,12 @@ func (a *Agent) registerToolsWith(handler *tools.ToolHandler) {
 		Summary:       "workspace shell commands and code file access",
 		DefaultActive: true,
 	})
+	if node := strings.TrimSpace(a.cfg.Control.ToolNodeID); node != "" {
+		a.registerToolTo(handler, tools.NewRemoteWorkspaceTool(a.cfg.Control.CenterURL, node), tools.ToolMeta{
+			Bundle:  bundleRemoteWorkspace,
+			Summary: "read the configured remote workspace export and replay receipts",
+		})
+	}
 
 	a.registerToolTo(handler, tools.NewTaskTool(a.taskMgr), tools.ToolMeta{
 		Bundle:  bundleTaskBoard,

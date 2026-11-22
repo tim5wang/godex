@@ -19,7 +19,7 @@ func registerProviderRelay(root *http.ServeMux, proxy *relay.ProxyHandler, manag
 	// A tenant's delegated read grant cannot authorize a new billable operation.
 	policy.DelegatedRead = nil
 	root.Handle("POST /control/nodes/{id}/provider/v1/messages", proxy.ProviderHandler(func(r *http.Request, id string) (identity.Decision, int) {
-		actor, ok := httpapi.AuthenticateProviderRelay(r, manager, accountStore)
+		actor, ok := httpapi.AuthenticateResourceRelay(r, manager, accountStore)
 		if !ok {
 			return identity.Decision{}, http.StatusUnauthorized
 		}

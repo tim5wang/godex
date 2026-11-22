@@ -11,6 +11,7 @@ import (
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/insights"
+	"github.com/tim5wang/godex/internal/core/placement"
 	"github.com/tim5wang/godex/internal/domain/automation"
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
@@ -84,7 +85,7 @@ func (s *Service) submitAsyncWithGate(runContext context.Context, session *sessi
 	}
 
 	finishCtx, cancel := context.WithCancelCause(runContext)
-	finishCtx, closeRelayGrant := conversation.BindGatewayRelayAuth(finishCtx)
+	finishCtx, closeRelayGrant := placement.BindRelayAuth(finishCtx)
 	session.setActiveTurn(turn.TurnID, cancel, result.UpdatedAt)
 	go func() {
 		defer func() {

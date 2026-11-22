@@ -347,6 +347,8 @@ func (m *Manager) resolve(file ConfigFile) (*Config, map[string]fieldOrigin, err
 	resolveString("heartbeat.default_watchdog_script", file.Heartbeat.DefaultWatchdogScript, "GODEX_HEARTBEAT_DEFAULT_WATCHDOG_SCRIPT", func(v string) { current.Heartbeat.DefaultWatchdogScript = v })
 	resolveString("control.node_name", file.Control.NodeName, "GODEX_CONTROL_NODE_NAME", func(v string) { current.Control.NodeName = v })
 	resolveString("control.node_id", file.Control.NodeID, "GODEX_CONTROL_NODE_ID", func(v string) { current.Control.NodeID = v })
+	resolveString("control.tool_node_id", file.Control.ToolNodeID, "GODEX_CONTROL_TOOL_NODE_ID", func(v string) { current.Control.ToolNodeID = v })
+	resolveString("control.tool_export_dir", file.Control.ToolExportDir, "GODEX_CONTROL_TOOL_EXPORT_DIR", func(v string) { current.Control.ToolExportDir = v })
 	resolveString("control.default_node", file.Control.DefaultNode, "GODEX_CONTROL_DEFAULT_NODE", func(v string) { current.Control.DefaultNode = v })
 	resolveString("control.trust_level", file.Control.TrustLevel, "GODEX_CONTROL_TRUST_LEVEL", func(v string) { current.Control.TrustLevel = v })
 	resolveString("control.kind", file.Control.Kind, "GODEX_CONTROL_KIND", func(v string) { current.Control.Kind = v })
@@ -909,6 +911,8 @@ func resolveConfigFile(file ConfigFile, homeDir, projectDir, configFile, envFile
 			HeartbeatSeconds:    file.Control.HeartbeatSeconds,
 			OfflineAfterSeconds: file.Control.OfflineAfterSeconds,
 			ForwardAllow:        file.Control.ForwardAllow,
+			ToolNodeID:          file.Control.ToolNodeID,
+			ToolExportDir:       file.Control.ToolExportDir,
 			Nodes:               controlNodesFromConfigFile(file),
 			Forwards:            forwardsFromConfigFile(file),
 		},

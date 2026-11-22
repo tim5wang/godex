@@ -243,6 +243,8 @@ type ControlSection struct {
 	OfflineAfterSeconds int                  `yaml:"offline_after_seconds"`
 	ForwardAllow        []string             `yaml:"forward_allow"`
 	SandboxExecOn       bool                 `yaml:"sandbox_exec_on"`
+	ToolNodeID          string               `yaml:"tool_node_id"`
+	ToolExportDir       string               `yaml:"tool_export_dir"`
 	Nodes               []ControlNodeSection `yaml:"nodes"`
 	Forwards            []ForwardSection     `yaml:"forwards"`
 }

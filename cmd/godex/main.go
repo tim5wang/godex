@@ -454,6 +454,7 @@ func main() {
 			})
 			root.Handle("/control/nodes/{id}/proxy/", bridgeProxy)
 			registerProviderRelay(root, proxy, manager, controlRegistry, nodeAccessPolicy, accountsService)
+			registerWorkspaceToolRelay(root, proxy, manager, controlRegistry, nodeAccessPolicy, accountsService)
 			// Hand the same handler to the watch surface. This is what lets a wrist
 			// paired with the CENTER drive a node connected to it: the center has no
 			// center_url of its own, so its bridge is disabled and the old code

@@ -503,6 +503,9 @@ control:
   # other nodes can run their bash/file tools here via the relay tunnel. Set by
   # 'godex node join --sandbox-exec-on' (remote-sandbox-design M2). Environment override: GODEX_CONTROL_SANDBOX_EXEC_ON.
   sandbox_exec_on: {{ .Control.SandboxExecOn }}
+  # Optional read-only tool placement and exported workspace subdirectory.
+  tool_node_id: {{ yamlString .Control.ToolNodeID }}
+  tool_export_dir: {{ yamlString .Control.ToolExportDir }}
   # Manually known nodes for the control plane dashboard.
   nodes:
 {{ yamlValue .Control.Nodes 4 }}

@@ -107,6 +107,8 @@ func baseSchema() []SectionSchema {
 			Fields: []FieldSchema{
 				{Path: "control.node_name", Label: "Node Name", Description: "Human-readable name for this Godex runtime in the control plane.", Type: "string", Env: "GODEX_CONTROL_NODE_NAME"},
 				{Path: "control.node_id", Label: "Node ID", Description: "Stable node id in the control plane, used by 'godex node exec --node <id>'.", Type: "string", Env: "GODEX_CONTROL_NODE_ID"},
+				{Path: "control.tool_node_id", Label: "Tool Node", Description: "Optional node ID for the read-only remote workspace listing tool.", Type: "string", Env: "GODEX_CONTROL_TOOL_NODE_ID"},
+				{Path: "control.tool_export_dir", Label: "Tool Export Directory", Description: "Relative subdirectory to export for remote directory listing. Empty disables the export.", Type: "string", PlatformAdmin: true, Env: "GODEX_CONTROL_TOOL_EXPORT_DIR"},
 				{Path: "control.default_node", Label: "Default Node", Description: "Default node id used by 'godex node exec' when --node is omitted.", Type: "string", Env: "GODEX_CONTROL_DEFAULT_NODE"},
 				{Path: "control.trust_level", Label: "Trust Level", Description: "Trust level reported when registering to a center: trusted or guarded-remote.", Type: "string", Env: "GODEX_CONTROL_TRUST_LEVEL"},
 				{Path: "control.kind", Label: "Node Kind", Description: "What this runtime is: pc, cloud, or phone. Empty resolves to pc. Reported when registering to a center so clients can tell an agent host from a server or phone bridge.", Type: "string", Env: "GODEX_CONTROL_KIND"},

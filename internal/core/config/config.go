@@ -401,6 +401,8 @@ type ControlConfig struct {
 	OfflineAfterSeconds int
 	ForwardAllow        []string
 	SandboxExecOn       bool
+	ToolNodeID          string
+	ToolExportDir       string
 	Nodes               []ControlNodeConfig
 	Forwards            []ForwardConfig
 }

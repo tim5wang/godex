@@ -141,6 +141,18 @@ func bearerValue(r *http.Request) string {
 	return strings.TrimSpace(header[len("Bearer "):])
 }
 
+// AuthenticateResourceRelay verifies the human bearer for a scoped resource hop.
+func AuthenticateResourceRelay(r *http.Request, manager *config.Manager, accountsService *accounts.Service) (identity.Principal, bool) {
+	token := bearerValue(r)
+	if token != "" && token == strings.TrimSpace(manager.Current().WebToken) {
+		return operatorPrincipal(), true
+	}
+	if accountsService != nil {
+		return accountsService.Authenticate(token)
+	}
+	return identity.Principal{}, false
+}
+
 // resolveNodeProxyToken decides whether the request presents a valid nk_
 // credential, and whose it is.
 //

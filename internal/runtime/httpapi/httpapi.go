@@ -267,6 +267,7 @@ func NewHandlerWithDependencies(deps Dependencies) http.Handler {
 
 	registerChannelStatusRoute(mux, channels, protected)
 	registerGatewayRoutes(mux, manager, service, usageService, protected, nkLookup)
+	registerWorkspaceToolRelay(mux, manager)
 	registerServiceCatalogRoutes(mux, service, centerLocal)
 	registerPackageManagementRoutes(mux, service, centerLocal)
 	registerPromptAndCommandRoutes(mux, service, centerLocal)

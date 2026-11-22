@@ -7,23 +7,9 @@ import (
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/core/identity"
-	"github.com/tim5wang/godex/internal/services/accounts"
 	"github.com/tim5wang/godex/internal/services/relay"
 	"github.com/tim5wang/godex/internal/services/usage"
 )
-
-// AuthenticateProviderRelay verifies the human bearer at the center. Node and
-// model credentials cannot stand in for a user's authority to route an attempt.
-func AuthenticateProviderRelay(r *http.Request, manager *config.Manager, accountsService *accounts.Service) (identity.Principal, bool) {
-	token := bearerValue(r)
-	if token != "" && token == strings.TrimSpace(manager.Current().WebToken) {
-		return operatorPrincipal(), true
-	}
-	if accountsService != nil {
-		return accountsService.Authenticate(token)
-	}
-	return identity.Principal{}, false
-}
 
 func registerProviderRelayMessages(mux *http.ServeMux, manager *config.Manager, usageService *usage.Service) {
 	trusted := relayTrustChecker(manager)

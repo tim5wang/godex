@@ -280,6 +280,10 @@ func setControlStoredValue(file *ConfigFile, path string, value any) error {
 		file.Control.Nodes = asControlNodeSections(value)
 	case "control.forwards":
 		file.Control.Forwards = asForwardSections(value)
+	case "control.tool_node_id":
+		file.Control.ToolNodeID = asString(value)
+	case "control.tool_export_dir":
+		file.Control.ToolExportDir = asString(value)
 	case "control.forward_allow":
 		file.Control.ForwardAllow = asStringList(value)
 	case "control.sandbox_exec_on":

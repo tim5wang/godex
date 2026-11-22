@@ -45,7 +45,6 @@ import (
 	"github.com/tim5wang/godex/internal/services/usage"
 	"github.com/tim5wang/godex/internal/services/webpush"
 	"github.com/tim5wang/godex/internal/tui/mintui"
-	"github.com/tim5wang/godex/internal/version"
 )
 
 // configureResolverFromEnv installs a custom net.Resolver when
@@ -323,62 +322,14 @@ func main() {
 			// reuses proxy.AuthorizeNode), carrying the superadmin's tenant sharing
 			// switch. Defined once here so those paths cannot drift apart.
 			nodeAccessPolicy := httpapi.NewNodeAccessPolicy(accountsService)
-			controlRegistry, err := noderegistry.New(
-				filepath.Join(cfg.HomeDir, "control", "nodes.json"),
-				time.Duration(cfg.Control.OfflineAfterSeconds)*time.Second,
-			)
+			nodeRelay, err := app.NewNodeRelay(ctx, cfg, addr)
 			if err != nil {
 				return err
 			}
-			if err := controlRegistry.SeedConfigured(ctx, noderegistry.ConfiguredNodes(cfg.Control.Nodes)); err != nil {
-				return err
-			}
-			selfEndpoint := noderegistry.EndpointForAddr(addr)
-			selfNode, err := noderegistry.SelfNodeWithVersion(cfg, selfEndpoint, version.Current().Version)
-			if err != nil {
-				return err
-			}
-			if _, err := controlRegistry.Register(ctx, selfNode); err != nil {
-				return err
-			}
-			// The center itself is a node: it is always reachable locally, so mark
-			// its relay status as connected (the web UI enables Chat/Terminal/Files
-			// for connected nodes and serves them via the local-direct proxy path).
-			_ = controlRegistry.SetRelayStatus(ctx, selfNode.ID, "connected")
-			// Relay hub: accepts outbound WSS connections from nodes and validates
-			// each node's per-node credential against the registry's stored hash.
-			relayHub := relay.NewHub(func(nodeID, credential string) bool {
-				node, err := controlRegistry.Get(context.Background(), nodeID)
-				if err != nil {
-					return false
-				}
-				return relay.ValidateCredential(credential, node.CredentialHash)
-			})
-			relayHub.SetStatusHook(func(nodeID string, online bool) {
-				status := "disconnected"
-				if online {
-					status = "connected"
-				}
-				_ = controlRegistry.SetRelayStatus(context.Background(), nodeID, status)
-			})
-			// Refresh the node's last-seen time on every relay pong so the
-			// nodes page shows a live heartbeat for join-onboarded nodes too
-			// (their HTTP heartbeat may not authenticate against the center's
-			// web token, but a healthy relay connection is authoritative).
-			relayHub.SetActivityHook(func(nodeID string) {
-				_ = controlRegistry.Touch(context.Background(), nodeID)
-			})
-
-			// Observation store: aggregates node-pushed snapshot events so the
-			// center can render per-node overviews. The center only keeps the
-			// latest snapshot + bounded recent events in memory; session history
-			// itself stays on each node.
-			eventStore := relay.NewEventStore()
-			// Titles are user content: the center keeps them only when the operator
-			// explicitly opts in (design §6/§7). The default keeps the observation
-			// projection to session id + running state.
-			eventStore.SetIncludeTitles(cfg.Relay.Observation.IncludeTitles)
-			relayHub.SetEventSink(relay.StoreEvents(eventStore))
+			controlRegistry := nodeRelay.Registry
+			selfNode := nodeRelay.SelfNode
+			relayHub := nodeRelay.Hub
+			eventStore := nodeRelay.EventStore
 
 			// Distributed browser runtime: when the center's browser tool is
 			// configured with cdp_relay_node, drive the Chromium CDP endpoint
@@ -548,7 +499,7 @@ func main() {
 
 			lifecycle := []app.LifecycleService{
 				app.NewConfigReloadWatcher(manager),
-				noderegistry.NewLocalHeartbeat(controlRegistry, selfNode, time.Duration(cfg.Control.HeartbeatSeconds)*time.Second),
+				nodeRelay.LocalHeartbeat,
 				relayHub,
 				forwardServer,
 				service,
@@ -563,7 +514,7 @@ func main() {
 				ctx:           ctx,
 				apiHandler:    apiHandler,
 				service:       service,
-				selfEndpoint:  selfEndpoint,
+				selfEndpoint:  selfNode.Endpoint,
 				bridge:        bridge,
 				forwardServer: forwardServer,
 				manager:       manager,

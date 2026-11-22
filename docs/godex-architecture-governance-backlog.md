@@ -64,8 +64,9 @@
 
 ### A04 缩小 Serve 装配面 · M
 
-- [ ] 从 `cmd/godex/main.go` 迁移一组同生命周期装配至 `internal/app`，建议先节点 registry/relay 接线或 work-context 相关装配。每个 PR 只移一组，延用构造器和 close 顺序。先画清谁建立、谁持有、谁停止。
-- 验收 `go test ./cmd/godex ./internal/app ./internal/runtime/httpapi ./internal/services/relay -count=1`，二进制 `--help`、本地临时配置 serve smoke，确认钩子不会双注册。回退恢复原装配调用。
+- [x] `app.NewNodeRelay` 装配节点 registry、本机登记、relay hub 与状态、活跃度、观测回调，以及本机心跳。`Serve` 将同一份装配交给 HTTP 路由和生命周期列表，远端节点组件的热重载仍由 `controlRuntime` 管理。
+- `ServeRuntime` 依次启动本地心跳、hub、转发服务。关闭 HTTP 后逆序停止三者。hub 的 ping 循环仍由其构造器启动。
+- 验收 `go test ./cmd/godex ./internal/app ./internal/runtime/httpapi ./internal/services/relay -count=1`、二进制 `--help` 和临时配置的回环启动。新增回归通过 WebSocket 核对连接状态、pong 更新、观测投影及单条事件只入库一次。回退恢复原装配调用。
 
 ## 3. M1 会话级运行时治理
 

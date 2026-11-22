@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tim5wang/godex/internal/core/identity"
 )
@@ -40,7 +41,11 @@ func TestProxyHandlerRecordsForwardedUsage(t *testing.T) {
 	}
 	proxy.UsageRecorder = func(usage ForwardUsage) { recorded = append(recorded, usage) }
 
-	server := httptest.NewServer(proxy)
+	done := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		proxy.ServeHTTP(w, r)
+	}))
 	defer server.Close()
 
 	req, err := http.NewRequest("POST", server.URL+"/control/nodes/node-a/proxy/sessions",
@@ -56,6 +61,11 @@ func TestProxyHandlerRecordsForwardedUsage(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("forwarder did not finish recording usage")
 	}
 
 	if len(recorded) != 1 {

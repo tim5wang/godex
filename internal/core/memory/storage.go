@@ -99,6 +99,10 @@ func (m *Manager) readEntries() ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodeEntries(data)
+}
+
+func decodeEntries(data []byte) ([]Entry, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return []Entry{}, nil
 	}

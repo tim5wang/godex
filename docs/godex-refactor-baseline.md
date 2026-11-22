@@ -177,3 +177,58 @@ GOWORK=off go test -mod=readonly -tags=gmem_probe ./internal/services/backend -r
 GOWORK=off go test ./internal/core/memory ./internal/core/workcontext ./internal/services/backend -count=1
 GOWORK=off go run ./examples/memory-recall-eval -label g01-legacy
 ```
+
+### G01 召回修复复验
+
+gmem 本地分支 `codex/recall-eligibility` 的 `7be8d2c` 在 SQLite 词法和向量排名截断前按 scope、类型及有效性筛选。图通道按请求类型查找记忆。历史召回按候选 ID 批量读取对应版本，召回计划说明未版本化向量的跳过原因。普通召回和 `NoTouching` 都走只读路径。通过临时 Go workspace 复验 GoDex 探针，默认召回在 Forget 后无命中，失效前的证据仍可回溯。GoDex 的公开模块固定版本及 G01 的显式 `AsOf` 路径继续用于可复现构建。
+
+```sh
+scratch_dir=$(mktemp -d)
+GOWORK="$scratch_dir/go.work" go work init "$PWD" "$PWD/../gmem"
+GOWORK="$scratch_dir/go.work" GODEX_GMEM_EXPECT_FIXED=1 go test -tags=gmem_probe ./internal/services/backend -run '^TestGmemProbe' -v -count=1
+```
+
+### G02 离线分区映射与导入
+
+离线命令接受一份由操作者确认归属的冻结快照。将 `memory_dir` 复制到快照里，保留 Markdown 时间戳，然后暂停对该副本的修改。个人目录以现有 `PersonalManager` 的路径规则解析，会话目录使用已保存的 canonical 会话 ID，owner 与 tenant 取自既有会话绑定。桌面使用同一 owner 下 `GET /v1/work-contexts/{id}` 返回的详情 JSON。清单和所有相对路径位于同一个快照根目录内。此入口仅供本机离线执行，清单中的归属是导入依据。应按同一快照时间核对源文件、桌面事实和会话绑定。
+
+```json
+{
+  "workspace_id": "workspace-a",
+  "frozen_at": "2026-11-22T12:00:00Z",
+  "memory_root": "memory",
+  "partitions": [
+    {"kind": "legacy"},
+    {"kind": "personal", "tenant_id": "tenant-a", "owner_id": "alice"},
+    {"kind": "session", "tenant_id": "tenant-a", "owner_id": "alice", "id": "web-chat"},
+    {"kind": "desktop", "tenant_id": "tenant-a", "owner_id": "alice", "id": "desktop-1", "facts_file": "desktop-1.json"},
+    {"kind": "personal", "tenant_id": "tenant-b", "owner_id": "alice", "excluded": true}
+  ]
+}
+```
+
+| 源 | 目标与状态 |
+| --- | --- |
+| 工作区根目录 | 独立 `global` 库保留来源证据。待归属旧资料不进入召回。 |
+| tenant 与 owner 的个人目录 | 独立 `user` 库。已提升的桌面来源按同一 tenant、owner、桌面下的 fact ID、版本及适用范围复核。 |
+| 已确认 owner 的会话目录 | 独立 `agent` 库。相同 legacy 会话目录只接受一份归属。 |
+| 工作桌面 | 独立 `project` 库。确认且有效的 fact 写入词法索引，来源保留原 fact 版本、审阅与适用范围字段。 |
+| 待审、失效、归档或仅手动使用的内容 | 已落库的旧记录保留来源证据，待审 Markdown 候选、抑制和审计文件仅对账计数与摘要，原件留在冻结副本。已删除正文不从旧审计快照重新导入。 |
+| 显式排除的分区 | 生成本地对账数据，跳过目标库。 |
+
+清单的 dry-run 输出源路径和摘要、分区状态计数、缺失、冲突及 `mapping_hash`。导入目录须在冻结快照树之外，父目录须已存在。每次导入需要传入已核对的 hash，改变快照内容会改变 hash。有缺失或冲突时，导入在创建目标之前停止。
+
+```sh
+GOWORK=off go run -mod=readonly -tags=gmem_probe ./cmd/godex-memory-migrate -manifest "$snapshot_dir/manifest.json"
+GOWORK=off go run -mod=readonly -tags=gmem_probe ./cmd/godex-memory-migrate -manifest "$snapshot_dir/manifest.json" -import-dir "$offline_dir" -expect-hash "$mapping_hash"
+```
+
+每个分区在临时 SQLite 内用一个事务写入来源 episode、记忆、词法索引及导入回执。校验关闭后的主库可读回回执，再原子发布到 `$offline_dir/$mapping_hash/`。重跑同一清单时复用已发布的库；已有其他文件会阻止覆盖。进程被强制终止遗留的 `.partition-*` 是私有暂存目录，可在所有导入进程退出后移除。回退移除独立离线目标目录，旧读写仍走原有入口。
+
+目标 ID 由分区和原 ID 派生，同正文不同来源保持独立。G02 只投影冻结点的已知版本为 gmem v1；原桌面版本写入来源记录，Markdown 审计历史由原始冻结档案保留。影子读取以固定 `AsOf` 解释有效期，桌面适用范围继续由 GoDex 校验。正式切写、历史回放和反向投影在后续试点验证。
+
+```sh
+GOWORK=off go test -mod=readonly -tags=gmem_probe ./cmd/godex-memory-migrate -run 'TestMigration|TestImportPartition' -v -count=1
+```
+
+合成快照测试覆盖旧 Markdown、中文、同正文不同来源、待审、过期、已清理、敏感分区、跨分区不命中及旧读兼容。第二分区故障后恢复，三次重跑的报告和数据库摘要相同。取消、哈希不符和坏记录均验证了发布边界。

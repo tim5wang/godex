@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/tim5wang/godex/internal/core/memory"
+	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
@@ -68,6 +69,7 @@ type taskboardDispatchPlan struct {
 	scope           workcontext.Scope
 	desktopID       string
 	desktopArchived bool
+	template        templates.AgentTemplate
 }
 
 func (e *TaskboardExecutor) prepareDispatch(ctx context.Context, card taskboard.Card) (taskboardDispatchPlan, error) {
@@ -126,18 +128,20 @@ func (e *TaskboardExecutor) prepareDispatch(ctx context.Context, card taskboard.
 		return taskboardDispatchPlan{}, err
 	}
 	templateID := strings.TrimSpace(card.TemplateID)
+	var resolvedTemplate templates.AgentTemplate
 	var templateRevision string
 	if templateID != "" {
 		template, _, err := e.service.ValidateAgentTemplate(templateID)
 		if err != nil {
 			return taskboardDispatchPlan{}, fmt.Errorf("taskboard: agent template %q is unavailable: %w", templateID, err)
 		}
-		templateRevision = taskboardTemplateRevision(template)
+		resolvedTemplate = template
+		templateRevision = templates.TemplateRevision(template)
 	}
 
 	return taskboardDispatchPlan{
 		CardID: card.ID, Version: card.Version, WorkDir: rootDir, TemplateID: templateID, TemplateRevision: templateRevision,
-		store: store, scope: workScope, desktopID: workID, desktopArchived: archived,
+		store: store, scope: workScope, desktopID: workID, desktopArchived: archived, template: resolvedTemplate,
 	}, nil
 }
 
@@ -173,16 +177,10 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 	// A card keeps one stable execution session. If PJM explicitly changes the
 	// template on a later dispatch, apply the new template to that reused
 	// session as well as persisting it in the locator.
-	if templateID != "" && strings.TrimSpace(opened.Locator.Metadata["template"]) != templateID {
+	if !previewed && templateID != "" && strings.TrimSpace(opened.Locator.Metadata["template"]) != templateID {
 		if err := e.service.ApplyTemplateToSession(sessionID, templateID); err != nil {
 			return "", "", fmt.Errorf("taskboard: apply agent template %q: %w", templateID, err)
 		}
-	}
-
-	// The template pins an exact tool set; guarantee the taskboard tool stays
-	// callable on top of it so the agent can claim/execute/accept the card.
-	if sess, err := e.service.requireSession(sessionID); err == nil && sess.agent != nil {
-		sess.agent.ActivateBundles("task_board")
 	}
 
 	hostRef := &taskboard.HostRef{
@@ -204,6 +202,15 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 		}
 	} else if _, err := e.ledger.StartExecution(card.ID, executionID, sessionID, "taskboard", hostRef); err != nil {
 		return "", "", err
+	}
+	if sess, err := e.service.requireSession(sessionID); err == nil && sess.agent != nil {
+		if previewed && templateID != "" {
+			// Use the payload that matched the preview even if the registry changed
+			// during session open or the worker was already loaded at an older revision.
+			sess.applyTemplate(plan.template)
+		}
+		// Keep the taskboard tool available on top of the template's exact set.
+		sess.agent.ActivateBundles("task_board")
 	}
 	envelope := message.NewRuntimeEnvelope(message.SourceBackground, sessionID, "taskboard", executionPrompt(card, rootDir), e.service.now(), map[string]string{
 		taskboardCardIDMetadataKey: card.ID,

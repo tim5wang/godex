@@ -93,9 +93,12 @@ const (
 // TurnOptions is set by a trusted application adapter. Entrypoint is
 // independent of the session locator and the envelope's presentation fields.
 type TurnOptions struct {
-	Entrypoint TurnEntrypoint
-	QueueMode  QueueMode
+	Entrypoint          TurnEntrypoint
+	QueueMode           QueueMode
+	AllowTemplateDrafts bool
 }
+
+type templateDraftAuthorityKey struct{}
 
 // SubmitTurn is the shared asynchronous turn entry point for HTTP and TUI.
 // On older routes the transport already selects the node, so only the
@@ -134,5 +137,10 @@ func (s *Service) SubmitTurn(ctx context.Context, ref SessionRef, envelope messa
 	envelope.Metadata["entrypoint"] = string(opts.Entrypoint)
 	envelope.Metadata["actor_user_id"] = actor.UserID
 	envelope.Metadata["actor_tenant_id"] = actor.TenantID
-	return s.submitAsync(session, envelope, opts.QueueMode)
+	// Operator authority only travels with the immediately accepted turn.
+	runContext := context.Background()
+	if opts.AllowTemplateDrafts || opts.Entrypoint == TurnEntrypointTUI {
+		runContext = context.WithValue(runContext, templateDraftAuthorityKey{}, true)
+	}
+	return s.submitAsync(runContext, session, envelope, opts.QueueMode)
 }

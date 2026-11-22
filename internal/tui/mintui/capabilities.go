@@ -73,6 +73,11 @@ func formatTurnCapabilities(turnID string, summary toolruntime.TaskCapabilitySum
 	if len(summary.RevokedActions) > 0 {
 		fmt.Fprintf(&out, "Revoked actions %s\n", strings.Join(summary.RevokedActions, ", "))
 	}
+	for _, action := range summary.Allowed {
+		if reason := summary.ActionHolds[action]; reason != "" {
+			fmt.Fprintf(&out, "On hold · %s · %s\n", action, strings.ReplaceAll(reason, "_", " "))
+		}
+	}
 	if len(summary.Selected) > 0 {
 		fmt.Fprintf(&out, "Selected %s\n", strings.Join(summary.Selected, ", "))
 	}
@@ -84,6 +89,9 @@ func formatTurnCapabilities(turnID string, summary toolruntime.TaskCapabilitySum
 	}
 	for _, receipt := range summary.Receipts {
 		fmt.Fprintf(&out, "- %s · %s", receipt.Action, strings.ReplaceAll(receipt.Status, "_", " "))
+		if receipt.CallUnits > 0 {
+			fmt.Fprintf(&out, " · %d from call budget", receipt.CallUnits)
+		}
 		if receipt.Ref != "" {
 			fmt.Fprintf(&out, " · %s", receipt.Ref)
 		}

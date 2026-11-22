@@ -39,8 +39,10 @@ func (s *Service) handleWorkCollaboration(ctx context.Context, sessionID string,
 		case "delegation", "delegations":
 			scopedAction = readDesktopCard
 		}
-		if scopedAction != "" && session.desktopTaskActionRevoked(usage.TurnID, scopedAction) {
-			return true, nil, fmt.Errorf("taskboard: the action was revoked for this turn")
+		if scopedAction != "" {
+			if reason := session.desktopTaskActionBlock(usage.TurnID, scopedAction); reason != "" {
+				return true, nil, fmt.Errorf("taskboard: %s", reason)
+			}
 		}
 	}
 	if input.Action == "delegate" || input.Action == "dispatch" {

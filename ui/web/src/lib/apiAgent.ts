@@ -124,6 +124,26 @@ export interface AgentTemplate {
   source?: string;
 }
 
+export interface AgentTemplateSnapshot {
+  revision: string;
+  template: AgentTemplate;
+}
+
+export interface AgentTemplateDraft {
+  id: string;
+  before?: AgentTemplateSnapshot;
+  proposed: AgentTemplateSnapshot;
+  published?: AgentTemplateSnapshot;
+}
+
+export function getAgentTemplateDraft(token: string | null, id: string) {
+  return request<AgentTemplateDraft>(`/agent-template-drafts/${encodeURIComponent(id)}`, { method: "GET", cache: "no-store" }, token);
+}
+
+export function approveAgentTemplateDraft(token: string | null, id: string) {
+  return request<AgentTemplateSnapshot>(`/agent-template-drafts/${encodeURIComponent(id)}/approve`, { method: "POST" }, token);
+}
+
 export function listAgentTemplates(token: string | null) {
   return request<AgentTemplate[]>("/agent-templates", { method: "GET" }, token);
 }

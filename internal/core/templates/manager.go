@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	pkgregistry "github.com/tim5wang/godex/internal/core/packages"
+	"github.com/tim5wang/godex/internal/platform/fsutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -130,32 +131,51 @@ func (m *Manager) Get(id string) (AgentTemplate, error) {
 // Save writes a user template. IDs that collide with builtin or package
 // templates are rejected: user templates must not shadow read-only sources.
 func (m *Manager) Save(t AgentTemplate) error {
-	t.ID = sanitizeID(t.ID)
-	if t.ID == "" {
-		return fmt.Errorf("template id is required")
+	lock, err := m.lockWrites()
+	if err != nil {
+		return err
 	}
-	t.StepTaskActions = slices.Clone(t.StepTaskActions)
-	for i, action := range t.StepTaskActions {
-		if action = strings.TrimSpace(action); !IsStepReadAction(action) {
-			return fmt.Errorf("unsupported Step task action %q", action)
-		}
-		t.StepTaskActions[i] = action
+	defer lock.Close()
+	return m.saveLocked(t)
+}
+
+func (m *Manager) saveLocked(t AgentTemplate) error {
+	t, err := normalizeTemplate(t)
+	if err != nil {
+		return err
 	}
 	if existing, err := m.Get(t.ID); err == nil && existing.IsBuiltIn() {
 		return fmt.Errorf("template id %q collides with a read-only template", t.ID)
-	}
-	if err := os.MkdirAll(m.userDir(), 0o755); err != nil {
-		return err
 	}
 	data, err := yaml.Marshal(&t)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(m.userDir(), t.ID+".yaml"), data, 0o644)
+	return fsutil.WriteFileAtomic(filepath.Join(m.userDir(), t.ID+".yaml"), data, 0o644)
+}
+
+func normalizeTemplate(t AgentTemplate) (AgentTemplate, error) {
+	t.ID = sanitizeID(t.ID)
+	if t.ID == "" {
+		return AgentTemplate{}, fmt.Errorf("template id is required")
+	}
+	t.StepTaskActions = slices.Clone(t.StepTaskActions)
+	for i, action := range t.StepTaskActions {
+		if action = strings.TrimSpace(action); !IsStepReadAction(action) {
+			return AgentTemplate{}, fmt.Errorf("unsupported Step task action %q", action)
+		}
+		t.StepTaskActions[i] = action
+	}
+	return t, nil
 }
 
 // Delete removes a user template. Builtin and package templates are rejected.
 func (m *Manager) Delete(id string) error {
+	lock, err := m.lockWrites()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	id = sanitizeID(id)
 	path := filepath.Join(m.userDir(), id+".yaml")
 	if _, err := os.Stat(path); err != nil {

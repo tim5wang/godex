@@ -5,13 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/tim5wang/godex/internal/agent"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/conversation"
+	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/domain/message"
+	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/services/commands"
+	"github.com/tim5wang/godex/internal/toolruntime"
 )
 
 func TestDesktopTaskboardComposesReadPreviewAndIdempotentStart(t *testing.T) {
@@ -159,5 +164,62 @@ func TestDesktopTaskboardActionRechecksCardAndLead(t *testing.T) {
 	}
 	if _, err := read.Execute(ctx, map[string]any{"card_id": ownCard.ID}); !errors.Is(err, workcontext.ErrNotFound) {
 		t.Fatalf("former lead retained access: %v", err)
+	}
+}
+
+func TestDesktopTaskboardDispatchBindsThePreviewedTemplateRevision(t *testing.T) {
+	caller := &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("Ready for review.")}}}}
+	service := newTestService(newTestConfig(t), caller)
+	ctx, desktop, leadID := taskCapabilityDesktop(t, service)
+	template := templates.AgentTemplate{ID: "preview-worker", Name: "Preview worker", Tools: []string{"read_file"}}
+	if err := service.SaveAgentTemplate(template); err != nil {
+		t.Fatal(err)
+	}
+	scope := workcontext.Scope{TenantID: "tenant", OwnerID: "owner"}
+	task, err := service.DelegateWork(ctx, scope, desktop.ID, WorkDelegationInput{
+		RequestID: "template-version-check", Title: "Check the template", Acceptance: []string{"Return evidence"}, TemplateID: template.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := service.requireSessionFor(ctx, leadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const turnID = "template-preview"
+	ledger := service.TaskboardLedger()
+	executor := NewTaskboardExecutor(service, ledger)
+	plan, err := executor.prepareDesktopDispatch(ctx, task.Card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := desktopDispatchPreviewRef(leadID, turnID, plan)
+	now := service.now()
+	lead.recordTurnStarted(turnID, message.NewTextEnvelope(message.SourceWeb, leadID, "owner", "Preview the dispatch.", now), 0, now)
+	lead.turns[0].Capabilities = &toolruntime.TaskCapabilitySummary{
+		Receipts: []toolruntime.TaskCapabilityReceipt{{Action: previewDesktopDelegation, Status: "completed", Ref: ref}},
+	}
+
+	template.Tools = []string{"find"}
+	if err := service.SaveAgentTemplate(template); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executor.startDesktopDispatch(ctx, lead, turnID, task.Card, ref); !errors.Is(err, taskboard.ErrVersionConflict) {
+		t.Fatalf("dispatch accepted a changed template revision: %v", err)
+	}
+	card, err := ledger.GetCard(task.Card.ID)
+	if err != nil || len(card.Executions) != 0 {
+		t.Fatalf("stale preview created an execution: %+v, %v", card.Executions, err)
+	}
+
+	// Exercise a registry change after validation and before opening the worker.
+	_, workerID, err := executor.executeDispatchPlan(ctx, card, plan, "validated-template", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := waitForBackendSnapshot(t, service, workerID, func(s Snapshot) bool { return !s.Running })
+	active := snapshot.ToolCatalog.ActiveTools
+	if !slices.Contains(active, "read_file") || slices.Contains(active, "find") {
+		t.Fatalf("worker did not use the validated revision: %v", active)
 	}
 }

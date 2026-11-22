@@ -100,9 +100,10 @@ func (s *Service) mountScopedTaskboard(a *agent.Agent, sessionID string) bool {
 				return nil
 			}
 			usage, _ := conversation.UsageContextFromContext(ctx)
-			if session, err := s.requireSession(sessionID); err == nil && usage.SessionID == sessionID &&
-				session.desktopTaskActionRevoked(usage.TurnID, scopedAction) {
-				return fmt.Errorf("taskboard: the action was revoked for this turn")
+			if session, err := s.requireSession(sessionID); err == nil && usage.SessionID == sessionID {
+				if reason := session.desktopTaskActionBlock(usage.TurnID, scopedAction); reason != "" {
+					return fmt.Errorf("taskboard: %s", reason)
+				}
 			}
 			return nil
 		},

@@ -12,6 +12,7 @@ import (
 	"github.com/tim5wang/godex/internal/agent"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/config"
+	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/identity"
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/templates"
@@ -258,11 +259,19 @@ func TestDesktopCapabilitiesResumeInterruptedCheckpoint(t *testing.T) {
 		if output := capabilityToolOutput(t, snapshot, "discovery", false); strings.Contains(output, previewDesktopArchitecture) {
 			t.Fatalf("unknown preview remained discoverable: %s", output)
 		}
-		capabilityToolOutput(t, snapshot, "unknown-preview", true)
+		if output := capabilityToolOutput(t, snapshot, "unknown-preview", true); !strings.Contains(output, priorOutcomeUnknown) {
+			t.Fatalf("preview hold did not explain the prior outcome: %s", output)
+		}
 		capabilityToolOutput(t, snapshot, "resumed-read", false)
 		final := turnRecordByID(snapshot.Turns, turnID).Capabilities
-		if final == nil || final.CallsStarted != 2 || len(final.Receipts) != 2 || final.Receipts[0].Status != "unknown" {
+		if final == nil || final.CallsStarted != 2 || len(final.Receipts) != 2 || final.Receipts[0].Status != "unknown" ||
+			final.Receipts[1].CallUnits != 1 || final.ActionHolds[previewDesktopArchitecture] != priorOutcomeUnknown {
 			t.Fatalf("interrupted task lost accounting: %+v", final)
+		}
+		legacyCtx := conversation.WithUsageContext(ctx, conversation.UsageContext{SessionID: sessionID, TurnID: turnID})
+		if _, err := reopened.callWorkArchitectureTool(legacyCtx, sessionID, "", workcontext.ArchitectureCommand{Action: identity.ArchitecturePreview}); err == nil ||
+			!strings.Contains(err.Error(), "unknown outcome") {
+			t.Fatalf("legacy preview escaped the hold: %v", err)
 		}
 	})
 }
@@ -291,7 +300,7 @@ func pauseDesktopCapabilityTurn(t *testing.T, cfg *config.Config) (context.Conte
 			Tool: "tool_exchange", Action: "mutate", RequestID: record.PendingRequestID,
 		}) ||
 		draft.PreviewID == "" || !slices.Equal(record.Capabilities.Receipts, []toolruntime.TaskCapabilityReceipt{{
-		Action: previewDesktopArchitecture, Status: "completed", Ref: draft.PreviewID, Delivery: architecturePreviewDelivery(desktop.ID, draft.PreviewID),
+		Action: previewDesktopArchitecture, Status: "completed", CallUnits: 1, Ref: draft.PreviewID, Delivery: architecturePreviewDelivery(desktop.ID, draft.PreviewID),
 	}}) {
 		t.Fatalf("pending turn = %+v, preview = %+v", record, draft)
 	}

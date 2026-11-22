@@ -98,6 +98,7 @@
 | 采集日志（本实例全量请求/响应正文） | `/llm-capture/*` | 同上 |
 | 本实例的定时作业 | `/automation/cron/*`、`/automation/heartbeat*` | 同上 |
 | 机器配置与能力清单 | `/agent-templates*`、`/acp/agents/*`、`/skills/catalog`、`/v1/node-library*`、`/v1/mcp/*`、`/providers*` | 同上 |
+| Agent 模板草稿 | `/agent-template-drafts/{id}`、`/agent-template-drafts/{id}/approve` | 本机操作员身份和草稿的租户、用户、节点均须匹配。参见 `TestTemplateDraftHTTPRequiresOwnerAndReportsStaleRevision` 与 [用户入口与 Agent 授权动作](./agent-runtime-action-matrix.md) |
 | 包/模型目录与仓库面 | `/models`、`/security/*`、`/packages*`、`/prompts`、`/commands` | 同上 |
 | **中心自己的工作区**（文件 / git / 终端 / shell / 媒体 / 桌面事件） | `/files/*`、`/git/diff*`、`/v1/terminal/*`、`/control/sandbox/*`、`/v1/voice*`、`/v1/tts*`、`/browser/frames`、`/desktop/events` | `TestTenantUserIsRefusedTheNodeLocalSurfaces`、`TestOperatorStillReachesTheNodeLocalSurfaces`、`TestNodeActorStillReachesTheNodeLocalSurfaces` |
 | **元 LLM 网关的用量与管理**（key/model/调用/会话/缓存） | `/usage/*`（**除** `/usage/relay`）、`/v1/biz/keys*` | `TestTenantUserIsRefusedTheUsageAndBizKeySurfaces`、`TestTenantCannotDestroyTheOperatorsBizKey`、`TestOperatorStillReachesTheUsageAndBizKeySurfaces`（`center_local_gate_usage_test.go`） |

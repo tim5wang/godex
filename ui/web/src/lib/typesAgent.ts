@@ -237,9 +237,10 @@ export interface TurnCapabilities {
   selected?: string[];
   active?: string[];
   revoked_actions?: string[];
+  action_holds?: Record<string, string>;
   state: string;
   last_approval_wait?: { tool: string; action?: string; request_id?: string };
-  receipts?: { action: string; status: string; ref?: string; delivery?: DeliveryRef }[];
+  receipts?: { action: string; status: string; call_units?: number; ref?: string; delivery?: DeliveryRef }[];
 }
 
 export interface ProtocolBlock {

@@ -6,6 +6,7 @@ import type { Snapshot, TurnCapabilities } from "../../../lib/types";
 import { applyTurnCapabilities } from "../turnCapabilities";
 import { ArchitectureDeliveryButton } from "./ArchitectureDeliveryButton";
 import { DesktopDraftDeliveryButton } from "./DesktopDraftDeliveryButton";
+import { TemplateDraftDeliveryButton } from "./TemplateDraftDeliveryButton";
 
 export function TurnCapabilitiesDetails({
   sessionId,
@@ -84,6 +85,11 @@ export function TaskCapabilitiesDetails({
           ...(capabilities.revoked_actions?.length ? [{
             key: "revoked", label: t("chat.capabilities.revokedActions"), children: actionLabels(capabilities.revoked_actions),
           }] : []),
+          ...Object.entries(capabilities.action_holds ?? {}).map(([action, reason]) => ({
+            key: `hold-${action}`,
+            label: t("chat.capabilities.onHold", { action: localized("actions", action) }),
+            children: localized("holdReasons", reason),
+          })),
           { key: "resource", label: t("chat.capabilities.resource"), children: capabilities.resource },
           { key: "authorization", label: t("chat.capabilities.authorization"), children: localized("sources", capabilities.authorization) },
           { key: "policy", label: t("chat.capabilities.policy"), children: capabilities.policy_version },
@@ -102,6 +108,9 @@ export function TaskCapabilitiesDetails({
                   <Space size={4} wrap>
                     {localized("actions", receipt.action)}
                     <Tag color={receipt.status === "unknown" ? "warning" : undefined}>{localized("outcomes", receipt.status)}</Tag>
+                    {receipt.call_units ? <Typography.Text type="secondary">
+                      {t("chat.capabilities.receiptCost", { count: receipt.call_units })}
+                    </Typography.Text> : null}
                   </Space>
                   {receipt.ref ? (
                     <div>
@@ -114,6 +123,9 @@ export function TaskCapabilitiesDetails({
                   ) : null}
                   {receipt.delivery?.kind === "desktop_create_draft" ? (
                     <DesktopDraftDeliveryButton token={token} delivery={receipt.delivery} />
+                  ) : null}
+                  {receipt.delivery?.kind === "agent_template_draft" ? (
+                    <TemplateDraftDeliveryButton token={token} delivery={receipt.delivery} />
                   ) : null}
                 </li>
               ))}

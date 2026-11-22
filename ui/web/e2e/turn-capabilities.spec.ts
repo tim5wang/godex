@@ -198,3 +198,44 @@ test("reviews a desktop draft before confirming creation and linking", async ({ 
   await expect(confirm).toHaveCount(0);
   expect(confirmed).toBe(1);
 });
+
+test("reviews template changes before publishing", async ({ page }) => {
+  await mockBackend(page);
+  await page.addInitScript(() => localStorage.setItem("godex:web:locale", "en"));
+  const sessionId = "playwright-session";
+  const time = "2026-11-22T06:00:00Z";
+  const action = "prepare_agent_template_draft";
+  await page.route(`**/api/sessions/${sessionId}`, (route) => route.fulfill({ json: {
+    session_id: sessionId, locator: { channel: "web", key: sessionId }, messages: [], timeline: [],
+    updated_at: time, running: false, turns: [{
+      id: "turn-template", status: "completed", summary: "Prepare a reviewer", started_at: time, updated_at: time,
+      capabilities: {
+        resource: "work_context://orders", policy_version: "desktop-actions/v2", authorization: "desktop_session_role",
+        call_limit: 4, calls_started: 1, state: "released", selected: [action],
+        receipts: [{ action, status: "completed", ref: "template-draft",
+          delivery: { kind: "agent_template_draft", resource_id: "reviewer", id: "template-draft" } }],
+      },
+    }],
+  } }));
+  const before = { revision: "v1", template: { id: "reviewer", name: "Reviewer", persona: "General review" } };
+  const proposed = { revision: "v2", template: { id: "reviewer", name: "Reviewer", persona: "Review the evidence" } };
+  await page.route("**/api/agent-template-drafts/template-draft", (route) => route.fulfill({ json: { id: "template-draft", before, proposed } }));
+  let published = 0;
+  await page.route("**/api/agent-template-drafts/template-draft/approve", (route) => {
+    expect(route.request().method()).toBe("POST");
+    published++;
+    return route.fulfill({ json: proposed });
+  });
+  await page.goto(`/chat/web/${sessionId}`);
+  await page.getByRole("button", { name: "Status", exact: true }).click();
+  await page.getByRole("tab", { name: "Turns", exact: true }).click();
+  await page.getByText("Task capabilities", { exact: true }).click();
+  await page.getByRole("button", { name: "Review Agent template draft", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Agent template draft" });
+  await expect(dialog.getByText(/Current.*General review/)).toBeVisible();
+  await expect(dialog.getByText(/Proposed.*Review the evidence/)).toBeVisible();
+  expect(published).toBe(0);
+  await dialog.getByRole("button", { name: "Publish Agent template", exact: true }).click();
+  await expect(dialog.getByText("Template published for future sessions.")).toBeVisible();
+  expect(published).toBe(1);
+});

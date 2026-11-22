@@ -27,6 +27,7 @@ type TaskCapabilitySummary struct {
 	Selected         []string                   `json:"selected,omitempty"`
 	Active           []string                   `json:"active,omitempty"`
 	RevokedActions   []string                   `json:"revoked_actions,omitempty"`
+	ActionHolds      map[string]string          `json:"action_holds,omitempty"`
 	State            string                     `json:"state"`
 	Receipts         []TaskCapabilityReceipt    `json:"receipts,omitempty"`
 	LastApprovalWait TaskCapabilityApprovalWait `json:"last_approval_wait,omitzero"`
@@ -42,9 +43,10 @@ type TaskCapabilityApprovalWait struct {
 
 // TaskCapabilityReceipt records admission and outcome without storing tool input or output.
 type TaskCapabilityReceipt struct {
-	Action string `json:"action"`
-	Status string `json:"status"`
-	Ref    string `json:"ref,omitempty"`
+	Action    string `json:"action"`
+	Status    string `json:"status"`
+	CallUnits int    `json:"call_units,omitempty"`
+	Ref       string `json:"ref,omitempty"`
 
 	Delivery protocol.DeliveryRef `json:"delivery,omitzero"`
 }
@@ -54,6 +56,7 @@ func (s TaskCapabilitySummary) Clone() TaskCapabilitySummary {
 	s.Selected = slices.Clone(s.Selected)
 	s.Active = slices.Clone(s.Active)
 	s.RevokedActions = slices.Clone(s.RevokedActions)
+	s.ActionHolds = maps.Clone(s.ActionHolds)
 	s.Receipts = slices.Clone(s.Receipts)
 	return s
 }
@@ -319,6 +322,21 @@ func (s *TaskCapabilities) RevokeAction(name string) bool {
 	return true
 }
 
+// HoldAction withholds an otherwise authorized action for this run. The host
+// supplies the reason from current state, including on a resumed task.
+func (s *TaskCapabilities) HoldAction(name, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.actions[name] == nil || reason == "" {
+		return
+	}
+	if s.summary.ActionHolds == nil {
+		s.summary.ActionHolds = make(map[string]string)
+	}
+	s.summary.ActionHolds[name] = reason
+	delete(s.selected, name)
+}
+
 func (s *TaskCapabilities) Release() { s.close("released", TaskCapabilityApprovalWait{}) }
 
 func (s *TaskCapabilities) Pause(pending ErrPermissionPending) {
@@ -408,6 +426,9 @@ func (s *TaskCapabilities) acquire(ctx context.Context, name string, generation 
 	if slices.Contains(s.summary.RevokedActions, name) {
 		return 0, -1, fmt.Errorf("task capability %q was revoked", name)
 	}
+	if reason := s.summary.ActionHolds[name]; reason != "" {
+		return 0, -1, fmt.Errorf("task capability %q is on hold: %s", name, reason)
+	}
 	selected := s.selected[name]
 	if !selected.projected || (generation != 0 && selected.generation != generation) {
 		return 0, -1, fmt.Errorf("task capability %q needs selection and a new model request", name)
@@ -417,7 +438,7 @@ func (s *TaskCapabilities) acquire(ctx context.Context, name string, generation 
 	}
 	if start {
 		s.summary.CallsStarted++
-		s.summary.Receipts = append(s.summary.Receipts, TaskCapabilityReceipt{Action: name, Status: "started"})
+		s.summary.Receipts = append(s.summary.Receipts, TaskCapabilityReceipt{Action: name, Status: "started", CallUnits: 1})
 		return selected.generation, len(s.summary.Receipts) - 1, nil
 	}
 	return selected.generation, -1, nil
@@ -456,6 +477,9 @@ func (s *TaskCapabilities) controlCall(ctx context.Context, args taskCapabilityA
 		if slices.Contains(s.summary.RevokedActions, args.Name) {
 			return ToolResult{}, fmt.Errorf("task capability %q was revoked", args.Name)
 		}
+		if reason := s.summary.ActionHolds[args.Name]; reason != "" {
+			return ToolResult{}, fmt.Errorf("task capability %q is on hold: %s", args.Name, reason)
+		}
 		if s.summary.CallsStarted >= s.summary.CallLimit {
 			return ToolResult{}, fmt.Errorf("task capability call limit reached")
 		}
@@ -491,7 +515,7 @@ func (s *TaskCapabilities) list(ctx context.Context) (ToolResult, error) {
 	}
 	var available []map[string]string
 	for _, name := range authorized {
-		if !slices.Contains(s.summary.RevokedActions, name) {
+		if !slices.Contains(s.summary.RevokedActions, name) && s.summary.ActionHolds[name] == "" {
 			available = append(available, map[string]string{"name": name, "description": s.actions[name].Description()})
 			if len(available) == 8 {
 				break

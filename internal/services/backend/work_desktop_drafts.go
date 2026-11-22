@@ -71,7 +71,7 @@ func (s *Service) unboundDesktopTaskCapabilities(ctx context.Context, session *s
 
 // ReadDesktopDraft resolves a proposal for the current authenticated desktop owner.
 func (s *Service) ReadDesktopDraft(ctx context.Context, principal identity.Principal, id string) (workcontext.DesktopDraft, error) {
-	if !principal.Valid() || principal.Kind != identity.KindUser {
+	if !principal.Valid() || (principal.Kind != identity.KindUser && !principal.IsHumanOperator()) {
 		return workcontext.DesktopDraft{}, workcontext.ErrDesktopDraftDenied
 	}
 	store, err := s.WorkContexts()

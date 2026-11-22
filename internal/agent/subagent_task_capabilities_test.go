@@ -74,8 +74,8 @@ func TestSubagentTaskCapabilitiesDiscoverReadAndRelease(t *testing.T) {
 	if summary == nil || summary.Resource != "job://"+job.ID || summary.CallsStarted != 2 ||
 		summary.State != "released" || len(summary.Active) != 0 ||
 		!slices.Equal(summary.Receipts, []toolruntime.TaskCapabilityReceipt{
-			{Action: subagentReadAction, Status: "completed"},
-			{Action: subagentReadAction, Status: "failed"},
+			{Action: subagentReadAction, Status: "completed", CallUnits: 1},
+			{Action: subagentReadAction, Status: "failed", CallUnits: 1},
 		}) {
 		t.Fatalf("job capability summary = %+v", summary)
 	}
@@ -314,7 +314,7 @@ func TestSubagentTaskCapabilitiesRevocationSurvivesCheckpointAndResume(t *testin
 	finished := waitForSubagentStatus(t, reloaded, job.ID, subagentStatusCompleted)
 	summary := finished.TaskCapabilities
 	if summary == nil || summary.CallsStarted != 1 || !slices.Equal(summary.RevokedActions, []string{subagentReadAction}) ||
-		!slices.Equal(summary.Receipts, []toolruntime.TaskCapabilityReceipt{{Action: subagentReadAction, Status: "completed"}}) {
+		!slices.Equal(summary.Receipts, []toolruntime.TaskCapabilityReceipt{{Action: subagentReadAction, Status: "completed", CallUnits: 1}}) {
 		t.Fatalf("resumed scope = %+v", summary)
 	}
 }

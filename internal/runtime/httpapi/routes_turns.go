@@ -45,9 +45,11 @@ func registerTurnRoutes(
 			return
 		}
 		ref := backend.SessionRef{SessionID: r.PathValue("id")}
+		principal, _ := PrincipalFromContext(r.Context())
 		result, err := service.SubmitTurn(r.Context(), ref, envelope, backend.TurnOptions{
-			Entrypoint: backend.TurnEntrypointHTTP,
-			QueueMode:  backend.QueueMode(req.QueueMode),
+			Entrypoint:          backend.TurnEntrypointHTTP,
+			QueueMode:           backend.QueueMode(req.QueueMode),
+			AllowTemplateDrafts: principal.IsHumanOperator(),
 		})
 		if err != nil {
 			writeError(w, statusForSessionError(err), err)

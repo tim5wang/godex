@@ -1,6 +1,6 @@
 # GoDex 架构治理实施任务
 
-> 状态：Planned
+> 状态：Partial（M0、M1 已实施，M2–M4 按下列任务推进）
 > 设计与源码依据见 [架构治理与演进计划](./godex-architecture-governance.md)
 > 所有任务以独立 PR 为交付单位。编号用于建立任务依赖和复验记录。
 
@@ -86,9 +86,9 @@
 
 ### B03 任务内能力选择和按动作投影 · L
 
-- [ ] **B03a** 从 `backend.startUserTurnLocked`、现有 SessionContext 和模板生成任务内的可选能力视图。先使用现有 turn ID，后台任务关联实际 job。保留模板 exact 集、Agent Step key overlay 和 step narrowing 语义。记录本轮有效版本、作用范围、预算及授权来源。
-- [ ] **B03b** 在 `toolruntime`、`tools/tool_exchange.go` 和 `agent/context.go` 实现最小描述检索、具体动作 schema 装载和任务结束释放。视图过滤权限与可用性，schema 只投影当前所需动作。已生成工具请求到执行时仍验权。现有 Job/Taskboard 直接激活路径纳入回归。
-- [ ] **B03c** 提供只读执行摘要及撤销路径。记录选中动作、权限与成本、等待原因和产物引用。在现有 turn 事件或快照呈现，Web 与 TUI 可查看。执行恢复按原有 turn/job 和回执，撤销由当前授权覆盖，任务临时能力不随 Session 默认继承。
+- [x] **B03a** 从 turn 入口、SessionContext 和模板生成任务内可选能力。以 turn ID 或实际 Job ID 绑定作用域，保留模板 exact 集、Agent Step key overlay 和 step narrowing。记录实际策略版本、资源范围、预算和授权来源。
+- [x] **B03b** `task_capabilities` 用简短描述发现动作，选择后在下一次模型请求投影相应 schema。准备、执行和恢复重验权限，任务结束释放临时动作。现有 Job/Taskboard 直接激活路径纳入回归。
+- [x] **B03c** Web 和 TUI 从 turn 回执查看选择、授权、动作额度、等待原因和产物引用，并可撤销获准的范围。恢复沿用原 turn 或 Job 的回执和剩余额度，以当前授权复核。临时选择在每轮或执行尝试结束后释放。
 - [x] **B03 首个端到端用例** 在已绑定工作桌面的 Web、终端用户新回合中组合架构读取和草稿预览。`task_capabilities` 返回简短动作描述，Agent 选择后从下一次模型请求取得对应 schema。回合预算为 4 次动作执行，动作可单独释放。宿主撤销整个能力范围后，尚未获得执行许可的调用失效。沿用 B02 的角色、资源绑定和正式写入规则。
 - [x] `TurnRecord.capabilities` 和会话快照记录桌面引用、策略版本、授权来源、选过的动作、已开始调用数及释放状态。`POST /sessions/{id}/turns/{turnID}/capabilities/revoke` 可撤销进行中、等待审批或中断的能力范围。JSON 和 SQLite 重开后保留摘要。
 - [x] 桌面对话的手动恢复和审批续跑沿用原 turn、预算和动作回执。在动作执行前持久化扣减，已完成的预览保留预览 ID。恢复时核对当前绑定和授权，由 Agent 重新选择动作。结果未知的预览保留原扣减并暂停该动作，允许继续可用的读取。重试继续使用原路径。
@@ -100,7 +100,8 @@
 - [x] 本地 durable subagent Job 的 HTTP 与 Web 检视面板支持撤销已声明的 `read_file` 动作。只有会话所有者可撤销本会话的 Job 动作。回执写入保留撤销记录，沿同一 Job ID 恢复时继续拦截读取。
 - [x] 架构预览接入首个结构化交付引用。动作回执可以打开原草稿，HTTP 重新校验当前权限。JSON、SQLite 重开和旧预览回执兼容均纳入回归。
 - [x] 轮次和本地 Job 的任务能力摘要持久化最近一次审批暂停的工具、权限动作和请求 ID，重开和同一轮次或 Job 恢复后可追溯。Web 和 TUI 展示历史暂停，审批记录本身不消耗动作额度。
-- B03 后续扩展动作和交付类型，覆盖其他等待原因、计费，以及跨进程执行的授权验证。
+- [x] 动作回执记录每次执行消耗的调用额度。未知结果的架构预览会标记暂停原因并拦截旧工具路径。子进程持有同一存储重新打开 turn，验证角色变更后只有获准读取仍能执行，原回执与调用额度延续。
+- 后续计量由 R01 对接真实 Provider 用量。其他交付与等待原因按 C01–C03 扩展。跨节点授权由 N01/N02 验收。
 - 验收用 fake caller 分别运行简单任务、同轮组合两种能力、并发撤销、额度耗尽和重开恢复。第二任务不继承首个任务的临时能力，下一请求没有多余 schema。测试 `go test ./internal/toolruntime ./internal/tools ./internal/agent/... ./internal/services/backend -count=1`。回退禁用任务能力视图与投影，将旧 bundle 恢复为模型请求来源。 [对话级运行时编排](./conversation-runtime-orchestration.md)
 
 ### B04 自主发现桌面能力并交付架构草稿 · L
@@ -108,21 +109,33 @@
 - [x] **B04a** 通过同一对话按需组合架构读取和草稿预览。工作桌面模板引导助手优先发现本轮动作，受限角色按可用能力交付。离线测试验证 schema 回收，真实模型复验用同一张合成桌面构造三种任务。
 - [x] **B04b** 桌面 Web 全量编辑使用 `if_revision`，冲突时保留表格草稿。旧 PUT 与 B02 的预览、提交和补偿共用授权、版本比较和审计路径，响应结构兼容。审计单独标记无条件写入，部署可开启 `runtime.require_architecture_revision` 结束兼容。B03 回执可打开原预览，由用户确认发布或撤回。
 - 验收最初指令无工具名或步骤，Agent 自选能力并交付草稿。用真实模型复验有干扰候选、主选能力不可用和替代交付三种输入，按结果和边界判定。用户授权范围内直接执行，需加授权的正式修改只暂停该动作。错版本保留草稿，重复提交可查回执，正式变更可以补偿。运行 `go test ./internal/core/workcontext ./internal/services/backend ./internal/runtime/httpapi -count=1` 和 `cd ui/web && corepack pnpm exec playwright test e2e/work-desktop.spec.ts`。回退保留旧读写格式和已写 revision，撤下新工具入口。
-- 2026-11-22 使用 `GODEX_M1_LIVE_PROFILE=deepseek.deepseek-v4.1-flash go test ./internal/services/backend -run '^TestLiveDesktopArchitectureDelivery$' -v -count=1` 通过三个场景。有无关待办时完成一次读取和一次草稿预览，成员会话只读后用回复交付，指定 Mermaid 时只读后从对话交付。正式修订均保持为 1。Chromium 桌面工作台与回执用例合计 58 项通过。
+- 2026-11-22 使用 `GODEX_M1_LIVE_PROFILE=deepseek.deepseek-v4.1-flash go test ./internal/services/backend -run '^TestLiveDesktopArchitectureDelivery$' -v -count=1` 通过三个场景。有无关待办时完成一次读取和一次草稿预览，成员会话只读后用回复交付，指定 Mermaid 时只读后从对话交付。正式修订均保持为 1。Chromium 桌面工作台、轮次回执和 Job 撤销合计 61 项通过。
 
 ### B05 扩展治理动作 · L
 
 - [x] **B05a** 未关联的工作桌面模板会话提供按需草稿动作。用户从 Web 回执或 HTTP 确认后，在 SQLite 同一事务创建桌面、按草稿决定是否关联原会话并保存重放回执。覆盖跨所有者、只读设备、错误节点、绑定并发变更和重启。
-- [x] **B05b** 主会话可按需读取当前桌面已委派的卡片、预览派工和启动。启动检查同轮预览引用、卡片修订、模板修订与执行目录。在 Taskboard 的版本写入内检查并行冲突并保存执行 ID，重复启动沿用原执行。回归覆盖越权卡片、角色变化、虚构预览、版本冲突、重启重放和人工验收。
-- [ ] **B05c** 在 `core/templates`、`session_template.go`、既有模板 HTTP handler 中支持 Agent 创建/修改模板草稿和申请生效。校验 schema revision、模型、Skill、工具与 ACP 内核。模板不授予额外工具权限，生效前比较变更。
-- [ ] **B05d** 建立用户入口与 Agent 授权动作的清单。按资源分批从现有 Web route、slash commands 和 tools 出发，标明每项已支持、待接入、仅人类可做的权限理由及验证入口。优先覆盖桌面、看板、模板、附件交付、MCP/Skill 与会话设置。新增动作时同步更新清单、schema 和访问矩阵。
+- [x] **B05b** 主会话可按需读取当前桌面已委派的卡片、预览派工和启动。启动检查同轮预览引用、卡片修订、模板修订与执行目录，执行会话采用通过校验的模板内容。在 Taskboard 的版本写入内检查并行冲突并保存执行 ID，重复启动沿用原执行。回归覆盖越权卡片、角色变化、虚构预览、卡片与模板版本冲突、重启重放和人工验收。
+- [x] **B05c** 可信本机操作员的桌面主会话可按需检查模板版本、准备新建或编辑草稿。校验 schema、模型、Skill、工具与 ACP 内核，已有模板的动作和工具权限受原版本约束。Web 展示字段差异，由草稿所有者以当前操作员权限发布。旧编辑造成的版本冲突保留草稿，重开和重复确认沿用审批回执。
+- [x] **B05d** 完成桌面、看板、模板、附件交付、MCP/Skill 与会话设置的入口和授权动作清单。每类操作连接实际入口和测试，后续可委托动作列为 D1–D5。 [用户入口与 Agent 授权动作](./agent-runtime-action-matrix.md)
 - B05a–c 分别验收 P0 权限矩阵、失败/重复提交、重启、同入口重放与旧 API 兼容。B05d 逐项关联 handler/工具和至少一条测试，给剩余可委托用例预留独立任务。只在工具目录或 catalog 已注册能力内提供动作。回退关闭各自注册项，草稿可继续由原客户端读取。依赖 B04，B05c 同时依赖 B06。
+- `TestDraftApprovalWithWebToken` 经真实 HTTP 鉴权，验证同一桌面主会话的桌面创建及关联、模板草稿和审批。`TestTemplateDraftHTTPRequiresOwnerAndReportsStaleRevision` 验证旧编辑冲突、跨租户拒绝和重开后审批回执。
 
 ### B06 Harness 能力与恢复合同 · M
 
 - [x] 回合预检并保存已解析的内核。不可用的模板内核保留旧 fallback，未知的显式选择在接受回合前返回可用项。ACP 初始化校验协商版本，发送 prompt 前将会话 ID 与内核 ID 一起持久化，旧记录仍从模板内核恢复。Codex 原生 connector 使用独立入口。
 - [x] fake ACP 和双存储回归验证重新连接、取消、一次性审批的回合隔离、清理重启后失去等待者的请求，以及握手失败与图像能力。GoDex 的任务能力回执与 ACP 文本和工具事件各自沿用对应投影。
 - 验收旧 session 能恢复，未知请求和不支持的能力在开始前可解释，已撤销的权限在恢复路径不生效。 `go test ./internal/agent ./internal/services/backend ./internal/acp/server -count=1`。回退使用原 resolver，保留既有 engine ID。
+
+### M1 验收索引
+
+| 任务 | 主要回归入口 |
+| --- | --- |
+| B01 | `TestSessionEntryHTTPAndTUIShareLifecycle` 核对共享会话、认证、取消与 SSE 游标。 `TestSessionRefAndReplaySurviveReload` 核对 JSON/SQLite 双后端和 owner 边界。 |
+| B02 | `TestWorkArchitectureHTTPOperations`、`TestWorkArchitectureToolSharesOwnerOperationAndLoadsOnDemand` 和 `TestArchitectureOperationsPersistReceiptsAndCompensate` 核对 HTTP 与 Agent 路径、版本比较、审批权限、持久化和补偿。 |
+| B03 | `TestDesktopTurnComposesAndReleasesTaskCapabilities` 核对作用域、预算与 schema 释放。 `TestDesktopCapabilitiesReauthorizeInAnotherProcess`、Step 和 subagent Job 的任务能力测试覆盖恢复与撤销。 |
+| B04 | `TestLiveDesktopArchitectureDelivery` 验证真实模型的三种交付场景。 `ui/web/e2e/work-desktop.spec.ts` 和 `turn-capabilities.spec.ts` 覆盖 Web 版本冲突、草稿回执、发布与撤回。 |
+| B05 | `TestDraftApprovalWithWebToken` 和模板草稿测试覆盖真实本机认证、旧 API、重启审批及权限。 `TestDesktopTaskboardDispatchBindsThePreviewedTemplateRevision` 和 `TestPreviewedDispatchChecksRevisionAndReplaysAfterRestart` 覆盖派工版本、重放与人工验收。 [动作矩阵](./agent-runtime-action-matrix.md) |
+| B06 | `TestACPSessionCheckpointBindsToResolvedHarness` 覆盖双后端的内核绑定和失效审批。 `internal/agent/acp_harness_test.go` 覆盖握手、会话重连、图像、取消与交互审批。 |
 
 ## 4. M2 交付、并行与数字员工
 

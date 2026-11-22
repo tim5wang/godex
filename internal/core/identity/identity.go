@@ -171,6 +171,13 @@ func (p Principal) CanExecuteOnCenter() bool {
 	return p.HasEntitlement(EntitlementCenterExecution)
 }
 
+// IsHumanOperator includes the local web-token holder and signed-in operators.
+// Runtime subjects such as nodes, devices and automation cannot approve drafts.
+func (p Principal) IsHumanOperator() bool {
+	return p.Valid() && p.CanExecuteOnCenter() &&
+		(p.Kind == KindUser || (p.Kind == KindPlatform && p.IsPlatformAdmin()))
+}
+
 // sortStrings sorts in place. Kept local so the package stays dependency-free
 // (no "sort" import churn for a three-line helper).
 func sortStrings(values []string) {

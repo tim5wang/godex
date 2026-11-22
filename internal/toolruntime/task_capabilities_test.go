@@ -41,7 +41,7 @@ func TestTaskCapabilitiesRevokeOnePreparedAction(t *testing.T) {
 	}
 	summary := scope.Snapshot()
 	if summary.State != "open" || !slices.Equal(summary.RevokedActions, []string{"draft"}) ||
-		!slices.Equal(summary.Receipts, []TaskCapabilityReceipt{{Action: "read", Status: "completed"}}) {
+		!slices.Equal(summary.Receipts, []TaskCapabilityReceipt{{Action: "read", Status: "completed", CallUnits: 1}}) {
 		t.Fatalf("remaining scope = %+v", summary)
 	}
 }

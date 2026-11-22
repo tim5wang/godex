@@ -23,6 +23,7 @@ const (
 	previewDesktopArchitecture = "desktop_architecture_preview"
 	desktopArchitecturePolicy  = "desktop-architecture/v1"
 	desktopActionsPolicy       = "desktop-actions/v2"
+	priorOutcomeUnknown        = "prior_outcome_unknown"
 	desktopTaskCallLimit       = 4
 )
 
@@ -188,6 +189,8 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 	uncertainPreview := previous != nil && slices.ContainsFunc(previous.Receipts, func(receipt toolruntime.TaskCapabilityReceipt) bool {
 		return receipt.Action == previewDesktopArchitecture && (receipt.Status == "started" || receipt.Status == "unknown")
 	})
+	operatorTurn, _ := ctx.Value(templateDraftAuthorityKey{}).(bool)
+	allowTemplateDrafts := previous == nil && operatorTurn && desktopLeadMatches(ctx, store, binding, desktopID, session.id)
 	authorize := func(runCtx context.Context, name string) bool {
 		usage, _ := conversation.UsageContextFromContext(runCtx)
 		if usage.SessionID != session.id || usage.TurnID != turnID || usage.JobID != "" ||
@@ -197,11 +200,11 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 		if isDesktopTaskboardAction(name) {
 			return session.agent.AllowsDesktopTaskboardActions() && desktopLeadMatches(runCtx, store, binding, desktopID, session.id)
 		}
+		if templateDraftAction(name) {
+			return allowTemplateDrafts && desktopLeadMatches(runCtx, store, binding, desktopID, session.id)
+		}
 		action := identity.ArchitectureRead
 		if name == previewDesktopArchitecture {
-			if uncertainPreview {
-				return false
-			}
 			action = identity.ArchitecturePreview
 		}
 		return store.ArchitectureActionAllowed(runCtx, actor, resource, action, s.now())
@@ -234,7 +237,15 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 			version = desktopActionsPolicy
 		}
 	}
-	return toolruntime.NewTaskCapabilities("work_context://"+desktopID, version, "desktop_session_role", desktopTaskCallLimit, authorize, actions...)
+	if allowTemplateDrafts {
+		actions = append(actions, s.templateDraftActions(session, turnID, resource.NodeID)...)
+		version = desktopActionsPolicy
+	}
+	scope := toolruntime.NewTaskCapabilities("work_context://"+desktopID, version, "desktop_session_role", desktopTaskCallLimit, authorize, actions...)
+	if uncertainPreview {
+		scope.HoldAction(previewDesktopArchitecture, priorOutcomeUnknown)
+	}
+	return scope
 }
 
 func (s *sessionState) openTurnCapabilities(turnID string, scope *toolruntime.TaskCapabilities) bool {

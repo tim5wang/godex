@@ -12,7 +12,6 @@ import (
 
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/memory"
-	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/toolruntime"
@@ -125,12 +124,6 @@ func (e *TaskboardExecutor) prepareDesktopDispatch(ctx context.Context, card tas
 		err = taskboard.ErrPathConflict
 	}
 	return plan, err
-}
-
-func taskboardTemplateRevision(template templates.AgentTemplate) string {
-	raw, _ := json.Marshal(template)
-	digest := sha256.Sum256(raw)
-	return hex.EncodeToString(digest[:])
 }
 
 func desktopDispatchPreviewRef(sessionID, turnID string, plan taskboardDispatchPlan) string {

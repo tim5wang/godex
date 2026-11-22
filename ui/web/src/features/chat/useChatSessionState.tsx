@@ -12,7 +12,8 @@ import { type ReviewMergeFilter, buildReviewMergeSummary, defaultReviewMergeJobI
 import { useConversationLayoutStore, type DockTab, DOCK_TABS } from "./layout/layoutStore";
 import { useBrowserViewStore } from "../browser/browserViewStore";
 import { getMeta, openSession, getNote, saveNote, getSnapshot, getSessionTimeline, getSessionTimelinePage, getSessionCompactions, listSessionSubagents, listSessionLongTasks, listPackageCommands, listCommands, listPackageRoles, getSessionContextInspector, getSessionContextUsage, getActiveSessionSkills, getModels, listSessions, approveSessionPermission, denySessionPermission, deleteSession, renameSession, APIError, cancelSessionTurn, cancelQueuedTurn, steerQueuedTurn, retrySessionTurn, resumeSessionTurn, setSessionModel, unloadSessionSkill, forkSession, reviewSessionSubagent, cancelSessionSubagent, resumeSessionSubagent, mergeSessionSubagent, runSessionLongTask, cancelSessionLongTask, finalizeSessionLongTaskStory, executeCommand, uploadAttachments, submitMessage, listSkillsCatalog, listSessionSkills, listMCPServers, listAgentTemplates, listControlNodes } from "../../lib/api";
-import type { SkillCatalogEntry } from "../../lib/types";
+import type { SkillCatalogEntry, Snapshot, TurnCapabilities } from "../../lib/types";
+import { applyTurnCapabilities } from "./turnCapabilities";
 import type { TerminalExecutionConfig } from "../../lib/terminalClient";
 import { streamEvents } from "../../lib/sse";
 import { isLongTaskRefluxMessage, LongTaskRefluxBubble } from "./LongTaskRefluxBubble";
@@ -336,11 +337,14 @@ export function useChatSessionState(layout: ChatLayoutState) {
     queryFn: async () => getSnapshot(token || null, openQuery.data!.session_id),
   });
 
+  const snapshotMessages = snapshotQuery.data?.display_messages ?? snapshotQuery.data?.messages;
+  const snapshotRunning = snapshotQuery.data?.running;
+  const snapshotActiveTurn = snapshotQuery.data?.active_turn_id;
   useEffect(() => {
-    if (snapshotQuery.data) {
-      syncSnapshot(snapshotQuery.data.display_messages ?? snapshotQuery.data.messages ?? [], snapshotQuery.data.running, snapshotQuery.data.active_turn_id);
+    if (snapshotRunning !== undefined) {
+      syncSnapshot(snapshotMessages ?? [], snapshotRunning, snapshotActiveTurn);
     }
-  }, [snapshotQuery.data, syncSnapshot]);
+  }, [snapshotMessages, snapshotRunning, snapshotActiveTurn, syncSnapshot]);
 
   // Session switch in progress: the route key changed and the target session's
   // snapshot has not rendered yet. `openQuery.isPending` covers the slow
@@ -592,6 +596,20 @@ export function useChatSessionState(layout: ChatLayoutState) {
             // session id from the store instead.
             const currentSessionId = useChatStore.getState().sessionId;
             if (event.session_id && currentSessionId && event.session_id !== currentSessionId) {
+              return;
+            }
+            if (event.type === "turn_capabilities_changed") {
+              const turnId = event.turn_id;
+              const capabilities = event.payload as TurnCapabilities | undefined;
+              if (!turnId || !capabilities) return;
+              const key = ["snapshot", token, sessionId];
+              const current = queryClient.getQueryData<Snapshot>(key);
+              const updated = applyTurnCapabilities(current, turnId, capabilities);
+              if (updated !== current) {
+                queryClient.setQueryData(key, updated);
+              } else if (!current?.turns?.some((turn) => turn.id === turnId)) {
+                void queryClient.invalidateQueries({ queryKey: key });
+              }
               return;
             }
             handleEvent(event);

@@ -15,6 +15,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/services/commands"
 	"github.com/tim5wang/godex/internal/toolruntime"
@@ -377,6 +378,16 @@ func TestDesktopTurnRevokesAlreadyProjectedCapability(t *testing.T) {
 	})
 	service := trackTestService(cfg, NewService(cfg, agent.NewSharedDependenciesWithCaller(cfg, caller), commands.NewService(cfg)))
 	ctx, _, sessionID := taskCapabilityDesktop(t, service)
+	updates := make(chan events.Event, 12)
+	unsubscribe, err := service.AttachSessionSink(ctx, sessionID, events.SinkFunc(func(event events.Event) {
+		if event.Type == events.EventTurnCapabilitiesChanged {
+			updates <- event
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
 	turn := submitCapabilityTestTurn(t, ctx, service, sessionID, "Read my desktop architecture.")
 	select {
 	case req := <-captured:
@@ -386,6 +397,12 @@ func TestDesktopTurnRevokesAlreadyProjectedCapability(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("provider did not receive the selected action")
 	}
+	if update := expectCapabilityUpdate(t, updates, sessionID, turn.TurnID); update.State != "open" || len(update.Active) > 0 {
+		t.Fatalf("initial capabilities = %+v", update)
+	}
+	if update := expectCapabilityUpdate(t, updates, sessionID, turn.TurnID); !slices.Equal(update.Active, []string{readDesktopArchitecture}) {
+		t.Fatalf("projected capabilities = %+v", update)
+	}
 	peer := memory.WithOwner(t.Context(), memory.Owner{TenantID: "tenant", UserID: "peer"})
 	if _, err := service.RevokeTurnCapabilities(peer, sessionID, turn.TurnID); err == nil {
 		t.Fatal("peer revoked another owner's scope")
@@ -393,6 +410,9 @@ func TestDesktopTurnRevokesAlreadyProjectedCapability(t *testing.T) {
 	summary, err := service.RevokeTurnCapabilities(ctx, sessionID, turn.TurnID)
 	if err != nil || summary.State != "revoked" || len(summary.Active) != 0 {
 		t.Fatalf("revoke = %+v, %v", summary, err)
+	}
+	if update := expectCapabilityUpdate(t, updates, sessionID, turn.TurnID); update.State != "revoked" {
+		t.Fatalf("revoked capabilities = %+v", update)
 	}
 	close(respond)
 	snapshot := waitForBackendSnapshot(t, service, sessionID, func(s Snapshot) bool { return !s.Running })
@@ -402,6 +422,21 @@ func TestDesktopTurnRevokesAlreadyProjectedCapability(t *testing.T) {
 	record := turnRecordByID(snapshot.Turns, turn.TurnID)
 	if record.Status != "completed" || record.Capabilities == nil || record.Capabilities.State != "revoked" || record.Capabilities.CallsStarted != 0 {
 		t.Fatalf("unexpected revoked turn receipt: %+v", record)
+	}
+}
+
+func expectCapabilityUpdate(t *testing.T, updates <-chan events.Event, sessionID, turnID string) *toolruntime.TaskCapabilitySummary {
+	t.Helper()
+	select {
+	case event := <-updates:
+		summary, ok := event.Payload.(*toolruntime.TaskCapabilitySummary)
+		if !ok || event.SessionID != sessionID || event.TurnID != turnID || EventCursor(SessionRef{SessionID: sessionID}, event) != "" || events.RecordableEvent(event) {
+			t.Fatalf("unexpected capability notification: %+v", event)
+		}
+		return summary
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for capability notification")
+		return nil
 	}
 }
 

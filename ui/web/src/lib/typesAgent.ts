@@ -217,6 +217,19 @@ export interface TurnRecord {
   recovery_hint?: string;
   injection_count?: number;
   last_tool_name?: string;
+  capabilities?: TurnCapabilities;
+}
+
+export interface TurnCapabilities {
+  resource: string;
+  policy_version: string;
+  authorization: string;
+  call_limit: number;
+  calls_started: number;
+  selected?: string[];
+  active?: string[];
+  state: string;
+  receipts?: { action: string; status: string; ref?: string }[];
 }
 
 export interface ProtocolBlock {

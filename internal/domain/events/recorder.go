@@ -102,6 +102,8 @@ func (r *Recorder) Entries(limit int) []Event {
 
 func recordableEvent(event Event) bool {
 	switch event.Type {
+	case EventTurnCapabilitiesChanged:
+		return false // The latest state is available in the turn snapshot.
 	case EventAssistantTextDelta:
 		// Text deltas ARE persisted (like thinking deltas): the ACP harness
 		// streams short process-text fragments between tool calls, and a

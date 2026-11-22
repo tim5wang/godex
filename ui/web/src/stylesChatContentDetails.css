@@ -387,6 +387,29 @@
   padding: 16px;
 }
 
+.turn-capabilities {
+  overflow-wrap: anywhere;
+}
+
+.turn-capabilities > summary {
+  cursor: pointer;
+}
+
+.turn-capabilities-overview {
+  display: block;
+  margin-inline-start: 14px;
+}
+
+.turn-capabilities-body {
+  width: 100%;
+  margin-block: 6px;
+}
+
+.turn-capabilities-receipts {
+  margin: 4px 0 0;
+  padding-inline-start: 18px;
+}
+
 .list-toolbar {
   display: flex;
   flex-wrap: wrap;

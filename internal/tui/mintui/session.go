@@ -39,6 +39,7 @@ import (
 	rtbackend "github.com/tim5wang/godex/internal/services/backend"
 	"github.com/tim5wang/godex/internal/services/commands"
 	"github.com/tim5wang/godex/internal/services/localbash"
+	"github.com/tim5wang/godex/internal/toolruntime"
 	"github.com/tim5wang/godex/internal/tools"
 	minitui "github.com/tim5wang/min-tui"
 )
@@ -53,6 +54,8 @@ import (
 type Backend interface {
 	OpenSession(context.Context, rtbackend.SessionLocator) (*rtbackend.OpenedSession, error)
 	Snapshot(context.Context, string) (rtbackend.Snapshot, error)
+	GetTurn(context.Context, string, string) (*rtbackend.TurnRecord, error)
+	RevokeTurnCapabilities(context.Context, string, string) (toolruntime.TaskCapabilitySummary, error)
 	ContextSummary(context.Context, string) (tools.ContextInspection, error)
 	Submit(context.Context, string, message.Envelope) (*rtbackend.SubmitResult, error)
 	SubmitAsync(context.Context, string, message.Envelope, ...rtbackend.SubmitOptions) (*rtbackend.SubmitResult, error)
@@ -436,6 +439,18 @@ func (s *Session) registerSlashCommands() {
 			},
 		})
 	}
+	s.tui.RegisterCommand(minitui.SlashCommand{
+		Name:        "capabilities",
+		Description: "Inspect task capabilities or revoke them (usage: /capabilities [turn-id] or /capabilities revoke <turn-id>)",
+		Handler: func(command *minitui.CommandContext) {
+			output, err := s.capabilitiesCommand(s.requestContext(), s.sessionID, strings.Fields(command.Args))
+			if err != nil {
+				command.WriteError(err.Error())
+				return
+			}
+			command.Write(output)
+		},
+	})
 }
 
 // registerGlobalHotkeys installs the Session's permanent
@@ -1083,6 +1098,13 @@ func (s *Session) dispatchInput(ctx context.Context, sessionID, input string) er
 	// /compact) don't block the input loop, and surface a
 	// "Running /name…" activity chip while it executes.
 	if cmd, ok := commands.Parse(input); ok {
+		if cmd.Name == "capabilities" {
+			output, err := s.capabilitiesCommand(ctx, sessionID, cmd.Args)
+			if err == nil && s.tui != nil {
+				s.tui.WriteString(output)
+			}
+			return err
+		}
 		s.setActivityChip("Running /"+cmd.Name+"…", minitui.StatusInfo)
 		s.refreshStatusBar()
 		go func() {

@@ -14,7 +14,7 @@ type ReplayCursor string
 // EventCursor returns a cursor for an event that can anchor a replay. Streaming
 // fragments have no cursor because the recorder may merge or discard them.
 func EventCursor(ref SessionRef, event events.Event) ReplayCursor {
-	if event.Type == events.EventAssistantTextDelta || event.Type == events.EventAssistantThinkingDelta {
+	if !events.RecordableEvent(event) || event.Type == events.EventAssistantTextDelta || event.Type == events.EventAssistantThinkingDelta {
 		return ""
 	}
 	digest := sha256.Sum256([]byte(ref.OwnerNodeID + "\x00" + ref.SessionID + "\x00" + eventReplayKey(event)))

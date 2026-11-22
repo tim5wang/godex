@@ -1,0 +1,79 @@
+import { expect, test } from "@playwright/test";
+import type { TurnCapabilities } from "../src/lib/typesAgent";
+import { mockBackend } from "./fixtures";
+
+test("turn inspector shows live capability receipts and revokes the selected turn", async ({ page }) => {
+  await mockBackend(page);
+  await page.addInitScript(() => localStorage.setItem("godex:web:locale", "en"));
+  const sessionId = "playwright-session";
+  const turnId = "turn-capabilities";
+  const timestamp = "2026-11-22T06:00:00Z";
+  let capabilities: TurnCapabilities = {
+    resource: "work_context://architecture",
+    policy_version: "desktop-architecture/v1",
+    authorization: "desktop_session_role",
+    call_limit: 4,
+    calls_started: 1,
+    selected: ["desktop_architecture_preview"],
+    active: ["desktop_architecture_preview"],
+    state: "open",
+    receipts: [{ action: "desktop_architecture_preview", status: "completed", ref: "preview-123" }],
+  };
+  await page.route(`**/api/sessions/${sessionId}`, (route) => route.fulfill({ json: {
+    session_id: sessionId,
+    locator: { channel: "web", key: sessionId },
+    messages: [],
+    timeline: [],
+    updated_at: timestamp,
+    active_turn_id: turnId,
+    running: true,
+    turns: [
+      { id: "old-turn", status: "completed", summary: "Earlier turn", started_at: timestamp, updated_at: timestamp },
+      { id: turnId, status: "running", summary: "Prepare a draft", started_at: timestamp, updated_at: timestamp, capabilities },
+    ],
+  } }));
+  let revoked = 0;
+  await page.route(`**/api/sessions/${sessionId}/turns/${turnId}/capabilities/revoke`, (route) => {
+    expect(route.request().method()).toBe("POST");
+    revoked++;
+    capabilities = { ...capabilities, state: "revoked", active: [] };
+    return route.fulfill({ json: capabilities });
+  });
+  let releaseStream!: () => void;
+  const streamReady = new Promise<void>((resolve) => { releaseStream = resolve; });
+  await page.route(`**/api/sessions/${sessionId}/events?*`, async (route) => {
+    await streamReady;
+    const event = (type: string, payload: unknown) => `data: ${JSON.stringify({
+      type, payload, session_id: sessionId, turn_id: turnId, timestamp,
+    })}\n\n`;
+    await route.fulfill({
+      contentType: "text/event-stream",
+      body: event("assistant_text_delta", { role: "assistant", text: "Draft is still streaming." }) +
+        event("turn_capabilities_changed", capabilities),
+    });
+  });
+
+  await page.goto(`/chat/web/${sessionId}`);
+  await page.getByRole("button", { name: "Status", exact: true }).click();
+  await page.getByRole("tab", { name: "Turns", exact: true }).click();
+  const section = page.locator("details.turn-capabilities");
+  await expect(section).toHaveCount(1);
+  await expect(section.locator("summary")).toContainText("1 / 4 calls used · Available");
+  await section.getByText("Task capabilities", { exact: true }).click();
+  await expect(section.getByText("Preview architecture draft").first()).toBeVisible();
+  await expect(section.getByText("preview-123", { exact: true })).toBeVisible();
+
+  capabilities = { ...capabilities, calls_started: 2, active: [] };
+  releaseStream();
+  await expect(section.locator("summary")).toContainText("2 / 4 calls used");
+
+  await section.getByRole("button", { name: "Revoke capabilities", exact: true }).click();
+  await expect(page.getByText("Revoke this turn’s capabilities?")).toBeVisible();
+  await page.locator(".ant-popconfirm").getByRole("button", { name: "Revoke capabilities", exact: true }).click();
+  await expect(section.locator("summary")).toContainText("2 / 4 calls used · Revoked");
+  await expect(section.getByText("preview-123", { exact: true })).toBeVisible();
+  await expect(section.getByRole("button", { name: "Revoke capabilities", exact: true })).toHaveCount(0);
+  expect(revoked).toBe(1);
+  // The status update changes only turn metadata. An assistant delta stays in the feed.
+  await expect(page.getByText("Draft is still streaming.", { exact: true })).toHaveCount(1);
+});

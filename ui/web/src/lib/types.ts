@@ -26,6 +26,7 @@ export type EventType =
   | "message_injected"
   | "agent_identity_updated"
   | "snapshot_ready"
+  | "turn_capabilities_changed"
   | "turn_completed"
   | "browser.view";
 

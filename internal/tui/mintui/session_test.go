@@ -17,6 +17,7 @@ import (
 	"github.com/tim5wang/godex/internal/domain/message"
 	rtbackend "github.com/tim5wang/godex/internal/services/backend"
 	"github.com/tim5wang/godex/internal/services/commands"
+	"github.com/tim5wang/godex/internal/toolruntime"
 	"github.com/tim5wang/godex/internal/tools"
 	minitui "github.com/tim5wang/min-tui"
 )
@@ -71,6 +72,7 @@ type fakeBackend struct {
 	lastSubmitted string
 	lastCancelled string
 	lastCommand   commands.Command
+	revokedTurn   string
 
 	// longtask surface — tests populate these to drive the
 	// Ctrl+B popup scenarios.  Errors are checked first so a
@@ -101,6 +103,26 @@ func (f *fakeBackend) OpenSession(ctx context.Context, loc rtbackend.SessionLoca
 }
 func (f *fakeBackend) Snapshot(ctx context.Context, id string) (rtbackend.Snapshot, error) {
 	return f.snap, nil
+}
+func (f *fakeBackend) GetTurn(_ context.Context, id, turnID string) (*rtbackend.TurnRecord, error) {
+	if id == f.sess.SessionID {
+		for _, record := range f.snap.Turns {
+			if record.ID == turnID {
+				return &record, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("turn %q not found in session %q", turnID, id)
+}
+func (f *fakeBackend) RevokeTurnCapabilities(ctx context.Context, id, turnID string) (toolruntime.TaskCapabilitySummary, error) {
+	turn, err := f.GetTurn(ctx, id, turnID)
+	if err != nil {
+		return toolruntime.TaskCapabilitySummary{}, err
+	}
+	f.revokedTurn = turnID
+	summary := turn.Capabilities.Clone()
+	summary.State, summary.Active = "revoked", nil
+	return summary, nil
 }
 func (f *fakeBackend) ContextSummary(ctx context.Context, id string) (tools.ContextInspection, error) {
 	return f.ctx, nil
@@ -755,8 +777,9 @@ func TestRegisterSlashCommandsIncludesSkillAndMCPUsage(t *testing.T) {
 		byName[cmd.Name] = cmd
 	}
 	for name, usage := range map[string]string{
-		"skills": "usage: /skills",
-		"mcp":    "usage: /mcp list|tools <server>|load <server>",
+		"skills":       "usage: /skills",
+		"mcp":          "usage: /mcp list|tools <server>|load <server>",
+		"capabilities": "usage: /capabilities [turn-id] or /capabilities revoke <turn-id>",
 	} {
 		cmd, ok := byName[name]
 		if !ok {

@@ -53,6 +53,7 @@ import type {
   RuntimeServiceStatus,
   SessionTimelineEntry,
   TimelinePage,
+  TurnCapabilities,
   CompactionRecord,
   SessionContextInspector,
   SessionLocator,
@@ -310,6 +311,14 @@ export function cancelSessionTurn(token: string | null, sessionId: string, turnI
     {
       method: "POST",
     },
+    token,
+  );
+}
+
+export function revokeSessionTurnCapabilities(token: string | null, sessionId: string, turnId: string) {
+  return request<TurnCapabilities>(
+    `/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/capabilities/revoke`,
+    { method: "POST" },
     token,
   );
 }

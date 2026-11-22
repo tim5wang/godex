@@ -36,6 +36,7 @@ const (
 	EventSessionRepairCompleted   EventType = "session_repair_completed"
 	EventSessionRepairFailed      EventType = "session_repair_failed"
 	EventSnapshotReady            EventType = "snapshot_ready"
+	EventTurnCapabilitiesChanged  EventType = "turn_capabilities_changed"
 	EventTurnCompleted            EventType = "turn_completed"
 	EventBrowserView              EventType = "browser.view"
 )

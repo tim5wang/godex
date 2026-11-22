@@ -91,6 +91,21 @@ export function InspectorTabs(props: {
             children: props.taskCenterPanel,
           },
           {
+            key: "turns",
+            label: t("chat.turnsTitle"),
+            children: (
+              <TurnList
+                items={props.turnRecords}
+                sessionId={props.sessionId}
+                token={props.token}
+                retrying={props.retrying}
+                resuming={props.resuming}
+                onRetry={props.onRetryTurn}
+                onResume={props.onResumeTurn}
+              />
+            ),
+          },
+          {
             key: "approvals",
             label: (
               <Badge count={props.pendingPermissions.length} size="small">
@@ -117,19 +132,6 @@ export function InspectorTabs(props: {
                 activeSkillsLoading={props.activeSkillsLoading}
                 unloadingSkill={props.unloadingSkill}
                 onUnloadSkill={props.onUnloadSkill}
-              />
-            ),
-          },
-          {
-            key: "turns",
-            label: t("chat.turnsTitle"),
-            children: (
-              <TurnList
-                items={props.turnRecords}
-                retrying={props.retrying}
-                resuming={props.resuming}
-                onRetry={props.onRetryTurn}
-                onResume={props.onResumeTurn}
               />
             ),
           },

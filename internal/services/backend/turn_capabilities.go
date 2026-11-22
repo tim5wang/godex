@@ -12,6 +12,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/automation"
+	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/toolruntime"
 	"github.com/tim5wang/godex/internal/tools"
@@ -58,7 +59,13 @@ func (s *Service) runTurnWithCapabilities(ctx context.Context, session *sessionS
 		}
 		return session.agent.RunWithOptions(ctx, options)
 	}
-	scope.SetCheckpoint(func() error { return s.writeSessionTurns(session) })
+	scope.SetCheckpoint(func() error {
+		if err := s.writeSessionTurns(session); err != nil {
+			return err
+		}
+		s.emitTurnCapabilitiesChanged(session, options.TurnID)
+		return nil
+	})
 	if !session.openTurnCapabilities(options.TurnID, scope) {
 		return session.agent.RunWithOptions(ctx, options)
 	}
@@ -70,7 +77,43 @@ func (s *Service) runTurnWithCapabilities(ctx context.Context, session *sessionS
 	if err := s.writeSessionTurns(session); err != nil {
 		return err
 	}
+	s.emitTurnCapabilitiesChanged(session, options.TurnID)
+	options.Sink = s.watchCapabilityProjection(session, scope, options.Sink)
 	return session.agent.RunWithOptions(ctx, options)
+}
+
+// A model-request phase occurs after tool schema projection. Only changes in
+// selection and exposure require a refresh beyond the receipt checkpoints.
+func (s *Service) watchCapabilityProjection(session *sessionState, scope *toolruntime.TaskCapabilities, sink events.Sink) events.Sink {
+	var selected, active []string
+	return events.SinkFunc(func(event events.Event) {
+		if sink != nil {
+			sink.Emit(event)
+		}
+		if event.Type != events.EventRunnerPhaseChanged {
+			return
+		}
+		phase, ok := event.Payload.(events.RunnerPhasePayload)
+		if !ok || phase.Phase != conversation.PhaseModelRequest {
+			return
+		}
+		current := scope.Snapshot()
+		if slices.Equal(selected, current.Selected) && slices.Equal(active, current.Active) {
+			return
+		}
+		selected, active = current.Selected, current.Active
+		s.emitTurnCapabilitiesChanged(session, event.TurnID)
+	})
+}
+
+func (s *Service) emitTurnCapabilitiesChanged(session *sessionState, turnID string) {
+	record, err := session.getTurnRecord(turnID)
+	if err != nil || record.Capabilities == nil {
+		return
+	}
+	session.events.Emit(events.Event{
+		SessionID: session.id, TurnID: turnID, Type: events.EventTurnCapabilitiesChanged, Timestamp: s.now(), Payload: record.Capabilities,
+	})
 }
 
 func (s *sessionState) markTurnCapabilitiesUnavailable(turnID string) {
@@ -195,11 +238,16 @@ func (s *Service) RevokeTurnCapabilities(ctx context.Context, sessionID, turnID 
 	if err != nil {
 		return toolruntime.TaskCapabilitySummary{}, err
 	}
-	summary, ok := session.revokeTurnCapabilities(strings.TrimSpace(turnID))
+	turnID = strings.TrimSpace(turnID)
+	summary, ok := session.revokeTurnCapabilities(turnID)
 	if !ok {
 		return toolruntime.TaskCapabilitySummary{}, newTurnNotFoundError(turnID)
 	}
-	return summary, s.writeSessionTurns(session)
+	if err := s.writeSessionTurns(session); err != nil {
+		return summary, err
+	}
+	s.emitTurnCapabilitiesChanged(session, turnID)
+	return summary, nil
 }
 
 func (s *sessionState) revokeTurnCapabilities(turnID string) (toolruntime.TaskCapabilitySummary, bool) {

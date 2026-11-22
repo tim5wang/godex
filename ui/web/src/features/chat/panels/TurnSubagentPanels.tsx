@@ -7,15 +7,20 @@ import { PlayCircleOutlined, RedoOutlined, CheckOutlined, StopOutlined, EyeOutli
 import { SubagentCard } from "../../../components/SubagentCard";
 import { turnStatusColor, shortTurnId, formatTimelineTime, formatTurnError, previewText, formatCompactNumber } from "../../../lib/timelineUtils";
 import { AgentGraphDiagram } from "./AgentGraphDiagram";
+import { TurnCapabilitiesDetails } from "./TurnCapabilitiesDetails";
 
 export function TurnList({
   items,
+  sessionId,
+  token,
   retrying,
   resuming,
   onRetry,
   onResume,
 }: {
   items: TurnRecord[];
+  sessionId: string;
+  token: string | null;
   retrying: ReturnType<typeof useMutation<unknown, Error, { sessionId: string; turnId: string }>>;
   resuming: ReturnType<typeof useMutation<unknown, Error, { sessionId: string; turnId: string }>>;
   onRetry: (turnId: string) => void;
@@ -68,6 +73,16 @@ export function TurnList({
                   {turn.source || "web"} · {formatTimelineTime(turn.updated_at)}
                 </Typography.Text>
                 {turn.error ? <Typography.Text type="danger">{formatTurnError(turn.error)}</Typography.Text> : null}
+                {turn.capabilities ? (
+                  <TurnCapabilitiesDetails
+                    key={`${sessionId}/${turn.id}`}
+                    sessionId={sessionId}
+                    token={token}
+                    turnId={turn.id}
+                    turnStatus={turn.status}
+                    capabilities={turn.capabilities}
+                  />
+                ) : null}
               </Space>
             }
           />

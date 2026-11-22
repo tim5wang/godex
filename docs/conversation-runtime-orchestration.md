@@ -49,6 +49,8 @@ Agent 先用当前会话的资料、代码只读能力和已有工作桌面。�
 
 Web 从聊天的「状态 → 轮次」展开「任务能力」可查看额度、授权来源、选过和当前加载的动作、预览引用及结果状态。新通知只更新对应的轮次，重连后从会话快照获取当前状态。终端运行 `/capabilities` 查看最近记有任务能力的轮次，也可用 `/capabilities <turn-id>` 查看指定历史轮次。
 
+带有任务能力摘要的轮次和本地 Job 因工具审批暂停时，摘要用 `last_approval_wait` 保存最近一次暂停的工具、权限动作和审批请求 ID。Web 的轮次与子任务面板以及 TUI 的轮次摘要均显示这条记录。重开、审批解决和恢复后仍可追溯该暂停，当前是否待审批由原审批流程给出。审批记录本身不扣减 scoped action 额度，也不生成动作回执。它只用于宿主和用户侧观察，`task_capabilities` 的模型输出保持原有字段。
+
 进行中、等待审批或中断的桌面回合支持撤销单个动作。Web 在对应轮次选择动作，终端使用 `/capabilities revoke <turn-id> <action>`，HTTP 在 `POST /sessions/{id}/turns/{turnID}/capabilities/revoke` 加上 `?action=<action>`。省略动作会撤销整个范围。被撤销的动作会从发现和 schema 列表移除，尚未获准执行的调用失效，同轮的旧版 `work_architecture` 入口也拒绝该动作。其他获准动作仍可执行，原额度与回执保留。撤销随原 turn 保存，重启和审批续跑后仍生效。
 
 已完成的架构预览回执携带结构化交付引用 `delivery`，包含 `kind`、`resource_id` 和 `id`。Web 可在回执内打开原草稿。HTTP 使用 `GET /v1/work-contexts/{id}/architecture/previews/{previewID}` 在当前节点重新校验桌面归属与预览权限，再返回已保存的草稿、基准修订和提交有效期。提交有效期过后，获得预览授权的所有者仍能查看留存草稿。旧版桌面预览回执会用原预览 ID 生成同一种引用。

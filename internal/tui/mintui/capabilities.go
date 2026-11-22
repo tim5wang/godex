@@ -50,9 +50,23 @@ func (s *Session) capabilitiesCommand(ctx context.Context, sessionID string, arg
 
 func formatTurnCapabilities(turnID string, summary toolruntime.TaskCapabilitySummary) string {
 	var out strings.Builder
+	state := strings.ReplaceAll(summary.State, "_", " ")
+	if summary.State == "waiting_approval" {
+		state = "paused for approval"
+	}
 	fmt.Fprintf(&out, "Task capabilities · %s\n%s · %d / %d calls used\n", turnID,
-		strings.ReplaceAll(summary.State, "_", " "), summary.CallsStarted, summary.CallLimit)
+		state, summary.CallsStarted, summary.CallLimit)
 	fmt.Fprintf(&out, "Resource %s\nAuthorization %s · %s\n", summary.Resource, summary.Authorization, summary.PolicyVersion)
+	wait := summary.LastApprovalWait
+	if wait != (toolruntime.TaskCapabilityApprovalWait{}) {
+		out.WriteString("Last approval pause")
+		for _, part := range []string{wait.Tool, wait.Action, wait.RequestID} {
+			if part != "" {
+				fmt.Fprintf(&out, " · %s", part)
+			}
+		}
+		out.WriteByte('\n')
+	}
 	if len(summary.Allowed) > 0 {
 		fmt.Fprintf(&out, "Candidate actions %s\n", strings.Join(summary.Allowed, ", "))
 	}

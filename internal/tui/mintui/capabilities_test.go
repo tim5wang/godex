@@ -18,6 +18,9 @@ func TestCapabilitiesCommandInspectAndRevoke(t *testing.T) {
 			State: "waiting_approval", CallLimit: 4, CallsStarted: 2,
 			Resource: "work_context://desktop", Authorization: "desktop_session_role", PolicyVersion: "desktop-architecture/v1",
 			Selected: []string{"desktop_architecture_preview"},
+			LastApprovalWait: toolruntime.TaskCapabilityApprovalWait{
+				Tool: "tool_exchange", Action: "mutate", RequestID: "approval-123",
+			},
 			Receipts: []toolruntime.TaskCapabilityReceipt{
 				{Action: "desktop_architecture_preview", Status: "completed", Ref: "preview-ref"},
 				{Action: "desktop_architecture_preview", Status: "unknown"},
@@ -28,7 +31,7 @@ func TestCapabilitiesCommandInspectAndRevoke(t *testing.T) {
 	if err := session.dispatchInput(t.Context(), backend.sess.SessionID, "/capabilities"); err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"current", "waiting approval", "2 / 4 calls used", "work_context://desktop", "preview-ref", "unknown"} {
+	for _, text := range []string{"current", "paused for approval", "2 / 4 calls used", "work_context://desktop", "preview-ref", "unknown", "Last approval pause · tool_exchange · mutate · approval-123"} {
 		if !strings.Contains(tui.buf.String(), text) {
 			t.Fatalf("summary did not contain %q: %s", text, tui.buf.String())
 		}
@@ -41,7 +44,7 @@ func TestCapabilitiesCommandInspectAndRevoke(t *testing.T) {
 		t.Fatal("revoke without a turn ID should require a target")
 	}
 	single, err := session.capabilitiesCommand(t.Context(), backend.sess.SessionID, []string{"revoke", "current", "desktop_architecture_preview"})
-	if err != nil || !strings.Contains(single, "Revoked actions desktop_architecture_preview") || !strings.Contains(single, "waiting approval · 2 / 4 calls used") {
+	if err != nil || !strings.Contains(single, "Revoked actions desktop_architecture_preview") || !strings.Contains(single, "paused for approval · 2 / 4 calls used") {
 		t.Fatalf("single-action revoke = %q, %v", single, err)
 	}
 	if err := session.dispatchInput(t.Context(), backend.sess.SessionID, "/capabilities revoke current"); err != nil {

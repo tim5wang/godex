@@ -93,7 +93,7 @@ func (t *subagentTaskScope) schemas(ctx context.Context, active []protocol.ToolS
 func (t *subagentTaskScope) close(err error) error {
 	var pending tools.ErrPermissionPending
 	if errors.As(err, &pending) {
-		t.scope.Pause()
+		t.scope.Pause(pending)
 	} else {
 		t.scope.Release()
 	}

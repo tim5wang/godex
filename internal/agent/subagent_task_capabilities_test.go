@@ -12,7 +12,10 @@ import (
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/packages"
+	"github.com/tim5wang/godex/internal/domain/automation"
+	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/toolruntime"
+	"github.com/tim5wang/godex/internal/tools"
 	"github.com/tim5wang/godex/internal/workerruntime"
 )
 
@@ -150,6 +153,63 @@ func TestSubagentTaskCapabilitiesResumeCheckpointedBudget(t *testing.T) {
 	if actual == nil || actual.CallsStarted != subagentReadCallLimit || len(actual.Receipts) != subagentReadCallLimit ||
 		!slices.Equal(actual.Receipts[:subagentReadCallLimit-1], summary.Receipts) {
 		t.Fatalf("resumed job capability summary = %+v", actual)
+	}
+}
+
+func TestSubagentTaskCapabilitiesRetainApprovalPause(t *testing.T) {
+	a := newTestAgent(t, 4096)
+	a.RegisterTools()
+	const sessionID = "session-job-approval"
+	a.client = subagentTaskCaller(func(_ context.Context, _ protocol.Request) (*protocol.Response, error) {
+		return subagentTaskCall("protected-shell", "bash", map[string]any{"command": "command -v sh"}), nil
+	})
+	handle, err := a.WorkerRuntime().Dispatch(t.Context(), workerruntime.JobRequest{
+		SessionID: sessionID, AgentType: "general-purpose", Prompt: "Check whether the shell is available.",
+		RuntimeContext: automation.SessionContext{SessionID: sessionID, Source: string(message.SourceWeb), Sender: "user"},
+		Capabilities: workerruntime.CapabilitySet{
+			ToolNames:  []string{"bash", subagentReadAction},
+			ToolPolicy: []string{packages.DeferReadFileToolPolicy},
+			WriteScope: []string{"notes"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := waitForSubagentStatus(t, a.subagentJobs, handle.JobID, subagentStatusPendingApproval)
+	if err := a.bgWork.wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requests := a.PendingPermissions(sessionID)
+	if len(requests) != 1 {
+		t.Fatalf("pending requests = %+v", requests)
+	}
+	wait := toolruntime.TaskCapabilityApprovalWait{Tool: "bash", Action: "exec", RequestID: requests[0].ID}
+	summary := pending.TaskCapabilities
+	if summary == nil || summary.State != "waiting_approval" || summary.LastApprovalWait != wait ||
+		summary.CallsStarted != 0 || len(summary.Receipts) != 0 {
+		t.Fatalf("pending job capabilities = %+v", summary)
+	}
+	reloaded := newSubagentJobStore(a.subagentJobs.dir)
+	stored, err := reloaded.Get(handle.JobID)
+	if err != nil || stored.Status != subagentStatusInterrupted || stored.TaskCapabilities == nil ||
+		stored.TaskCapabilities.LastApprovalWait != wait {
+		t.Fatalf("reloaded job = %+v, %v", stored, err)
+	}
+	if _, err := a.ApprovePendingPermission(sessionID, wait.RequestID, tools.PermissionGrantOnce); err != nil {
+		t.Fatal(err)
+	}
+	a.subagentJobs = reloaded
+	a.client = subagentTaskCaller(func(_ context.Context, _ protocol.Request) (*protocol.Response, error) {
+		return &protocol.Response{Content: []protocol.Block{protocol.TextBlock("Continuing with the transcript.")}}, nil
+	})
+	if _, err := a.ResumeDurableSubagentViewWithContext(t.Context(), sessionID, handle.JobID); err != nil {
+		t.Fatal(err)
+	}
+	finished := waitForSubagentStatus(t, reloaded, handle.JobID, subagentStatusCompleted)
+	summary = finished.TaskCapabilities
+	if summary == nil || summary.State != "released" || summary.LastApprovalWait != wait ||
+		summary.CallsStarted != 0 || len(summary.Receipts) != 0 {
+		t.Fatalf("resumed job capabilities = %+v", summary)
 	}
 }
 

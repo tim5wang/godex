@@ -42,6 +42,10 @@ func TestDesktopCapabilitiesContinueAfterApprovalAndRestart(t *testing.T) {
 		if _, err := reopened.OpenSessionRef(ctx, SessionRef{OwnerNodeID: service.workArchitectureNode(), SessionID: sessionID}); err != nil {
 			t.Fatal(err)
 		}
+		reloaded, err := reopened.GetTurn(ctx, sessionID, turn.ID)
+		if err != nil || reloaded.Capabilities == nil || reloaded.Capabilities.LastApprovalWait != turn.Capabilities.LastApprovalWait {
+			t.Fatalf("reloaded approval pause = %+v, %v", reloaded, err)
+		}
 		receipt := turn.Capabilities.Receipts[0]
 		desktopID := strings.TrimPrefix(turn.Capabilities.Resource, "work_context://")
 		if receipt.Delivery != architecturePreviewDelivery(desktopID, receipt.Ref) {
@@ -63,7 +67,8 @@ func TestDesktopCapabilitiesContinueAfterApprovalAndRestart(t *testing.T) {
 		}
 		var previous toolruntime.TaskCapabilitySummary
 		if err := json.Unmarshal([]byte(capabilityToolOutput(t, snapshot, "resume-status", false)), &previous); err != nil ||
-			previous.CallsStarted != 1 || len(previous.Active) != 0 || !slices.Equal(previous.Receipts, turn.Capabilities.Receipts) {
+			previous.CallsStarted != 1 || len(previous.Active) != 0 || !slices.Equal(previous.Receipts, turn.Capabilities.Receipts) ||
+			previous.LastApprovalWait != (toolruntime.TaskCapabilityApprovalWait{}) {
 			t.Fatalf("restored scope = %+v, %v", previous, err)
 		}
 		if output := capabilityToolOutput(t, snapshot, "resume-read-3", true); !strings.Contains(output, "call limit reached") {
@@ -71,7 +76,8 @@ func TestDesktopCapabilitiesContinueAfterApprovalAndRestart(t *testing.T) {
 		}
 		final := turnRecordByID(snapshot.Turns, turn.ID).Capabilities
 		if len(snapshot.Turns) != 1 || final == nil || final.CallsStarted != desktopTaskCallLimit || len(final.Receipts) != desktopTaskCallLimit ||
-			final.Receipts[0] != turn.Capabilities.Receipts[0] || final.State != "released" {
+			final.Receipts[0] != turn.Capabilities.Receipts[0] || final.State != "released" ||
+			final.LastApprovalWait != turn.Capabilities.LastApprovalWait {
 			t.Fatalf("final turn receipt = %+v", final)
 		}
 		caller.mu.Lock()
@@ -280,6 +286,10 @@ func pauseDesktopCapabilityTurn(t *testing.T, cfg *config.Config) (context.Conte
 		t.Fatal(err)
 	}
 	if record.PendingRequestID == "" || record.Capabilities == nil || record.Capabilities.State != "waiting_approval" ||
+		record.Capabilities.CallsStarted != 1 ||
+		record.Capabilities.LastApprovalWait != (toolruntime.TaskCapabilityApprovalWait{
+			Tool: "tool_exchange", Action: "mutate", RequestID: record.PendingRequestID,
+		}) ||
 		draft.PreviewID == "" || !slices.Equal(record.Capabilities.Receipts, []toolruntime.TaskCapabilityReceipt{{
 		Action: previewDesktopArchitecture, Status: "completed", Ref: draft.PreviewID, Delivery: architecturePreviewDelivery(desktop.ID, draft.PreviewID),
 	}}) {

@@ -23,6 +23,7 @@ test("revokes a durable job action from its inspector", async ({ page }) => {
       state: "open",
       allowed: ["read_file"],
       active: ["read_file"],
+      last_approval_wait: { tool: "bash", action: "exec", request_id: "approval-job-456" },
       receipts: [{ action: "read_file", status: "completed" }],
     },
   };
@@ -48,6 +49,7 @@ test("revokes a durable job action from its inspector", async ({ page }) => {
   await expect(section.getByText("Revoked actions", { exact: true })).toBeVisible();
   await expect(section.getByRole("button", { name: "Revoke Read file", exact: true })).toHaveCount(0);
   await expect(section.getByText("Completed", { exact: true })).toBeVisible();
+  await expect(section.getByText("bash · exec · approval-job-456", { exact: true })).toBeVisible();
   await expect(section.locator("summary")).toContainText("1 / 4 calls used");
   expect(revocations).toBe(1);
 });

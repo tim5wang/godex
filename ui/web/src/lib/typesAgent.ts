@@ -238,6 +238,7 @@ export interface TurnCapabilities {
   active?: string[];
   revoked_actions?: string[];
   state: string;
+  last_approval_wait?: { tool: string; action?: string; request_id?: string };
   receipts?: { action: string; status: string; ref?: string; delivery?: DeliveryRef }[];
 }
 

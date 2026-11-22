@@ -91,9 +91,14 @@ test("turn inspector shows live capability receipts and revokes the selected tur
   await dialog.getByRole("button", { name: "Close" }).click();
   await expect(dialog).toHaveCount(0);
 
-  capabilities = { ...capabilities, calls_started: 2, active: [] };
+  capabilities = {
+    ...capabilities, calls_started: 2, active: [],
+    last_approval_wait: { tool: "tool_exchange", action: "mutate", request_id: "approval-123" },
+  };
   releaseStream();
   await expect(section.locator("summary")).toContainText("2 / 4 calls used");
+  await expect(section.getByText("Last approval pause", { exact: true })).toBeVisible();
+  await expect(section.getByText("tool_exchange · mutate · approval-123", { exact: true })).toBeVisible();
 
   await section.getByRole("button", { name: "Revoke Preview architecture draft", exact: true }).click();
   await expect(page.getByText("Revoke Preview architecture draft for this turn?")).toBeVisible();

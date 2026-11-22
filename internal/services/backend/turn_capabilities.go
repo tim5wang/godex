@@ -99,8 +99,7 @@ func (s *Service) runWithTaskCapabilityScope(ctx context.Context, session *sessi
 	}
 	options.TaskCapabilities = scope
 	defer func() {
-		var pending tools.ErrPermissionPending
-		session.releaseTurnCapabilities(options.TurnID, errors.As(runErr, &pending))
+		session.releaseTurnCapabilities(options.TurnID, runErr)
 	}()
 	if err := s.writeSessionTurns(session); err != nil {
 		return err
@@ -231,15 +230,16 @@ func (s *sessionState) openTurnCapabilities(turnID string, scope *toolruntime.Ta
 	return true
 }
 
-func (s *sessionState) releaseTurnCapabilities(turnID string, pending bool) {
+func (s *sessionState) releaseTurnCapabilities(turnID string, runErr error) {
 	s.turnsMu.Lock()
 	defer s.turnsMu.Unlock()
 	run := s.capabilityRun
 	if run.turnID != turnID || run.scope == nil {
 		return
 	}
-	if pending {
-		run.scope.Pause()
+	var pending tools.ErrPermissionPending
+	if errors.As(runErr, &pending) {
+		run.scope.Pause(pending)
 	} else {
 		run.scope.Release()
 	}

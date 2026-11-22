@@ -62,6 +62,7 @@ export function TaskCapabilitiesDetails({
     return label === key ? value : label;
   };
   const actionLabels = (actions?: string[]) => actions?.map((action) => localized("actions", action)).join(", ") || "—";
+  const approvalWait = capabilities.last_approval_wait;
   const revocableActions = (capabilities.allowed ?? capabilities.selected ?? []).filter(
     (action) => !capabilities.revoked_actions?.includes(action),
   );
@@ -85,6 +86,11 @@ export function TaskCapabilitiesDetails({
           { key: "resource", label: t("chat.capabilities.resource"), children: capabilities.resource },
           { key: "authorization", label: t("chat.capabilities.authorization"), children: localized("sources", capabilities.authorization) },
           { key: "policy", label: t("chat.capabilities.policy"), children: capabilities.policy_version },
+          ...(approvalWait ? [{
+            key: "lastApprovalWait",
+            label: t("chat.capabilities.lastApprovalWait"),
+            children: [approvalWait.tool, approvalWait.action, approvalWait.request_id].filter(Boolean).join(" · "),
+          }] : []),
         ]} />
         {capabilities.receipts?.length ? (
           <div>

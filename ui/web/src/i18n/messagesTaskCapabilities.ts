@@ -7,6 +7,7 @@ export const taskCapabilitiesEn = {
   authorization: "Authorization",
   policy: "Policy version",
   receipts: "Action receipts",
+  lastApprovalWait: "Last approval pause",
   reference: "Reference",
   openDraft: "Open architecture draft",
   draftTitle: "Architecture draft",
@@ -29,7 +30,7 @@ export const taskCapabilitiesEn = {
   sources: { desktop_session_role: "Desktop session role", job_tool_policy: "Job tool policy" },
   states: {
     open: "Available",
-    waiting_approval: "Waiting for approval",
+    waiting_approval: "Paused for approval",
     interrupted: "Interrupted",
     unavailable: "Unavailable",
     released: "Released",
@@ -53,6 +54,7 @@ export const taskCapabilitiesZh = {
   authorization: "授权来源",
   policy: "策略版本",
   receipts: "动作回执",
+  lastApprovalWait: "最近一次审批暂停",
   reference: "引用",
   openDraft: "打开架构草稿",
   draftTitle: "架构草稿",
@@ -75,7 +77,7 @@ export const taskCapabilitiesZh = {
   sources: { desktop_session_role: "桌面对话角色", job_tool_policy: "子任务工具策略" },
   states: {
     open: "可用",
-    waiting_approval: "等待审批",
+    waiting_approval: "因审批暂停",
     interrupted: "已中断",
     unavailable: "不可用",
     released: "已释放",

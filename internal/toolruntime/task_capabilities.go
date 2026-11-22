@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/tim5wang/godex/internal/contracts/protocol"
@@ -17,17 +18,26 @@ const taskCapabilitiesTool = "task_capabilities"
 // TaskCapabilitySummary is safe to retain in a turn record. The active
 // selections and their execution authority live only in TaskCapabilities.
 type TaskCapabilitySummary struct {
-	Resource       string                  `json:"resource"`
-	PolicyVersion  string                  `json:"policy_version"`
-	Authorization  string                  `json:"authorization"`
-	Allowed        []string                `json:"allowed,omitempty"`
-	CallLimit      int                     `json:"call_limit"`
-	CallsStarted   int                     `json:"calls_started"`
-	Selected       []string                `json:"selected,omitempty"`
-	Active         []string                `json:"active,omitempty"`
-	RevokedActions []string                `json:"revoked_actions,omitempty"`
-	State          string                  `json:"state"`
-	Receipts       []TaskCapabilityReceipt `json:"receipts,omitempty"`
+	Resource         string                     `json:"resource"`
+	PolicyVersion    string                     `json:"policy_version"`
+	Authorization    string                     `json:"authorization"`
+	Allowed          []string                   `json:"allowed,omitempty"`
+	CallLimit        int                        `json:"call_limit"`
+	CallsStarted     int                        `json:"calls_started"`
+	Selected         []string                   `json:"selected,omitempty"`
+	Active           []string                   `json:"active,omitempty"`
+	RevokedActions   []string                   `json:"revoked_actions,omitempty"`
+	State            string                     `json:"state"`
+	Receipts         []TaskCapabilityReceipt    `json:"receipts,omitempty"`
+	LastApprovalWait TaskCapabilityApprovalWait `json:"last_approval_wait,omitzero"`
+}
+
+// TaskCapabilityApprovalWait identifies the most recent approval pause.
+// It remains historical when the permission is resolved or the task resumes.
+type TaskCapabilityApprovalWait struct {
+	Tool      string `json:"tool"`
+	Action    string `json:"action,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // TaskCapabilityReceipt records admission and outcome without storing tool input or output.
@@ -99,6 +109,7 @@ func (s *TaskCapabilities) Resume(previous TaskCapabilitySummary) bool {
 	s.summary.Selected = slices.Clone(previous.Selected)
 	s.summary.RevokedActions = slices.Clone(previous.RevokedActions)
 	s.summary.Receipts = slices.Clone(previous.Receipts)
+	s.summary.LastApprovalWait = previous.LastApprovalWait
 	for i := range s.summary.Receipts {
 		if s.summary.Receipts[i].Status == "started" {
 			s.summary.Receipts[i].Status = "unknown"
@@ -295,7 +306,7 @@ func (s *TaskCapabilities) snapshotLocked() TaskCapabilitySummary {
 
 // Revoke closes the scope for the remainder of the run. A tool invocation
 // that already acquired execution can finish under its own cancellation rules.
-func (s *TaskCapabilities) Revoke() { s.close("revoked") }
+func (s *TaskCapabilities) Revoke() { s.close("revoked", TaskCapabilityApprovalWait{}) }
 
 // RevokeAction disallows future admissions without closing the other actions.
 func (s *TaskCapabilities) RevokeAction(name string) bool {
@@ -308,13 +319,22 @@ func (s *TaskCapabilities) RevokeAction(name string) bool {
 	return true
 }
 
-func (s *TaskCapabilities) Release() { s.close("released") }
+func (s *TaskCapabilities) Release() { s.close("released", TaskCapabilityApprovalWait{}) }
 
-func (s *TaskCapabilities) Pause() { s.close("waiting_approval") }
+func (s *TaskCapabilities) Pause(pending ErrPermissionPending) {
+	s.close("waiting_approval", TaskCapabilityApprovalWait{
+		Tool:      strings.TrimSpace(pending.Tool),
+		Action:    strings.TrimSpace(pending.Action),
+		RequestID: pending.PendingPermissionRequestID(),
+	})
+}
 
-func (s *TaskCapabilities) close(state string) {
+func (s *TaskCapabilities) close(state string, wait TaskCapabilityApprovalWait) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if wait != (TaskCapabilityApprovalWait{}) {
+		s.summary.LastApprovalWait = wait
+	}
 	if s.summary.State == "open" {
 		s.summary.State = state
 		clear(s.selected)
@@ -452,7 +472,9 @@ func (s *TaskCapabilities) controlCall(ctx context.Context, args taskCapabilityA
 	default:
 		return ToolResult{}, fmt.Errorf("unknown task capability control %q", args.Action)
 	}
-	return ToolResult{Structured: s.snapshotLocked()}, nil
+	summary := s.snapshotLocked()
+	summary.LastApprovalWait = TaskCapabilityApprovalWait{}
+	return ToolResult{Structured: summary}, nil
 }
 
 func (s *TaskCapabilities) list(ctx context.Context) (ToolResult, error) {

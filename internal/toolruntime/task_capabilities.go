@@ -20,6 +20,7 @@ type TaskCapabilitySummary struct {
 	Resource      string                  `json:"resource"`
 	PolicyVersion string                  `json:"policy_version"`
 	Authorization string                  `json:"authorization"`
+	Allowed       []string                `json:"allowed,omitempty"`
 	CallLimit     int                     `json:"call_limit"`
 	CallsStarted  int                     `json:"calls_started"`
 	Selected      []string                `json:"selected,omitempty"`
@@ -36,6 +37,7 @@ type TaskCapabilityReceipt struct {
 }
 
 func (s TaskCapabilitySummary) Clone() TaskCapabilitySummary {
+	s.Allowed = slices.Clone(s.Allowed)
 	s.Selected = slices.Clone(s.Selected)
 	s.Active = slices.Clone(s.Active)
 	s.Receipts = slices.Clone(s.Receipts)
@@ -55,6 +57,9 @@ type TaskCapabilities struct {
 	authorize  func(context.Context, string) bool
 	control    Tool
 	checkpoint func() error
+	// Registered actions reuse the current handler's declarations and permission
+	// chain. Their scope is the complete tool surface for the run.
+	registered map[string]uint64
 
 	mu         sync.Mutex
 	summary    TaskCapabilitySummary
@@ -103,6 +108,42 @@ func NewTaskCapabilities(resource, policyVersion, authorization string, limit in
 	return scope
 }
 
+// NewReadOnlyTaskCapabilities restricts a run to selected, already-active
+// registered read tools. Replacing, draining or deactivating a registration
+// invalidates its authority for this run.
+func (h *ToolHandler) NewReadOnlyTaskCapabilities(resource, policyVersion, authorization string, limit int, names []string, authorize func(context.Context) bool) *TaskCapabilities {
+	registered := make(map[string]uint64)
+	var actions []Tool
+	h.mu.RLock()
+	for _, name := range names {
+		if tool := h.tools[name]; tool != nil && h.owners[name] == "" && tool.Spec().ParallelReadOnly && h.activeRegistrationLocked(name, h.generations[name]) {
+			registered[name] = h.generations[name]
+			actions = append(actions, tool)
+		}
+	}
+	h.mu.RUnlock()
+	scope := NewTaskCapabilities(resource, policyVersion, authorization, limit, func(ctx context.Context, name string) bool {
+		if h.taskCapabilities(ctx) == nil || ctx.Err() != nil || len(registered) == 0 || !authorize(ctx) {
+			return false
+		}
+		if name == taskCapabilitiesTool {
+			return true
+		}
+		h.mu.RLock()
+		defer h.mu.RUnlock()
+		return h.activeRegistrationLocked(name, registered[name])
+	}, actions...)
+	scope.registered = registered
+	scope.summary.Allowed = slices.Clone(scope.names)
+	return scope
+}
+
+func (h *ToolHandler) activeRegistrationLocked(name string, generation uint64) bool {
+	_, active := h.activeTools[name]
+	_, draining := h.draining[name]
+	return active && !draining && generation != 0 && h.generations[name] == generation
+}
+
 type taskCapabilityBinding struct {
 	handler *ToolHandler
 	scope   *TaskCapabilities
@@ -122,10 +163,15 @@ func (h *ToolHandler) taskCapabilities(ctx context.Context) *TaskCapabilities {
 	return binding.scope
 }
 
+func (h *ToolHandler) RestrictsToTaskCapabilities(ctx context.Context) bool {
+	scope := h.taskCapabilities(ctx)
+	return scope != nil && scope.registered != nil
+}
+
 func (h *ToolHandler) prepareTaskResult(ctx context.Context, scope *TaskCapabilities, tool Tool, args map[string]any, requireReadOnly bool) (func(context.Context) (ToolResult, error), error) {
 	name := tool.Name()
 	h.mu.RLock()
-	collision := h.tools[name] != nil
+	collision := h.tools[name] != nil && scope.registered[name] == 0
 	before := slices.Clone(h.before)
 	after := slices.Clone(h.after)
 	h.mu.RUnlock()

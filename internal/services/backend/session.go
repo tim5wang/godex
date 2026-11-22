@@ -9,6 +9,7 @@ import (
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/core/memory"
+	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/security"
 	"github.com/tim5wang/godex/internal/platform/stringutil"
@@ -523,6 +524,9 @@ func (s *Service) withDefaultLocatorMetadata(locator SessionLocator) SessionLoca
 }
 
 func (s *Service) legacySessionIDIfPresent(locator SessionLocator, scopedSessionID string) string {
+	if locator.Channel == "step" && locator.UserID != "" {
+		return ""
+	}
 	if s == nil || s.cfg == nil || strings.TrimSpace(s.cfg.SessionsDir) == "" {
 		return ""
 	}
@@ -1160,6 +1164,18 @@ func (s *Service) SetActiveSessionTools(sessionID string, allowedServers []strin
 // session. The next turn uses the template's capability baseline and harness.
 // The session must already be open (OpenSession first).
 func (s *Service) ApplyTemplateToSession(sessionID, templateID string) error {
+	return s.applyTemplateToSession(sessionID, templateID, false)
+}
+
+// ApplyLegacyStepTemplate applies a template resolved for the legacy Step
+// route. A concurrent opt-in requires the request to resolve its session again.
+func (s *Service) ApplyLegacyStepTemplate(sessionID, templateID string) error {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	return s.applyTemplateToSession(sessionID, templateID, true)
+}
+
+func (s *Service) applyTemplateToSession(sessionID, templateID string, legacyStep bool) error {
 	session, err := s.requireSession(sessionID)
 	if err != nil {
 		return err
@@ -1174,14 +1190,21 @@ func (s *Service) ApplyTemplateToSession(sessionID, templateID string) error {
 	if err != nil {
 		return err
 	}
-	agentRef.ApplyTemplate(t)
+	if legacyStep && len(t.StepTaskActions) != 0 {
+		return fmt.Errorf("%w: Step task actions require a key-scoped session", ErrStepTaskTemplate)
+	}
+	session.applyTemplate(t)
+	return nil
+}
+
+func (session *sessionState) applyTemplate(t templates.AgentTemplate) {
+	session.agent.ApplyTemplate(t)
 	session.mu.Lock()
 	if session.locator.Metadata == nil {
 		session.locator.Metadata = map[string]string{}
 	}
 	session.locator.Metadata["template"] = t.ID
 	session.mu.Unlock()
-	return nil
 }
 
 // ApplySessionToolOverlay merges a business key's override layer onto the

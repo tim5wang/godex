@@ -437,6 +437,9 @@ func (h *ToolHandler) prepareResult(ctx context.Context, name string, args map[s
 		if tool := scope.tool(name); tool != nil {
 			return h.prepareTaskResult(ctx, scope, tool, args, requireReadOnly)
 		}
+		if scope.registered != nil {
+			return nil, ErrToolNotFound{Name: name}
+		}
 	}
 	h.mu.RLock()
 	tool, ok := h.tools[name]
@@ -482,7 +485,9 @@ func (h *ToolHandler) TaskCapabilitySchemas(ctx context.Context) []protocol.Tool
 		return nil
 	}
 	schemas := scope.projectedSchemas(ctx)
-	return slices.DeleteFunc(schemas, func(schema protocol.ToolSchema) bool { return h.Get(schema.Name) != nil })
+	return slices.DeleteFunc(schemas, func(schema protocol.ToolSchema) bool {
+		return scope.registered[schema.Name] == 0 && h.Get(schema.Name) != nil
+	})
 }
 
 // Schemas returns registered tool schemas, optionally filtered by name.

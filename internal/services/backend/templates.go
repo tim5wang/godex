@@ -55,9 +55,10 @@ type ToolBundleOption struct {
 // registered harness registry; skills, MCP servers and packages come from
 // their own list endpoints on the frontend.
 type TemplateFormOptions struct {
-	Bundles []ToolBundleOption `json:"bundles"`
-	Tools   []string           `json:"tools"`
-	Engines []string           `json:"engines"`
+	Bundles         []ToolBundleOption `json:"bundles"`
+	Tools           []string           `json:"tools"`
+	Engines         []string           `json:"engines"`
+	StepTaskActions []string           `json:"step_task_actions"`
 }
 
 // AgentTemplateFormOptions builds the bundle/tool/engine choice lists without
@@ -65,7 +66,7 @@ type TemplateFormOptions struct {
 func (s *Service) AgentTemplateFormOptions() *TemplateFormOptions {
 	probe := agent.NewForSession(s.cfg, s.shared, "")
 	cat := probe.RegisterBaseToolsForCatalog()
-	out := &TemplateFormOptions{Bundles: []ToolBundleOption{}, Tools: []string{}}
+	out := &TemplateFormOptions{Bundles: []ToolBundleOption{}, Tools: []string{}, StepTaskActions: templates.StepReadActions()}
 	seen := map[string]bool{}
 	for _, b := range cat.Bundles {
 		out.Bundles = append(out.Bundles, ToolBundleOption{Name: b.Name, Summary: b.Summary, Tools: b.Tools})

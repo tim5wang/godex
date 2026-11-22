@@ -93,7 +93,6 @@ func registerStepRoutes(mux *http.ServeMux, usageService *usage.Service, service
 }
 
 func handleAgentStep(w http.ResponseWriter, r *http.Request, service *backend.Service) {
-	ctx := r.Context()
 	var req stepRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeStepError(w, http.StatusBadRequest, "invalid_request", err, "", "")
@@ -121,15 +120,7 @@ func handleAgentStep(w http.ResponseWriter, r *http.Request, service *backend.Se
 	// isolated from instructions (prompt-injection defense, details §4).
 	prompt := buildStepPrompt(req.Prompt, req.Inputs)
 
-	// Recall: append marked knowledge-reference blocks from the requested
-	// providers (graceful degradation — a failing provider never fails the
-	// step).
-	if req.Context != nil && len(req.Context.Recall) > 0 {
-		prompt += recallStep(ctx, service, BizKeyFromContext(ctx), req.Context.Recall, req.Prompt)
-	}
-
-	locator := stepLocator(stepID, bizProjectDir(r))
-	opened, err := service.OpenSession(ctx, locator)
+	opened, ctx, err := openStepSession(r, service, stepID)
 	if err != nil {
 		writeStepError(w, statusForSessionError(err), "session_error", err, stepID, "")
 		return
@@ -145,6 +136,12 @@ func handleAgentStep(w http.ResponseWriter, r *http.Request, service *backend.Se
 		return
 	}
 
+	// Recall uses the memory owner resolved for the Step, and appends
+	// knowledge-reference blocks from the requested providers.
+	if req.Context != nil && len(req.Context.Recall) > 0 {
+		prompt += recallStep(ctx, service, BizKeyFromContext(ctx), req.Context.Recall, req.Prompt)
+	}
+
 	// Capability assembly (M4 P1 convergence). Two modes:
 	//
 	//   template-pinned key (TemplateID set): template baseline (single
@@ -153,9 +150,9 @@ func handleAgentStep(w http.ResponseWriter, r *http.Request, service *backend.Se
 	//   error and fails the step fast.
 	//
 	//   legacy key (no TemplateID): pure whitelist narrowing, unchanged.
-	if key := BizKeyFromContext(ctx); key != nil {
+	if key := BizKeyFromContext(ctx); key != nil && opened.Locator.UserID == "" {
 		if tplID := strings.TrimSpace(key.TemplateID); tplID != "" {
-			if err := service.ApplyTemplateToSession(sessionID, tplID); err != nil {
+			if err := service.ApplyLegacyStepTemplate(sessionID, tplID); err != nil {
 				writeStepError(w, http.StatusUnprocessableEntity, "template_error",
 					fmt.Errorf("business key template %q unavailable: %w", tplID, err), stepID, sessionID)
 				return
@@ -186,7 +183,7 @@ func handleAgentStep(w http.ResponseWriter, r *http.Request, service *backend.Se
 
 	// Attach an event sink before submitting so no completion event is missed.
 	eventCh := make(chan events.Event, 256)
-	unsubscribe, err := service.AttachSink(sessionID, events.SinkFunc(func(event events.Event) {
+	unsubscribe, err := service.AttachSessionSink(runCtx, sessionID, events.SinkFunc(func(event events.Event) {
 		select {
 		case <-runCtx.Done():
 		case eventCh <- event:
@@ -199,9 +196,9 @@ func handleAgentStep(w http.ResponseWriter, r *http.Request, service *backend.Se
 	defer unsubscribe()
 
 	envelope := message.NewRuntimeEnvelope(message.SourceGateway, sessionID, "step", prompt, time.Now(), nil)
-	result, err := service.SubmitAsync(runCtx, sessionID, envelope, backend.SubmitOptions{QueueMode: backend.QueueModeSteering})
+	result, err := submitStepRequest(runCtx, service, opened, envelope, req.Tools, false)
 	if err != nil {
-		writeStepError(w, statusForSessionError(err), "step_failed", err, stepID, sessionID)
+		writeStepSubmitError(w, err, stepID, sessionID)
 		return
 	}
 	turnID := result.TurnID
@@ -237,6 +234,33 @@ func handleAgentStep(w http.ResponseWriter, r *http.Request, service *backend.Se
 		ToolsUsed: toolsUsed,
 		CreatedAt: time.Now(),
 	})
+}
+
+func submitStepRequest(ctx context.Context, service *backend.Service, opened *backend.OpenedSession, envelope message.Envelope, tools *stepTools, reply bool) (*backend.SubmitResult, error) {
+	if opened.Locator.UserID == "" {
+		if reply {
+			return service.SubmitAsync(ctx, opened.SessionID, envelope)
+		}
+		return service.SubmitAsync(ctx, opened.SessionID, envelope, backend.SubmitOptions{QueueMode: backend.QueueModeSteering})
+	}
+	key := BizKeyFromContext(ctx)
+	if key == nil {
+		return nil, backend.ErrSessionNotFound
+	}
+	current, _ := ctx.Value(bizKeyCurrentContextKey{}).(func() bool)
+	opts := backend.StepTaskOptions{TemplateID: key.TemplateID, ProjectDir: key.ProjectDir, KeyMCP: key.MCPServers, KeySandbox: key.SandboxTools, Reply: reply, Current: current}
+	if tools != nil {
+		opts.Narrow, opts.RequestMCP, opts.RequestSandbox = true, tools.MCP, tools.Sandbox
+	}
+	return service.SubmitStepTask(ctx, opened.SessionID, envelope, opts)
+}
+
+func writeStepSubmitError(w http.ResponseWriter, err error, stepID, sessionID string) {
+	if errors.Is(err, backend.ErrStepTaskTemplate) {
+		writeStepError(w, http.StatusUnprocessableEntity, "template_error", err, stepID, sessionID)
+		return
+	}
+	writeStepError(w, statusForSessionError(err), "step_failed", err, stepID, sessionID)
 }
 
 // buildStepPrompt joins the caller prompt with a marked, isolated business

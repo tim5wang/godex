@@ -689,6 +689,8 @@ export const zhCoreMessages = {
       fieldScenarios: "场景标签",
       fieldBundles: "Bundles",
       fieldTools: "工具",
+      fieldStepTaskActions: "Step 按需动作",
+      stepTaskActionsHint: "绑定此模板的业务 Step 按需加载这些工作区只读动作，实际可用动作由生效的工具权限决定。",
       fieldSkills: "Skills",
       fieldMCPServers: "MCP 服务",
       fieldPackages: "Packages（包）",

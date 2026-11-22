@@ -106,6 +106,7 @@ export interface AgentTemplate {
   scenarios?: string[];
   bundles?: string[];
   tools?: string[];
+  step_task_actions?: string[];
   write_enabled?: boolean;
   write_scope?: string[];
   mcp_servers?: string[];
@@ -154,6 +155,7 @@ export interface ToolBundleOption {
 }
 
 export interface TemplateFormOptions {
+  step_task_actions?: string[];
   bundles: ToolBundleOption[];
   tools: string[];
   engines: string[];

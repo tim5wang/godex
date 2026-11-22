@@ -94,7 +94,8 @@
 - [x] 桌面对话的手动恢复和审批续跑沿用原 turn、预算和动作回执。在动作执行前持久化扣减，已完成的预览保留预览 ID。恢复时核对当前绑定和授权，由 Agent 重新选择动作。结果未知的预览保留原扣减并暂停该动作，允许继续可用的读取。重试继续使用原路径。
 - [x] 启用 `runtime.recovery.auto_resume_interrupted_turns` 后，重开会话时优先从原 turn 自动恢复桌面能力回合，再处理已排队的新输入。继续使用原额度、回执和撤销状态，第一次自动尝试在模型请求前落盘，再次中断后可手动恢复。旧的普通回合继续使用原有自动恢复队列。
 - [x] Web 在聊天的「状态 → 轮次」可展开查看任务能力、调用额度、授权来源和动作回执，也可撤销可继续执行的范围。实时通知只更新对应 turn 的状态，重连时通过快照恢复。TUI 用 `/capabilities [turn-id]` 查看，用 `/capabilities revoke <turn-id>` 撤销。
-- B03 后续接入 Job 的能力视图，扩展到支持按动作授权的模板和 Step 组合，并补齐统一交付引用、按动作的等待与计费。Taskboard 现有直接激活保留。
+- [x] Agent Step 启用了模板显式声明的项目只读动作试点。业务密钥隔离会话，执行前重新验证密钥，模板、密钥和请求共同限定候选。回归覆盖单步网关、直接 Step、查询、回复、并发提交、撤销密钥和项目目录边界。
+- B03 后续接入 Job 的能力视图，扩展模板和 Step 支持的动作种类，并补齐统一交付引用、按动作的等待与计费。Taskboard 现有直接激活保留。
 - 验收用 fake caller 分别运行简单任务、同轮组合两种能力、并发撤销、额度耗尽和重开恢复。第二任务不继承首个任务的临时能力，下一请求没有多余 schema。测试 `go test ./internal/toolruntime ./internal/tools ./internal/agent/... ./internal/services/backend -count=1`。回退禁用任务能力视图与投影，将旧 bundle 恢复为模型请求来源。 [对话级运行时编排](./conversation-runtime-orchestration.md)
 
 ### B04 自主发现桌面能力并交付架构草稿 · L

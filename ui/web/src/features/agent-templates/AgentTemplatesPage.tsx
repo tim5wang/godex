@@ -44,6 +44,7 @@ type TemplateFormValues = {
   scenarios?: string[];
   bundles?: string[];
   tools?: string[];
+  step_task_actions?: string[];
   skills?: string[];
   mcp_servers?: string[];
   packages?: string[];
@@ -256,6 +257,7 @@ export function AgentTemplatesPage() {
         scenarios: values.scenarios,
         bundles: values.bundles,
         tools: values.tools,
+        step_task_actions: values.step_task_actions,
         skills: values.skills,
         mcp_servers: values.mcp_servers,
         packages: values.packages,
@@ -324,6 +326,7 @@ export function AgentTemplatesPage() {
       scenarios: tpl.scenarios,
       bundles: tpl.bundles,
       tools: tpl.tools,
+      step_task_actions: tpl.step_task_actions,
       skills: tpl.skills,
       mcp_servers: tpl.mcp_servers,
       packages: tpl.packages,
@@ -486,6 +489,14 @@ export function AgentTemplatesPage() {
               showSearch
               loading={optionsQuery.isLoading}
               options={mergeOptions(toolOptions, toolHistory)}
+            />
+          </Form.Item>
+          <Form.Item name="step_task_actions" label={t("agentTemplates.fieldStepTaskActions")} extra={t("agentTemplates.stepTaskActionsHint")}>
+            <Select
+              mode="multiple"
+              allowClear
+              loading={optionsQuery.isLoading}
+              options={(optionsQuery.data?.step_task_actions ?? []).map((name) => ({ value: name, label: name }))}
             />
           </Form.Item>
           <Form.Item name="skills" label={t("agentTemplates.fieldSkills")}>

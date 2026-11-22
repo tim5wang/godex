@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -132,6 +133,13 @@ func (m *Manager) Save(t AgentTemplate) error {
 	t.ID = sanitizeID(t.ID)
 	if t.ID == "" {
 		return fmt.Errorf("template id is required")
+	}
+	t.StepTaskActions = slices.Clone(t.StepTaskActions)
+	for i, action := range t.StepTaskActions {
+		if action = strings.TrimSpace(action); !IsStepReadAction(action) {
+			return fmt.Errorf("unsupported Step task action %q", action)
+		}
+		t.StepTaskActions[i] = action
 	}
 	if existing, err := m.Get(t.ID); err == nil && existing.IsBuiltIn() {
 		return fmt.Errorf("template id %q collides with a read-only template", t.ID)

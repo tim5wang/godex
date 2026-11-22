@@ -56,7 +56,6 @@ func (s *Service) SubmitAsync(ctx context.Context, sessionID string, envelope me
 }
 
 func (s *Service) submitAsync(session *sessionState, envelope message.Envelope, queueMode QueueMode) (*SubmitResult, error) {
-	sessionID := session.id
 	release, ok := session.tryAcquire()
 	if !ok {
 		// Session is busy: every inbound message goes to the queue and shows in
@@ -65,6 +64,11 @@ func (s *Service) submitAsync(session *sessionState, envelope message.Envelope, 
 		// the running turn; it is never done implicitly at submit time.
 		return s.enqueueTurn(session, envelope, normalizeQueueMode(queueMode))
 	}
+	return s.submitAsyncWithGate(context.Background(), session, envelope, release)
+}
+
+func (s *Service) submitAsyncWithGate(runContext context.Context, session *sessionState, envelope message.Envelope, release func()) (*SubmitResult, error) {
+	sessionID := session.id
 	released := false
 	defer func() {
 		if !released {
@@ -77,7 +81,7 @@ func (s *Service) submitAsync(session *sessionState, envelope message.Envelope, 
 		return nil, err
 	}
 
-	finishCtx, cancel := context.WithCancelCause(context.Background())
+	finishCtx, cancel := context.WithCancelCause(runContext)
 	session.setActiveTurn(turn.TurnID, cancel, result.UpdatedAt)
 	go func() {
 		defer func() {

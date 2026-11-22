@@ -14,6 +14,7 @@ import (
 // bizKeyContextKey is the request-context key carrying the authenticated
 // business key for a biz-protected route.
 type bizKeyContextKey struct{}
+type bizKeyCurrentContextKey struct{}
 
 // withBizKeyAuth wraps a handler with business-key authentication. The
 // presented `Authorization: Bearer biz_xxx` is verified against the usage
@@ -41,6 +42,10 @@ func withBizKeyAuth(usageService *usage.Service, next http.Handler) http.Handler
 			return
 		}
 		ctx := context.WithValue(r.Context(), bizKeyContextKey{}, key)
+		ctx = context.WithValue(ctx, bizKeyCurrentContextKey{}, func() bool {
+			current, err := usageService.GetBizKey(key.ID)
+			return err == nil && current != nil && current.Enabled && current.KeyHash == key.KeyHash && current.UpdatedAt.Equal(key.UpdatedAt)
+		})
 		ctx = WithPrincipal(ctx, bizKeyPrincipal(key))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

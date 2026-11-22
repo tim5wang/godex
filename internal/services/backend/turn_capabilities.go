@@ -38,6 +38,17 @@ const (
 )
 
 func (s *Service) runTurnWithCapabilities(ctx context.Context, session *sessionState, options agent.RunOptions, mode turnCapabilityMode) (runErr error) {
+	if session.isTaskStepSession() {
+		policy, ok := ctx.Value(stepTaskPolicyKey{}).(stepTaskPolicy)
+		if !ok || mode != capabilitiesFresh || (options.Harness != "" && options.Harness != templates.EngineDefault) {
+			return conversation.NewNonRetryableTurnError("Step task actions require a fresh authenticated Step request")
+		}
+		scope, err := s.openStepTaskScope(session, options.TurnID, policy)
+		if err != nil {
+			return conversation.NewNonRetryableTurnError(err.Error())
+		}
+		return s.runWithTaskCapabilityScope(ctx, session, options, scope)
+	}
 	if mode == capabilitiesDisabled || (options.Harness != "" && options.Harness != templates.EngineDefault) {
 		return session.agent.RunWithOptions(ctx, options)
 	}
@@ -59,6 +70,19 @@ func (s *Service) runTurnWithCapabilities(ctx context.Context, session *sessionS
 		}
 		return session.agent.RunWithOptions(ctx, options)
 	}
+	return s.runWithTaskCapabilityScope(ctx, session, options, scope)
+}
+
+func (s *Service) openStepTaskScope(session *sessionState, turnID string, policy stepTaskPolicy) (*toolruntime.TaskCapabilities, error) {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	if err := s.validateStepTaskWorkspaceLocked(session, policy.projectDir); err != nil {
+		return nil, err
+	}
+	return session.agent.OpenStepTaskCapabilities(session.id, turnID, policy.names, policy.current), nil
+}
+
+func (s *Service) runWithTaskCapabilityScope(ctx context.Context, session *sessionState, options agent.RunOptions, scope *toolruntime.TaskCapabilities) (runErr error) {
 	scope.SetCheckpoint(func() error {
 		if err := s.writeSessionTurns(session); err != nil {
 			return err
@@ -67,6 +91,9 @@ func (s *Service) runTurnWithCapabilities(ctx context.Context, session *sessionS
 		return nil
 	})
 	if !session.openTurnCapabilities(options.TurnID, scope) {
+		if session.isTaskStepSession() {
+			return conversation.NewNonRetryableTurnError("Step task capability scope was revoked")
+		}
 		return session.agent.RunWithOptions(ctx, options)
 	}
 	options.TaskCapabilities = scope

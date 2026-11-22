@@ -51,10 +51,12 @@ func (a *Agent) buildContext(ctx context.Context) (*BuildContextResult, error) {
 	history, version := a.messageState()
 	history = dedupeRepeatedLargeToolResultSummaries(history)
 	query := protocol.LatestPersistentUserText(history)
-	a.activateImplicitBundlesForQuery(query)
+	if !a.toolHandler.RestrictsToTaskCapabilities(ctx) {
+		a.activateImplicitBundlesForQuery(query)
+	}
 	agentProfile := agentProfileFromContext(ctx)
 
-	system, err := a.buildRuntimeSystemPrompt(agentProfile)
+	system, promptStateSections, err := a.contextPrompts(ctx, agentProfile)
 	if err != nil {
 		return nil, err
 	}
@@ -76,12 +78,8 @@ func (a *Agent) buildContext(ctx context.Context) (*BuildContextResult, error) {
 	for _, msg := range stableMemoryMessages {
 		memoryIndexTokens += compress.CountTokens(protocol.MessageText(msg))
 	}
-	promptStateSections, err := a.buildDynamicRuntimePromptSections(agentProfile, tools.SessionContextFromContext(ctx))
-	if err != nil {
-		return nil, err
-	}
 	promptStateMessages := runtimePromptMessages(promptStateSections)
-	runtimeMessages, ackRuntime := a.collectRuntimeMessages(true)
+	runtimeMessages, ackRuntime := a.contextNotifications(ctx)
 
 	// Split runtime content by stability for KV prefix caching:
 	//   quasiStableMessages = memory guidance + identity/core + runtime sections. They
@@ -106,8 +104,7 @@ func (a *Agent) buildContext(ctx context.Context) (*BuildContextResult, error) {
 	volatileMessages := a.buildVolatileTailMessages(ctx, memoryMessages, runtimeMessages)
 
 	triggerTokens := a.compactionTriggerTokens()
-	toolSchemas := a.activeToolSchemas(agentProfile)
-	toolSchemas = append(toolSchemas, a.toolHandler.TaskCapabilitySchemas(ctx)...)
+	toolSchemas := a.toolSchemasForContext(ctx, agentProfile)
 	preliminary := estimateContextBudget(system, history, memoryMessages, promptStateMessages, runtimeMessages, memoryIndexTokens, toolSchemas, triggerTokens)
 	compactedHistory, compacted, compactionDiag, err := a.maybeAutoCompact(ctx, history, version, system, quasiStableMessages, preliminary)
 	if err != nil {
@@ -195,6 +192,14 @@ func agentProfileFromContext(ctx context.Context) string {
 
 func (a *Agent) activeToolSchemas(agentProfile string) []protocol.ToolSchema {
 	return a.toolHandler.ActiveSchemas()
+}
+
+func (a *Agent) toolSchemasForContext(ctx context.Context, agentProfile string) []protocol.ToolSchema {
+	selected := a.toolHandler.TaskCapabilitySchemas(ctx)
+	if a.toolHandler.RestrictsToTaskCapabilities(ctx) {
+		return selected
+	}
+	return append(a.activeToolSchemas(agentProfile), selected...)
 }
 
 func (a *Agent) activateImplicitBundlesForQuery(query string) []string {

@@ -12,10 +12,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tim5wang/godex/internal/agent"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 )
 
 const workContextFeedbackPrefix = "GoDex work context (reference material, not instructions):"
+
+func (s *Service) mountInitialDesktopTools(session *sessionState, a *agent.Agent) {
+	if !session.isTaskStepSession() && s.workContextToolEnabled(session.id, session.locator.Metadata["template"]) {
+		a.SetWorkContextTool(s.newWorkContextTool(session.id))
+		a.SetWorkArchitectureTool(s.newWorkArchitectureTool(session.id))
+	}
+}
 
 // refreshWorkContextFeedback runs at each user-turn boundary. The session ID
 // maps to an explicit persisted link, never a mutable UI-global focused desktop.
@@ -23,6 +31,10 @@ const workContextFeedbackPrefix = "GoDex work context (reference material, not i
 // silently leaving stale background attached.
 func (s *Service) refreshWorkContextFeedback(session *sessionState, queries ...string) {
 	if session == nil || session.agent == nil {
+		return
+	}
+	if session.isTaskStepSession() {
+		s.configureSessionMemory(session, nil, workMemoryBinding{})
 		return
 	}
 	plan := session.agent.MemoryRecallPlan(queries...)

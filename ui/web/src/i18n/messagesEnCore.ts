@@ -689,6 +689,8 @@ export const enCoreMessages = {
       fieldScenarios: "Scenario tags",
       fieldBundles: "Bundles",
       fieldTools: "Tools",
+      fieldStepTaskActions: "Step task actions",
+      stepTaskActionsHint: "Business Steps using this template load these workspace reads on demand, within the effective tool permissions.",
       fieldSkills: "Skills",
       fieldMCPServers: "MCP servers",
       fieldPackages: "Packages",

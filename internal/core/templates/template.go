@@ -4,7 +4,15 @@
 // selected at session creation time. Design: docs/agent-role-and-bundle-design.md.
 package templates
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
+
+// StepReadActions returns the built-in workspace reads that may be deferred.
+func StepReadActions() []string { return []string{"read_file", "find", "grep", "ls"} }
+
+func IsStepReadAction(name string) bool { return slices.Contains(StepReadActions(), name) }
 
 // Template source markers surfaced through the API so the UI can group
 // builtin / user / package-derived cards.
@@ -91,13 +99,14 @@ type AgentTemplate struct {
 	Scenarios   []string `json:"scenarios,omitempty" yaml:"scenarios,omitempty"`
 
 	// Capability boundary.
-	Bundles      []string `json:"bundles,omitempty" yaml:"bundles,omitempty"` // initial active bundles (tools of these bundles)
-	Tools        []string `json:"tools,omitempty" yaml:"tools,omitempty"`     // explicit tools combined with expanded Bundles as a union
-	WriteEnabled bool     `json:"write_enabled,omitempty" yaml:"write_enabled,omitempty"`
-	WriteScope   []string `json:"write_scope,omitempty" yaml:"write_scope,omitempty"`
-	MCPServers   []string `json:"mcp_servers,omitempty" yaml:"mcp_servers,omitempty"`
-	Skills       []string `json:"skills,omitempty" yaml:"skills,omitempty"`
-	Packages     []string `json:"packages,omitempty" yaml:"packages,omitempty"`
+	Bundles         []string `json:"bundles,omitempty" yaml:"bundles,omitempty"`                     // initial active bundles (tools of these bundles)
+	Tools           []string `json:"tools,omitempty" yaml:"tools,omitempty"`                         // explicit tools combined with expanded Bundles as a union
+	StepTaskActions []string `json:"step_task_actions,omitempty" yaml:"step_task_actions,omitempty"` // workspace reads eligible for on-demand selection in a business Step
+	WriteEnabled    bool     `json:"write_enabled,omitempty" yaml:"write_enabled,omitempty"`
+	WriteScope      []string `json:"write_scope,omitempty" yaml:"write_scope,omitempty"`
+	MCPServers      []string `json:"mcp_servers,omitempty" yaml:"mcp_servers,omitempty"`
+	Skills          []string `json:"skills,omitempty" yaml:"skills,omitempty"`
+	Packages        []string `json:"packages,omitempty" yaml:"packages,omitempty"`
 
 	// Persona and habits.
 	Persona    string `json:"persona,omitempty" yaml:"persona,omitempty"`         // personality prompt, prepended to the dynamic system prompt

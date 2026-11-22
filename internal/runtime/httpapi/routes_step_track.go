@@ -43,12 +43,12 @@ func registerStepTrackRoutes(mux *http.ServeMux, usageService *usage.Service, se
 			writeStepError(w, http.StatusBadRequest, "invalid_request", fmt.Errorf("step_id is required"), "", "")
 			return
 		}
-		opened, err := service.OpenSession(r.Context(), stepLocator(stepID, bizProjectDir(r)))
+		opened, ctx, err := openStepSession(r, service, stepID)
 		if err != nil {
 			writeStepError(w, statusForSessionError(err), "step_failed", err, stepID, "")
 			return
 		}
-		serveSessionEventStream(w, r, service, opened.SessionID)
+		serveSessionEventStream(w, r.WithContext(ctx), service, opened.SessionID)
 	})))
 }
 
@@ -135,14 +135,14 @@ func handleGetStep(w http.ResponseWriter, r *http.Request, service *backend.Serv
 		writeStepError(w, http.StatusBadRequest, "invalid_request", fmt.Errorf("step_id is required"), "", "")
 		return
 	}
-	opened, err := service.OpenSession(r.Context(), stepLocator(stepID, bizProjectDir(r)))
+	opened, ctx, err := openStepSession(r, service, stepID)
 	if err != nil {
 		writeStepError(w, statusForSessionError(err), "step_failed", err, stepID, "")
 		return
 	}
 	sessionID := opened.SessionID
 
-	snapshot, err := service.Snapshot(r.Context(), sessionID)
+	snapshot, err := service.Snapshot(ctx, sessionID)
 	if err != nil {
 		writeStepError(w, statusForSessionError(err), "step_failed", err, stepID, sessionID)
 		return
@@ -170,12 +170,12 @@ func handleCancelStep(w http.ResponseWriter, r *http.Request, service *backend.S
 		writeStepError(w, http.StatusBadRequest, "invalid_request", fmt.Errorf("step_id is required"), "", "")
 		return
 	}
-	opened, err := service.OpenSession(r.Context(), stepLocator(stepID, bizProjectDir(r)))
+	opened, ctx, err := openStepSession(r, service, stepID)
 	if err != nil {
 		writeStepError(w, statusForSessionError(err), "step_failed", err, stepID, "")
 		return
 	}
-	snapshot, err := service.Snapshot(r.Context(), opened.SessionID)
+	snapshot, err := service.Snapshot(ctx, opened.SessionID)
 	if err != nil {
 		writeStepError(w, statusForSessionError(err), "step_failed", err, stepID, opened.SessionID)
 		return
@@ -184,7 +184,7 @@ func handleCancelStep(w http.ResponseWriter, r *http.Request, service *backend.S
 		writeStepError(w, http.StatusConflict, "step_not_running", fmt.Errorf("no active turn to cancel"), stepID, opened.SessionID)
 		return
 	}
-	if _, err := service.CancelTurn(r.Context(), opened.SessionID, snapshot.ActiveTurnID); err != nil {
+	if _, err := service.CancelTurn(ctx, opened.SessionID, snapshot.ActiveTurnID); err != nil {
 		writeStepError(w, statusForSessionError(err), "step_failed", err, stepID, opened.SessionID)
 		return
 	}
@@ -222,7 +222,7 @@ func handleReplyStep(w http.ResponseWriter, r *http.Request, service *backend.Se
 		return
 	}
 
-	opened, err := service.OpenSession(r.Context(), stepLocator(stepID, bizProjectDir(r)))
+	opened, ctx, err := openStepSession(r, service, stepID)
 	if err != nil {
 		writeStepError(w, statusForSessionError(err), "step_failed", err, stepID, "")
 		return
@@ -238,9 +238,9 @@ func handleReplyStep(w http.ResponseWriter, r *http.Request, service *backend.Se
 		text += "\n```json\n" + string(payload) + "\n```"
 	}
 	envelope := message.NewTextEnvelope(message.SourceStep, opened.SessionID, "step", text, time.Now())
-	result, err := service.SubmitAsync(r.Context(), opened.SessionID, envelope)
+	result, err := submitStepRequest(ctx, service, opened, envelope, nil, true)
 	if err != nil {
-		writeStepError(w, statusForSessionError(err), "step_failed", err, stepID, opened.SessionID)
+		writeStepSubmitError(w, err, stepID, opened.SessionID)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -249,6 +249,17 @@ func handleReplyStep(w http.ResponseWriter, r *http.Request, service *backend.Se
 		"turn_id":    result.TurnID,
 		"status":     "queued",
 	})
+}
+
+// All Step endpoints resolve the same namespace from the authenticated key.
+func openStepSession(r *http.Request, service *backend.Service, stepID string) (*backend.OpenedSession, context.Context, error) {
+	ctx := r.Context()
+	key := BizKeyFromContext(ctx)
+	locator := stepLocator(stepID, bizProjectDir(r))
+	if key == nil {
+		return nil, ctx, fmt.Errorf("missing business key")
+	}
+	return service.OpenBusinessStep(ctx, locator, key.ID, key.TemplateID)
 }
 
 // stepLocator returns the deterministic session locator for a step id,

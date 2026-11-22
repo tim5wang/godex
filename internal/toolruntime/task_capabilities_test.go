@@ -8,6 +8,39 @@ import (
 	"testing"
 )
 
+func TestReadOnlyTaskCapabilitiesInvalidateReplacedRegistration(t *testing.T) {
+	handler := NewToolHandler()
+	spec := fakeTool{name: "read"}.Spec()
+	spec.ParallelReadOnly = true
+	read := NewTypedTool(spec, func(context.Context, struct{}) (ToolResult, error) {
+		t.Error("a stale registration executed")
+		return ToolResult{}, nil
+	})
+	handler.Register(read)
+	scope := handler.NewReadOnlyTaskCapabilities("workspace", "v1", "test", 1, []string{"read"}, func(context.Context) bool { return true })
+	ctx := handler.WithTaskCapabilities(t.Context(), scope)
+	if _, err := handler.Handle(ctx, taskCapabilitiesTool, map[string]any{"action": "select", "name": "read"}); err != nil {
+		t.Fatal(err)
+	}
+	if schemas := handler.TaskCapabilitySchemas(ctx); len(schemas) != 2 {
+		t.Fatalf("initial schemas = %+v", schemas)
+	}
+	execute, err := handler.PrepareResult(ctx, "read", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.Register(read)
+	if _, err := execute(ctx); err == nil {
+		t.Error("registration replacement left a prepared call authorized")
+	}
+	if schemas := handler.TaskCapabilitySchemas(ctx); len(schemas) != 1 || schemas[0].Name != taskCapabilitiesTool {
+		t.Errorf("schemas after replacement = %+v", schemas)
+	}
+	if scope.Snapshot().CallsStarted != 0 {
+		t.Error("stale invocation consumed an action receipt")
+	}
+}
+
 func TestTaskCapabilitiesPersistAdmissionBeforeExecution(t *testing.T) {
 	handler := NewToolHandler()
 	var executed bool

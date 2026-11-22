@@ -130,10 +130,7 @@ func (s *Service) loadSessionForNode(sessionID string, locator SessionLocator, r
 	// work_context is a work-desktop capability. Mount it only for sessions that
 	// are actually attached to a stream (or opened as the desktop agent), so
 	// unrelated Agents neither see it in the catalog nor can activate it later.
-	if s.workContextToolEnabled(sessionID, session.locator.Metadata["template"]) {
-		a.SetWorkContextTool(s.newWorkContextTool(sessionID))
-		a.SetWorkArchitectureTool(s.newWorkArchitectureTool(sessionID))
-	}
+	s.mountInitialDesktopTools(session, a)
 	// New-chat mode (locator metadata "mode", e.g. "minimal") pins the
 	// initial active tool set and prompt complexity at creation time. It is
 	// applied before RestoreStateForSession so a resumed session's persisted
@@ -1051,7 +1048,7 @@ func (s *Service) recoverInterruptedTurn(session *sessionState, now time.Time) e
 		Timestamp: now,
 		Payload:   events.TurnPayload{Status: "interrupted"},
 	})
-	autoResume := s.cfg != nil && s.cfg.Runtime.Recovery.AutoResumeInterruptedTurns && !session.hasQueuedRecoveryFor(turnID)
+	autoResume := !session.isTaskStepSession() && s.cfg != nil && s.cfg.Runtime.Recovery.AutoResumeInterruptedTurns && !session.hasQueuedRecoveryFor(turnID)
 	if autoResume {
 		if state, scoped := session.scheduleCapabilityResume(turnID); scoped {
 			if state == automaticResumeAttempted {

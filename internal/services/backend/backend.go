@@ -392,6 +392,7 @@ type Service struct {
 	workContextStore    *workcontext.Store
 	workContextErr      error
 	workContextBridgeMu sync.Mutex
+	employeeMu          sync.Mutex
 	dreamMu             sync.Mutex
 	dreamCtx            context.Context
 	dreamCancel         context.CancelFunc

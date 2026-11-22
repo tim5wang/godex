@@ -7,6 +7,9 @@ package httpapi
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/tim5wang/godex/internal/domain/automation"
 )
 
 const (
@@ -59,7 +62,16 @@ func watchReplySummary(text string) string {
 		}
 		return ""
 	}
-	return cutAtSentence(cleaned, maxWatchReplyRunes)
+	policy := automation.WearReplyPolicy()
+	head, tail := policy.SplitReply(cleaned)
+	last, _ := utf8.DecodeLastRuneInString(head)
+	if tail != "" && !strings.ContainsRune(".!?。！？", last) {
+		// Reserve a character for the ellipsis.
+		policy.FirstSectionRunes--
+		head, _ = policy.SplitReply(cleaned)
+		return head + "…"
+	}
+	return head
 }
 
 // tightenCJKSpace removes a space that sits between two CJK runes.
@@ -150,21 +162,4 @@ func isListMarker(line string) bool {
 // watch's two lines are filled with words rather than indentation.
 func collapseWhitespace(text string) string {
 	return strings.Join(strings.Fields(text), " ")
-}
-
-// cutAtSentence trims to a sentence boundary when one is available in the second
-// half of the budget; otherwise it cuts at the budget. Either way the result reads
-// as a deliberate sentence, which is what makes two lines tolerable.
-func cutAtSentence(text string, limit int) string {
-	runes := []rune(text)
-	if len(runes) <= limit {
-		return text
-	}
-	for i := limit - 1; i >= limit/2; i-- {
-		switch runes[i] {
-		case '.', '!', '?', '。', '！', '？':
-			return strings.TrimSpace(string(runes[:i+1]))
-		}
-	}
-	return strings.TrimSpace(string(runes[:limit])) + "…"
 }

@@ -112,7 +112,7 @@ func serveSessionEventStream(w http.ResponseWriter, r *http.Request, service *ba
 		case <-done:
 			return
 		case event := <-eventCh:
-			data, marshalErr := json.Marshal(event)
+			data, marshalErr := json.Marshal(projectSessionEvent(event))
 			if marshalErr != nil {
 				continue
 			}
@@ -199,7 +199,7 @@ func handleCancelStep(w http.ResponseWriter, r *http.Request, service *backend.S
 // user submitted through a ui_card form / button, injected back into the step
 // session so the agent can continue on the same conversation.
 type stepReplyRequest struct {
-	Value any `json:"value"`
+	Value any    `json:"value"`
 	Text  string `json:"text,omitempty"`
 }
 

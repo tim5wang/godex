@@ -8,9 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tim5wang/godex/internal/agent"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
+	"github.com/tim5wang/godex/internal/core/memory"
+	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/services/backend"
 	"github.com/tim5wang/godex/internal/services/commands"
 	"github.com/tim5wang/godex/internal/services/watchauth"
@@ -184,6 +187,7 @@ func newWatchHistoryTestServer(t *testing.T, reply string) (*httptest.Server, *b
 	manager := newTestManager(t, cfg)
 	caller := &stubCaller{responses: []protocol.Response{
 		{Content: []protocol.Block{protocol.TextBlock(reply)}},
+		{Content: []protocol.Block{protocol.TextBlock("Other owner delivery.")}},
 	}}
 	service := backend.NewService(cfg, agent.NewSharedDependenciesWithCaller(cfg, caller), commands.NewService(cfg))
 
@@ -208,7 +212,7 @@ func newWatchHistoryTestServer(t *testing.T, reply string) (*httptest.Server, *b
 // same cut string, because the client had no way to ask for the rest. This asserts
 // the follow-up fetch actually returns the whole reply.
 func TestWatchHistoryFullTextReturnsTheUncutReply(t *testing.T) {
-	long := strings.Repeat("y", watchHistoryMessageRunes+300)
+	long := strings.Repeat("进展 GoDex🚀", 110)
 	server, service, token := newWatchHistoryTestServer(t, long)
 
 	opened := createSessionWithLocator(t, server.URL, map[string]string{"channel": "web", "key": "watch-fulltext"})
@@ -223,7 +227,7 @@ func TestWatchHistoryFullTextReturnsTheUncutReply(t *testing.T) {
 		t.Fatalf("message status=%d body=%s", msgResp.StatusCode, string(body))
 	}
 	msgResp.Body.Close()
-	waitForHTTPSnapshot(t, service, opened.SessionID, func(s backend.Snapshot) bool {
+	snapshot := waitForHTTPSnapshot(t, service, opened.SessionID, func(s backend.Snapshot) bool {
 		return !s.Running && len(s.Messages) >= 2
 	})
 	// Drain before TempDir cleanup, same as the other session-driving tests.
@@ -269,8 +273,50 @@ func TestWatchHistoryFullTextReturnsTheUncutReply(t *testing.T) {
 	if got := len([]rune(full.Text)); got != len([]rune(long)) {
 		t.Fatalf("full text is %d runes, want the whole %d-rune reply", got, len([]rune(long)))
 	}
-	if !strings.HasPrefix(full.Text, "yyyy") {
-		t.Errorf("full text does not look like the reply: %q", full.Text[:min(20, len(full.Text))])
+	if full.Text != long {
+		t.Fatalf("unexpected legacy full reply: %q", full.Text)
+	}
+	turn := snapshot.Turns[len(snapshot.Turns)-1]
+	detailURL := server.URL + "/watch/sessions/" + opened.SessionID
+	resp, body = getWatch(t, detailURL, token)
+	var detail struct {
+		Summary    string `json:"reply_summary"`
+		TurnID     string `json:"reply_turn_id"`
+		DeliveryID string `json:"reply_delivery_id"`
+	}
+	if err := json.Unmarshal(body, &detail); err != nil || resp.StatusCode != http.StatusOK ||
+		turn.Delivery == nil || detail.TurnID != turn.ID || detail.DeliveryID != turn.Delivery.ID ||
+		detail.Summary == "" || len([]rune(detail.Summary)) > 120 {
+		t.Fatalf("watch detail = %s (%v)", body, err)
+	}
+	deliveryURL := detailURL + "/turns/" + turn.ID + "/delivery"
+	resp, body = getWatch(t, deliveryURL, token)
+	if err := json.Unmarshal(body, &full); err != nil || resp.StatusCode != http.StatusOK || full.Text != long || full.Truncated {
+		t.Fatalf("turn delivery = %s (%v)", body, err)
+	}
+	resp, _ = getWatch(t, deliveryURL, "")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated delivery status = %d", resp.StatusCode)
+	}
+
+	foreignCtx := memory.WithOwner(t.Context(), memory.Owner{TenantID: "other", UserID: "other"})
+	foreign, err := service.OpenSession(foreignCtx, backend.SessionLocator{Channel: "web", Key: "other-watch-delivery"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	submitted, err := service.SubmitAsync(foreignCtx, foreign.SessionID,
+		message.NewTextEnvelope(message.SourceWeb, foreign.SessionID, "other", "Produce private evidence.", time.Now()), backend.SubmitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForHTTPSnapshot(t, service, foreign.SessionID, func(s backend.Snapshot) bool { return !s.Running })
+	privateTurn, err := service.GetTurn(foreignCtx, foreign.SessionID, submitted.TurnID)
+	if err != nil || privateTurn.Delivery == nil {
+		t.Fatalf("missing foreign fixture delivery: %+v, %v", privateTurn, err)
+	}
+	resp, _ = getWatch(t, server.URL+"/watch/sessions/"+foreign.SessionID+"/turns/"+submitted.TurnID+"/delivery", token)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("foreign owner delivery status = %d", resp.StatusCode)
 	}
 }
 

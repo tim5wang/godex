@@ -23,15 +23,17 @@ type ArchitectureCommand struct {
 	Draft          *Architecture   `json:"draft,omitempty"`
 	PreviewID      string          `json:"preview_id,omitempty"`
 	IdempotencyKey string          `json:"idempotency_key,omitempty"`
+	DeliverySchema *int            `json:"delivery_schema_version,omitempty"`
 }
 
 type ArchitectureResult struct {
-	Architecture  Architecture `json:"architecture"`
-	PreviewID     string       `json:"preview_id,omitempty"`
-	BaseRevision  int          `json:"base_revision"`
-	ExpiresAt     string       `json:"expires_at,omitempty"`
-	PreviewStatus string       `json:"preview_status,omitempty"`
-	Replayed      bool         `json:"replayed,omitempty"`
+	Architecture  Architecture              `json:"architecture"`
+	PreviewID     string                    `json:"preview_id,omitempty"`
+	BaseRevision  int                       `json:"base_revision"`
+	ExpiresAt     string                    `json:"expires_at,omitempty"`
+	PreviewStatus string                    `json:"preview_status,omitempty"`
+	Replayed      bool                      `json:"replayed,omitempty"`
+	Delivery      *ArchitectureDeliveryCard `json:"delivery,omitempty"`
 }
 
 // ArchitectureAudit is stored with the official desktop event and receipt.
@@ -156,7 +158,7 @@ func replaceArchitecture(ctx context.Context, tx *sql.Tx, actor identity.Actor, 
 		Action: command.Action, ActorID: actor.Principal.UserID, NodeID: resource.NodeID,
 		BaseRevision: revision, Revision: saved.Revision, Unconditional: command.IfRevision == nil,
 	}
-	if err := storeArchitectureAudit(ctx, tx, resource, audit); err != nil {
+	if err := updateEventDetailTx(ctx, tx, resource.TenantID, resource.ID, fmt.Sprintf("architecture:%d", audit.Revision), EventDetail{Architecture: &audit}); err != nil {
 		return ArchitectureResult{}, err
 	}
 	return ArchitectureResult{Architecture: saved, BaseRevision: revision}, tx.Commit()
@@ -232,7 +234,16 @@ func previewArchitecture(ctx context.Context, tx *sql.Tx, actor identity.Actor, 
 	if err != nil {
 		return ArchitectureResult{}, err
 	}
-	result := ArchitectureResult{Architecture: arch, PreviewID: id, BaseRevision: current.Revision, ExpiresAt: expires}
+	card := architectureDeliveryCard(resource.ID, id, "draft", expires, current.Revision)
+	dedup := "architecture-preview:" + id
+	if err := recordEventTx(ctx, tx, resource.TenantID, resource.ID, "architecture_delivery", "Architecture draft saved",
+		"architecture-preview://"+id, dedup, formatStamp(now)); err != nil {
+		return ArchitectureResult{}, err
+	}
+	if err := updateEventDetailTx(ctx, tx, resource.TenantID, resource.ID, dedup, EventDetail{Delivery: card}); err != nil {
+		return ArchitectureResult{}, err
+	}
+	result := ArchitectureResult{Architecture: arch, PreviewID: id, BaseRevision: current.Revision, ExpiresAt: expires, Delivery: card}
 	return result, tx.Commit()
 }
 
@@ -245,6 +256,14 @@ func finishArchitecture(ctx context.Context, tx *sql.Tx, actor identity.Actor, r
 	revision := change.baseRevision
 	if undo {
 		revision++
+	}
+	if command.DeliverySchema != nil {
+		if *command.DeliverySchema != 1 || command.IfRevision == nil {
+			return ArchitectureResult{}, identity.Decision{}, fmt.Errorf("%w: delivery schema and revision are required", ErrInvalid)
+		}
+		if *command.IfRevision != revision {
+			return ArchitectureResult{}, identity.Decision{}, architectureRevisionConflict(*command.IfRevision, revision)
+		}
 	}
 	decision := identity.AuthorizeOperation(actor, command.Action, resource, command.PreviewID, revision, now)
 	if !decision.Allowed {
@@ -315,7 +334,8 @@ func (s *Store) ReadArchitecturePreview(ctx context.Context, principal identity.
 	case change.committed != "":
 		status = "committed"
 	}
-	result := ArchitectureResult{PreviewID: previewID, BaseRevision: change.baseRevision, ExpiresAt: change.expiresAt, PreviewStatus: status}
+	result := ArchitectureResult{PreviewID: previewID, BaseRevision: change.baseRevision, ExpiresAt: change.expiresAt, PreviewStatus: status,
+		Delivery: architectureDeliveryCard(resource.ID, previewID, status, change.expiresAt, change.baseRevision)}
 	err = json.Unmarshal([]byte(change.proposal), &result.Architecture)
 	return result, err
 }
@@ -364,21 +384,11 @@ func applyArchitectureChange(ctx context.Context, tx *sql.Tx, resource identity.
 		return ArchitectureResult{}, err
 	}
 	audit.Revision = saved.Revision
-	if err := storeArchitectureAudit(ctx, tx, resource, audit); err != nil {
+	if err := updateEventDetailTx(ctx, tx, resource.TenantID, resource.ID, fmt.Sprintf("architecture:%d", audit.Revision), EventDetail{Architecture: &audit}); err != nil {
 		return ArchitectureResult{}, err
 	}
 	result.Architecture = saved
 	return result, tx.Commit()
-}
-
-func storeArchitectureAudit(ctx context.Context, tx *sql.Tx, resource identity.Resource, audit ArchitectureAudit) error {
-	raw, err := json.Marshal(EventDetail{Architecture: &audit})
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE wc_events SET detail_json=? WHERE tenant_id=? AND context_id=? AND dedup_key=?`,
-		string(raw), resource.TenantID, resource.ID, fmt.Sprintf("architecture:%d", audit.Revision))
-	return err
 }
 
 func saveArchitectureReceipt(ctx context.Context, tx *sql.Tx, resource identity.Resource, command ArchitectureCommand, saved Architecture, undo bool) error {

@@ -226,6 +226,7 @@ export interface TurnDelivery {
   id: string;
   text?: string;
   attachment_ids?: string[];
+  references?: DeliveryRef[];
   pending_request_id?: string;
   failure?: string;
 }

@@ -2,13 +2,13 @@ package backend
 
 import (
 	"context"
-	"github.com/tim5wang/godex/internal/agent"
 	"time"
+
+	"github.com/tim5wang/godex/internal/agent"
 )
 
 func (s *Service) ListLongTasks(ctx context.Context, sessionID string) ([]agent.LongTaskView, error) {
-	_ = ctx
-	session, err := s.requireSession(sessionID)
+	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -17,12 +17,15 @@ func (s *Service) ListLongTasks(ctx context.Context, sessionID string) ([]agent.
 
 // GetLongTask returns one durable LongTask.
 func (s *Service) GetLongTask(ctx context.Context, sessionID, workflowID string) (agent.LongTaskView, error) {
-	_ = ctx
-	session, err := s.requireSession(sessionID)
+	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return agent.LongTaskView{}, err
 	}
-	return session.agent.GetLongTask(workflowID)
+	view, err := session.agent.GetLongTask(workflowID)
+	if err == nil && (view.Delivery == nil || view.Delivery.ResourceID != sessionID) {
+		return agent.LongTaskView{}, newSessionNotFoundError(sessionID)
+	}
+	return view, err
 }
 
 // MintuiListLongTasks returns durable LongTasks in the mintui

@@ -45,7 +45,7 @@ go test ./internal/agent -run '^TestRuntimeContextBaseline$' -v -count=1
 | 微信 | 回复发送路径会对文本分段。 | 1,200 个 Unicode 码点为单条文本的源码上限。 |
 | 通用主动推送 | 发送 session 回复时走独立分段实现。 | 默认 1,200 个 Unicode 码点。 |
 
-Wear 行记录服务端行为，Web 行使用 Chromium 和模拟接口，IM 行使用本地组装或模拟客户端。R02 计划中的 IM 首段 300 字符约束属于后续验收。 [任务拆解](./godex-architecture-governance-backlog.md)
+Wear 行记录服务端行为，Web 行使用 Chromium 和模拟接口，IM 行使用本地组装或模拟客户端。M2 的渠道预算和按回合取回方式见下方验收。 [任务拆解](./godex-architecture-governance-backlog.md)
 
 ```sh
 go test ./internal/runtime/httpapi ./internal/runtime/channels ./internal/runtime/channels/feishu \
@@ -88,4 +88,62 @@ dist_dir=$(mktemp -d)
 make release VERSION=v1.6.0 DIST_DIR="$dist_dir" BUILD_DATE=2026-11-22T12:58:12+08:00
 tar -xzf "$dist_dir/godex-v1.6.0-mac-apple.tar.gz" -C "$dist_dir" godex-v1.6.0-mac-apple/godex
 python3 scripts/measure_local_startup.py "$dist_dir/godex-v1.6.0-mac-apple/godex" --samples 5
+```
+
+## M2 验收
+
+### 交付与版本
+
+Web、Wear、IM、TUI、Cron、Heartbeat 和工作桌面使用会话保存的交付选文。兼容已有消息时间线。Wear 首屏摘要为 120 个 Unicode 码点，`GET /watch/sessions/{id}/turns/{turnID}/delivery` 可在同一设备授权下取全文。IM 成功回复的首段最多 300 个码点，余文由同一渠道续发，续段重试沿用已成功的首段。审批和错误保留独立状态。TUI 可用 `/delivery [turn-id]` 查看保存的正文、审批和引用。Wear 验收包含服务端协议和 Debug APK 构建。
+
+架构交付卡随预览在 SQLite 原子写入。工作桌面可从最近的交付卡或事件详情回到证据。客户端使用 `schema_version=1` 的受限表单确认发布或撤回，提交带上期望修订和幂等键。未知组件按摘要呈现。Wear 和 IM 从同一交付保留正文或可读摘要。
+
+GoDex 的事件与展示结构采用边缘映射。回合 ID 和完成状态分别对应 AG-UI 的 run 标识与完成事件。重放以 GoDex 的游标和已保存交付为准，草稿卡可映射为带版本的 `CUSTOM` 事件，刷新可由 `STATE_SNAPSHOT` 恢复。 [AG-UI 事件](https://github.com/ag-ui-protocol/ag-ui/blob/main/docs/spec/1.0/schema.mdx)
+
+A2UI 的 `createSurface` 和 `updateComponents` 可以映射到架构预览的证据 ID 与客户端表单。动作的数据边界仍由 GoDex 保持，版本、修订、拥有者和幂等键由既有提交 API 校验。当前 Web 使用项目的 `UiCardView` 和内部 schema v1。 [A2UI v1.0](https://github.com/a2ui-project/a2ui/blob/main/specification/v1_0/docs/a2ui_protocol.md)
+
+### 前缀与真实用量
+
+A03 的 56 个请求中，schema 与工具目录合计估算中位数为 4,516，较最初的 6,099 下降 **26.0%**。默认会话把任务板和 `ui_card` 分别放到 `task_board` 与 `delivery` 按需加载，已有显式激活集合仍可恢复。两种模型配置都通过了连续 20 轮的前缀断言。任务范围内能力的选择、披露和释放由 B03 及 M2 定向用例校验。
+
+真实请求使用配置 `deepseek.deepseek-v4.1-flash`，端点适配器为 Responses。每组请求 1 次起始轮及 5 次追加，同一版本 prompt，变更项为预加载或按需披露策略，题目为相同的合成算术题。12 个回答均通过断言，下面的命中率取追加请求，避免复用缓存的起始请求影响对比。
+
+| 工具策略 | 整组 Provider 输入 | 整组输出 | 追加单次输入中位数 | 追加缓存读取占比 |
+| --- | ---: | ---: | ---: | ---: |
+| 预载任务板与交互卡 | 49,269 | 25 | 8,233 | 97.01% |
+| 按需披露 | 39,705 | 27 | 6,639 | 97.17% |
+
+DeepSeek 的样例中单次追加输入中位数下降 19.4%，缓存读取占比上升 0.16 个百分点。回环测试使用的两种模型配置只提供前缀指纹，Provider 实测结果仅适用于上表配置。真实模型的三条架构交付样例另由 `TestLiveDesktopArchitectureDelivery` 验证。
+
+```sh
+go test ./internal/agent -run '^TestRuntimeContextBaseline$' -v -count=1
+GODEX_M2_CACHE_PROFILE=deepseek.deepseek-v4.1-flash go test ./internal/agent -run '^TestLiveRuntimeContextDeliveryCache$' -v -count=1
+```
+
+### 具名员工和 FlowRun
+
+每个桌面可绑定一个员工。用已认证的桌面 API `POST /v1/work-contexts/{id}/employee` 创建，提交 `name`、`template_id`、`task`、`project_id`、`acceptance` 和 1 至 50 次的 `run_budget`。可加 `every_seconds` 设置固定间隔，最短 60 秒。首期使用显式 GoDex 模板及有限的本地和任务板工具。按创建时解析的模板版本启动，继续使用会话现有权限审批。预算以持久化的运行预留计数，重复键复用原运行。Cron 已启用时会处理到期计划和未派发的预留。运行中、审批等待和可恢复中断时自动触发暂缓，跳过的间隔不会积压一批重复派工。
+
+桌面概览显示员工、运行次数和最新执行对话。立即运行等同于带 `Idempotency-Key` 的 `POST /v1/work-contexts/{id}/employee/runs`。停止新工作可在概览停用，也可对员工 API 提交 `PATCH {"enabled":false}`。原任务及验收证据可继续查阅。回合、Job、会话交付和任务板执行各自沿用已有恢复和人工验收路径。
+
+给桌面授权一个 FlowRun 时，本机操作员通过 `POST /v1/work-contexts/{id}/resources` 添加 `kind=flow_run`、本机 `node_id` 和形如 `flow://<flow-id>/<version>/<digest>` 的资源。已发布版本的 digest 可从流程版本 API 读取。桌面主 Agent 按任务选择 `desktop_flow_run` 后才出现 schema。每个回合至多启动一次，单次运行最多 8 KiB 输入、120 秒、8 个节点和 2 个纯模型节点。允许人工节点及声明式分支，流程的人工任务队列、取消与调度沿用现有入口。会话回执和交付引用定位原运行。FlowSession 输出携带可按 journal sequence 重放的引用，LongTask 交付引用绑定原会话及工作流。预算回执复用现有计量，以带单位的 `limit` 和 `used` 呈现流程时限、FlowSession lane 截止时间与 LongTask 迭代次数。FlowRun 的会话关联保存在运行记录中。
+
+### 离线试点对照
+
+同一任务的手动派工对照使用相同模板、虚拟 Provider 和清单，人工批准后提交验收。回放不包含真实用户或外部推送。人工介入按实测的批准和验收操作计数，另列人工发起动作。
+
+| 场景 | 回放结果 | 人工发起 | 人工批准 / 验收 | 模型请求 |
+| --- | --- | ---: | ---: | ---: |
+| 原桌面派工 | 创建卡、派工、审批与验收通过 | 2 | 1 / 1 | 3 |
+| 员工手动运行 | 重复触发命中同一 run，最终交付可查 | 1 | 1 / 1 | 3 |
+| 员工定时运行 | 经过模拟 Cron 时钟，重复 tick 只留一条 run | 0 | 0 / 1 | 2 |
+| 审批卡住 | 同一审批和执行在重启后可定位。等待期间的到期 tick 未重复派工 | 0 | 归入手动运行 | 0 |
+| 预算耗尽 | 拒绝新预留和模型运行 | 1 | 0 / 0 | 0 |
+| 停用 | 手动触发被拒，定时 tick 保留历史 | 1 | 0 / 0 | 0 |
+
+员工回放中发生的 1 次审批等待恢复成功，2 次交付均可定位并完成人工验收，重复触发产生 0 次额外模型运行。用量按请求数记录。真实使用中的每任务推送、等待时长、Provider 计费、恢复率及证据访问率仍需在试点运行中测量。
+
+```sh
+go test ./internal/services/backend ./internal/runtime/cron -run 'TestWorkEmployee|TestCronDispatchUsesItsClock' -v -count=1
+go test ./internal/services/backend -run 'TestBoundDesktopReview|TestDesktopFlowPins|TestFlowSessionLLMResultBeforeCheckpointReplaysAfterRestart|TestFlowSessionTurnInterruptSkipsOldWorkAndFencesLateResult|TestFlowSessionServiceSideEffectReplayUsesStableIdempotencyKey' -count=1
 ```

@@ -27,6 +27,7 @@ const (
 	bundleWeb        = "web"
 	bundleBrowser    = "browser"
 	bundleDesktop    = "desktop"
+	bundleDelivery   = "delivery"
 	bundlePackages   = "packages"
 	bundleExternal   = "external_agents"
 	bundleLSP        = "lsp"
@@ -415,9 +416,8 @@ func (a *Agent) registerToolsWith(handler *tools.ToolHandler) {
 		DefaultActive: true,
 	})
 	a.registerToolTo(handler, tools.NewUICardTool(), tools.ToolMeta{
-		Bundle:        bundleCoreCode,
-		Summary:       "structured interactive cards (form / button group / markdown) for rich chat UI",
-		DefaultActive: true,
+		Bundle:  bundleDelivery,
+		Summary: "structured interactive cards (form / button group / markdown) for rich chat UI",
 	})
 	a.registerToolTo(handler, tools.NewTodoWriteTool(a.todoMgr), tools.ToolMeta{
 		Bundle:        bundlePlanning,
@@ -431,9 +431,8 @@ func (a *Agent) registerToolsWith(handler *tools.ToolHandler) {
 	})
 	if a.taskboard != nil {
 		a.registerToolTo(handler, taskboard.NewTaskboardToolWithExecutor(a.taskboard, a.taskboardExec), tools.ToolMeta{
-			Bundle:        bundleTaskBoard,
-			Summary:       "cross-session project task board (claim/execute/accept cards, dispatch to execution sessions)",
-			DefaultActive: true,
+			Bundle:  bundleTaskBoard,
+			Summary: "cross-session project task board (claim/execute/accept cards, dispatch to execution sessions)",
 		})
 	}
 	if a.cfg.Tools.Execution.ScopeWrite {

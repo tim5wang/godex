@@ -2,6 +2,7 @@ package cron
 
 import (
 	"context"
+	"time"
 
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
@@ -53,3 +54,7 @@ func (a backendAdapter) SetSessionModelProfile(ctx context.Context, sessionID, p
 // drops or renames that method, this line will fail to build, surfacing the
 // contract change here instead of at the call site.
 var _ ModelProfileSetter = (*rtbackend.Service)(nil)
+
+func (a backendAdapter) TickWorkEmployees(ctx context.Context, now time.Time) error {
+	return a.service.TickWorkEmployees(ctx, now)
+}

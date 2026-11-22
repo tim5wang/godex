@@ -2484,3 +2484,74 @@ test("the rail creates desktops once, and the archive is reached instead of a se
   await expect(rail(page).getByText("已收尾的旧主线", { exact: true })).toBeVisible();
   await expect(rail(page).getByRole("button", { name: rx("新建桌面") })).toHaveCount(1);
 });
+
+test("opens an architecture delivery, submits its versioned form and renders a fallback", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  await install(page, seededStore());
+  let status = "draft";
+  const card = (id: string, version: number, component: string, summary: string) => ({
+    schema_version: version, component, summary,
+    evidence: { kind: "architecture_preview", resource_id: "ctx-1", id },
+    status, revision: status === "draft" ? 2 : 3, expires_at: "2099-01-01T00:00:00Z",
+  });
+  const known = () => card("ready", 1, "form", "Versioned draft");
+  const fallback = () => card("later", 2, "future", "未来版本的交付摘要");
+  await page.route("**/api/v1/work-contexts/ctx-1/architecture/deliveries", (route) => route.fulfill({ json: [known(), fallback()] }));
+  await page.route("**/api/v1/work-contexts/ctx-1/architecture/previews/*", (route) => {
+    const delivery = route.request().url().endsWith("/ready") ? known() : fallback();
+    return route.fulfill({ json: {
+      preview_id: delivery.evidence.id, preview_status: status, base_revision: 2,
+      expires_at: delivery.expires_at, delivery,
+      architecture: { revision: 2, nodes: [{ id: "api", name: "Delivery API", kind: "service" }] },
+    } });
+  });
+  await page.route("**/api/v1/work-contexts/ctx-1/architecture/commit", (route) => {
+    expect(route.request().postDataJSON()).toMatchObject({
+      preview_id: "ready", delivery_schema_version: 1, if_revision: 2,
+    });
+    status = "committed";
+    return route.fulfill({ json: { architecture: { revision: 3, nodes: [] } } });
+  });
+  await openSection(page, "概览");
+  const buttons = boards(page).getByRole("button", { name: "打开架构草稿" });
+  await buttons.first().click();
+  const dialog = page.getByRole("dialog", { name: "架构草稿" });
+  await expect(dialog.getByText("Delivery API")).toBeVisible();
+  await dialog.getByRole("combobox").click();
+  await page.getByText("发布草稿", { exact: true }).last().click();
+  await dialog.getByRole("button", { name: "发布草稿" }).click();
+  await expect(dialog.getByRole("button", { name: "撤回发布" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await buttons.last().click();
+  await expect(dialog.getByText("未来版本的交付摘要")).toBeVisible();
+  await expect(dialog.getByRole("combobox")).toHaveCount(0);
+});
+
+test("triggers a named employee and keeps the same key when retrying delivery", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  await install(page, seededStore());
+  const employee = { id: "reviewer", name: "日常评审员", enabled: true, run_budget: 2 };
+  const runs: Array<{ id: string; status: string; execution?: { session_id: string } }> = [];
+  const keys: string[] = [];
+  await page.route("**/api/v1/work-contexts/ctx-1/employee", (route) => {
+    if (route.request().method() === "PATCH") employee.enabled = route.request().postDataJSON().enabled;
+    return route.fulfill({ json: { employee, runs } });
+  });
+  await page.route("**/api/v1/work-contexts/ctx-1/employee/runs", (route) => {
+    keys.push(route.request().headers()["idempotency-key"] ?? "");
+    if (keys.length === 1) return route.fulfill({ status: 503, json: { error: "重试交付" } });
+    runs.push({ id: "run-1", status: "pending_approval", execution: { session_id: "wc-session-1" } });
+    return route.fulfill({ json: runs[0] });
+  });
+  await openSection(page, "概览");
+  const card = boards(page).locator(".ant-card").filter({ has: page.getByText("日常评审员", { exact: true }) });
+  await card.getByRole("button", { name: "立即运行" }).click();
+  await expect(card.getByText("重试交付")).toBeVisible();
+  await card.getByRole("button", { name: "立即运行" }).click();
+  await expect(card.getByText("等待审批")).toBeVisible();
+  expect(keys).toEqual([expect.stringMatching(/.+/), keys[0]]);
+  await expect(card.getByRole("button", { name: "查看执行对话" })).toBeVisible();
+  await card.getByRole("button", { name: "停用", exact: true }).click();
+  await expect(card.getByRole("button", { name: "立即运行" })).toBeDisabled();
+  await expect(card.getByText("等待审批")).toBeVisible();
+});

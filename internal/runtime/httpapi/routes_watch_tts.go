@@ -80,7 +80,7 @@ func registerWatchTTSRoute(mux *http.ServeMux, api watchAPI, command func(http.H
 				writeError(w, statusForSessionError(err), err)
 				return
 			}
-			text = watchReplySummary(lastAssistantText(snapshot.Messages))
+			text = watchReplySummary(watchReplyBody(snapshot))
 			if text == "" {
 				// Nothing to read back. 404 rather than synthesising silence, so the
 				// watch can show "还没有回复" instead of playing an empty clip.

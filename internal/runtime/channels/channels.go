@@ -16,8 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
+	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/domain/automation"
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
@@ -34,7 +34,6 @@ const (
 	defaultDeliveryRetries = 3
 	defaultDeliveryDelay   = 100 * time.Millisecond
 	maxDeliveryRecords     = 20
-
 
 	StateDisabled   = "disabled"
 	StateStarting   = "starting"
@@ -1178,7 +1177,7 @@ func (m *Manager) RouteInbound(ctx context.Context, inbound InboundMessage, repl
 	envelope.Attachments = append([]message.AttachmentRef{}, inbound.Attachments...)
 	envelope.Metadata = metadataWithRouting(inbound.Metadata, inbound.Routing)
 	submitResult, err := m.backend.Submit(ctx, opened.SessionID, envelope)
-	if err != nil {
+	if err != nil && submitResult == nil {
 		m.SetStatus(inbound.Channel, ChannelStatusUpdate{
 			State:     StateError,
 			LastError: err.Error(),
@@ -1191,7 +1190,10 @@ func (m *Manager) RouteInbound(ctx context.Context, inbound InboundMessage, repl
 	plan := collector.Plan()
 	snapshot, snapErr := m.backend.Snapshot(ctx, opened.SessionID)
 	if snapErr == nil {
-		applyCurrentTurnSnapshot(&plan, snapshot.Messages)
+		applySubmittedDelivery(&plan, submitResult, snapshot)
+	}
+	if err != nil && plan.Status != "error" {
+		plan.Status, plan.Text, plan.Notices = "error", userFacingError(err), nil
 	}
 	if submitResult != nil && submitResult.PendingApproval {
 		plan.Status = "pending_approval"
@@ -1213,9 +1215,9 @@ func (m *Manager) RouteInbound(ctx context.Context, inbound InboundMessage, repl
 		Kind:      automation.DeliveryKindChannel,
 		Channel:   inbound.Channel,
 		SessionID: opened.SessionID,
-	}, plan, func(ctx context.Context, plan ReplyPlan) error {
+	}, plan, imReplySender(func(ctx context.Context, plan ReplyPlan) error {
 		return sendReply(ctx, reply, plan)
-	}); err != nil {
+	})); err != nil {
 		m.SetStatus(inbound.Channel, ChannelStatusUpdate{
 			State:     StateError,
 			LastError: err.Error(),
@@ -1300,9 +1302,9 @@ func (m *Manager) Deliver(ctx context.Context, target automation.DeliveryTarget,
 		if !ok {
 			return fmt.Errorf("channel %s does not support proactive delivery", channelName)
 		}
-		if err := m.deliverWithTracking(ctx, target, plan, func(ctx context.Context, plan ReplyPlan) error {
+		if err := m.deliverWithTracking(ctx, target, plan, imReplySender(func(ctx context.Context, plan ReplyPlan) error {
 			return deliverer.Deliver(ctx, target, plan)
-		}); err != nil {
+		})); err != nil {
 			var deliveryErr *automation.DeliveryError
 			if errors.As(err, &deliveryErr) {
 				return err
@@ -1440,6 +1442,47 @@ func applyCurrentTurnSnapshot(plan *ReplyPlan, messages []protocol.Message) {
 	if artifacts := currentTurnAssistantArtifacts(messages); len(artifacts) > 0 {
 		plan.Artifacts = append([]ReplyArtifact{}, artifacts...)
 	}
+}
+
+func applySubmittedDelivery(plan *ReplyPlan, submitted *rtbackend.SubmitResult, snapshot rtbackend.Snapshot) {
+	if submitted != nil {
+		for _, turn := range snapshot.Turns {
+			if turn.ID != submitted.TurnID || turn.Delivery == nil {
+				continue
+			}
+			plan.Text, plan.Status = turn.Delivery.ReplyText(), turn.Status
+			if turn.Delivery.Failure != "" {
+				plan.Text = turn.Delivery.Failure
+				plan.Notices = nil
+			}
+			plan.Artifacts = deliveryReplyArtifacts(snapshot.Messages, turn.Delivery.AttachmentIDs)
+			return
+		}
+	}
+	applyCurrentTurnSnapshot(plan, snapshot.Messages)
+}
+
+func deliveryReplyArtifacts(messages []protocol.Message, ids []string) []ReplyArtifact {
+	if len(ids) == 0 {
+		return nil
+	}
+	remaining := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		remaining[id] = true
+	}
+	var artifacts []ReplyArtifact
+	for _, msg := range messages {
+		if msg.Role != protocol.RoleAssistant || msg.Metadata == nil {
+			continue
+		}
+		for _, attachment := range msg.Metadata.Attachments {
+			if remaining[attachment.ID] && attachment.Path != "" {
+				artifacts = append(artifacts, ReplyArtifact{Path: attachment.Path, Name: attachment.Name})
+				delete(remaining, attachment.ID)
+			}
+		}
+	}
+	return artifacts
 }
 
 func mergeReplyArtifacts(plan *ReplyPlan, extra []ReplyArtifact) {

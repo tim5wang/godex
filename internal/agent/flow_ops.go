@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/flow"
 	"github.com/tim5wang/godex/internal/platform/idgen"
 )
@@ -48,18 +49,20 @@ type FlowSummaryView struct {
 
 // FlowRunView is the public projection of a FlowRun record.
 type FlowRunView struct {
-	RunID      string         `json:"run_id"`
-	FlowID     string         `json:"flow_id"`
-	Version    string         `json:"version"`
-	Digest     string         `json:"digest"`
-	Status     string         `json:"status"`
-	WorkflowID string         `json:"workflow_id,omitempty"`
-	Inputs     map[string]any `json:"inputs,omitempty"`
-	Outputs    map[string]any `json:"outputs,omitempty"`
-	Error      string         `json:"error,omitempty"`
-	StartedAt  time.Time      `json:"started_at"`
-	UpdatedAt  time.Time      `json:"updated_at"`
-	FinishedAt time.Time      `json:"finished_at,omitempty"`
+	Budget     *protocol.ExecutionBudget `json:"budget,omitempty"`
+	Delivery   protocol.DeliveryRef      `json:"delivery"`
+	RunID      string                    `json:"run_id"`
+	FlowID     string                    `json:"flow_id"`
+	Version    string                    `json:"version"`
+	Digest     string                    `json:"digest"`
+	Status     string                    `json:"status"`
+	WorkflowID string                    `json:"workflow_id,omitempty"`
+	Inputs     map[string]any            `json:"inputs,omitempty"`
+	Outputs    map[string]any            `json:"outputs,omitempty"`
+	Error      string                    `json:"error,omitempty"`
+	StartedAt  time.Time                 `json:"started_at"`
+	UpdatedAt  time.Time                 `json:"updated_at"`
+	FinishedAt time.Time                 `json:"finished_at,omitempty"`
 }
 
 // FlowRunRef identifies an auto-scheduled run for the backend reconciler.
@@ -902,7 +905,8 @@ func flowVersionView(rec flowVersionRecord) FlowVersionView {
 }
 
 func flowRunView(rec flowRunRecord) FlowRunView {
-	return FlowRunView{
+	view := FlowRunView{
+		Delivery:   protocol.DeliveryRef{Kind: "flow_run", ResourceID: rec.FlowID, ID: rec.RunID},
 		RunID:      rec.RunID,
 		FlowID:     rec.FlowID,
 		Version:    rec.Version,
@@ -916,6 +920,13 @@ func flowRunView(rec flowRunRecord) FlowRunView {
 		UpdatedAt:  rec.UpdatedAt,
 		FinishedAt: rec.FinishedAt,
 	}
+	if !rec.RunTimeoutAt.IsZero() && !rec.StartedAt.IsZero() {
+		view.Budget = &protocol.ExecutionBudget{
+			Unit: "milliseconds", Limit: rec.RunTimeoutAt.Sub(rec.StartedAt).Round(time.Second).Milliseconds(),
+			Used: max(0, rec.UpdatedAt.Sub(rec.StartedAt).Milliseconds()),
+		}
+	}
+	return view
 }
 
 // flowSessionID extracts the session id from ctx (empty in headless runs).

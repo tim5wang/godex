@@ -22,6 +22,8 @@ import { InlineEdit } from "./workDesktopInline";
 import { DelegationCard } from "./DelegationCard";
 import { BlueprintView } from "./BlueprintView";
 import { ArchitectureEditorModal } from "./ArchitectureEditorModal";
+import { ArchitectureDeliveries } from "./ArchitectureDeliveries";
+import { WorkEmployee } from "./WorkEmployee";
 import { FoldCard } from "./workDesktopFold";
 import { LinkSessionPicker } from "./LinkSessionPicker";
 import { OverviewPanel } from "./OverviewPanel";
@@ -311,6 +313,7 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
           tr={tr}
           trLabel={trLabel}
         />
+        <ArchitectureDeliveries contextId={contextId!} />
         {/* Lives inside the fold, next to the map it edits: the editor is only meaningful in
             the context of this stream's architecture. */}
         {architectureEditorId === contextId && <ArchitectureEditorModal
@@ -325,6 +328,7 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
           trLabel={trLabel}
         />}
       </FoldCard>
+      <WorkEmployee key={contextId} contextId={contextId!} readOnly={readOnly} />
       <OverviewPanel
         contextId={contextId!}
         background={selected!.background}

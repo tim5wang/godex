@@ -2,6 +2,7 @@ package workcontext
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 // EventDetail is read on demand, not injected wholesale into every chat turn.
 // Checkpoints are resolved to the immutable revision, never the current pointer.
 type EventDetail struct {
+	Delivery *ArchitectureDeliveryCard `json:"delivery,omitempty"`
 	Event
 	Checkpoint   *Checkpoint        `json:"checkpoint,omitempty"`
 	SessionID    string             `json:"session_id,omitempty"`
@@ -70,4 +72,13 @@ func eventPreview(text string) string {
 		return string(runes[:100]) + "…"
 	}
 	return string(runes)
+}
+
+func updateEventDetailTx(ctx context.Context, tx *sql.Tx, tenant, contextID, dedup string, detail EventDetail) error {
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE wc_events SET detail_json=? WHERE tenant_id=? AND context_id=? AND dedup_key=?`, string(raw), tenant, contextID, dedup)
+	return err
 }

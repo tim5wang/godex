@@ -452,6 +452,17 @@ func (s *Session) registerSlashCommands() {
 			command.Write(output)
 		},
 	})
+	s.tui.RegisterCommand(minitui.SlashCommand{
+		Name: "delivery", Description: "Show the saved reply (usage: /delivery [turn-id])",
+		Handler: func(command *minitui.CommandContext) {
+			output, err := s.deliveryCommand(s.requestContext(), s.sessionID, strings.Fields(command.Args))
+			if err != nil {
+				command.WriteError(err.Error())
+				return
+			}
+			command.Write(output)
+		},
+	})
 }
 
 // registerGlobalHotkeys installs the Session's permanent
@@ -1099,6 +1110,13 @@ func (s *Session) dispatchInput(ctx context.Context, sessionID, input string) er
 	// /compact) don't block the input loop, and surface a
 	// "Running /name…" activity chip while it executes.
 	if cmd, ok := commands.Parse(input); ok {
+		if cmd.Name == "delivery" {
+			output, err := s.deliveryCommand(ctx, sessionID, cmd.Args)
+			if err == nil && s.tui != nil {
+				s.tui.WriteString(output)
+			}
+			return err
+		}
 		if cmd.Name == "capabilities" {
 			output, err := s.capabilitiesCommand(ctx, sessionID, cmd.Args)
 			if err == nil && s.tui != nil {

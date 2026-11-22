@@ -49,6 +49,9 @@ func (s *Service) handleWorkCollaboration(ctx context.Context, sessionID string,
 		detail, err := store.PromptState(ctx, scope, id)
 		return true, detail.Resources, err
 	case "resource_put":
+		if input.Resource.Kind == "flow_run" {
+			return true, nil, workcontext.ErrArchitectureDenied
+		}
 		input.Resource.Source = "session://" + sessionID
 		out, err := store.AddResource(ctx, scope, id, input.Resource)
 		return true, out, err

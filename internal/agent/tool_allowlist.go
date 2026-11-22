@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/tim5wang/godex/internal/core/toolfilter"
@@ -58,6 +59,15 @@ func (a *Agent) ApplyToolAllowlist(allowedServers []string, allowedSandbox []str
 		}
 	}
 	a.toolHandler.SetActiveTools(keep...)
+}
+
+// RestrictActiveTools removes tools outside an explicit, already granted set.
+func (a *Agent) RestrictActiveTools(allowed []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	active := a.toolHandler.ActiveToolNames()
+	active = slices.DeleteFunc(active, func(name string) bool { return !slices.Contains(allowed, name) })
+	a.toolHandler.SetActiveToolsExact(active...)
 }
 
 // ApplyToolOverlay merges a business key's override layer onto the current

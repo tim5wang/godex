@@ -7,11 +7,13 @@ package backend
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/tim5wang/godex/internal/agent"
+	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/flow"
 )
 
@@ -383,7 +385,9 @@ func (s *Service) FlowSessionEvents(flowID, sessionID string, afterSequence uint
 	if err != nil {
 		return nil, err
 	}
-	return a.FlowSessionEvents(flowID, sessionID, afterSequence, limit)
+	events, err := a.FlowSessionEvents(flowID, sessionID, afterSequence, limit)
+	projectFlowSessionResults(events)
+	return events, err
 }
 
 // FlowSessionEventPage returns a journal page and the byte offset for its
@@ -398,7 +402,18 @@ func (s *Service) FlowSessionEventPage(
 	if err != nil {
 		return nil, offset, err
 	}
-	return a.FlowSessionEventPage(flowID, sessionID, afterSequence, offset, limit)
+	events, next, err := a.FlowSessionEventPage(flowID, sessionID, afterSequence, offset, limit)
+	projectFlowSessionResults(events)
+	return events, next, err
+}
+
+func projectFlowSessionResults(events []agent.FlowSessionEvent) {
+	for i, event := range events {
+		if event.Type == agent.FlowSessionOutputEventType {
+			events[i].Result = &protocol.DeliveryRef{Kind: "flow_session_output", ResourceID: event.FlowID + "/" + event.SessionID,
+				ID: strconv.FormatUint(event.Sequence, 10)}
+		}
+	}
 }
 
 // CreateFlowRun starts a run: resolves the version, creates the durable

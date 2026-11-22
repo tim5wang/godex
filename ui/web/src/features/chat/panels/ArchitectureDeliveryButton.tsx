@@ -6,6 +6,7 @@ import { applyWorkArchitecturePreview, getWorkArchitecturePreview, workContextQu
 import { formatTimelineTime } from "../../../lib/timelineUtils";
 import type { DeliveryRef } from "../../../lib/typesAgent";
 import { useNodeContextStore } from "../../../store/nodeContext";
+import { UiCardView } from "../../../components/UiCardView";
 
 export function ArchitectureDeliveryButton({ token, delivery }: { token: string | null; delivery: DeliveryRef }) {
   const { t } = useI18n();
@@ -36,23 +37,28 @@ function ArchitectureDeliveryModal({ token, delivery, onClose }: {
   const preview = query.data;
   const apply = useMutation({
     mutationFn: (operation: "commit" | "withdraw") =>
-      applyWorkArchitecturePreview(token, delivery.resource_id, delivery.id, operation),
-    onSuccess: (_result, operation) => {
+      applyWorkArchitecturePreview(token, delivery.resource_id, delivery.id, operation, preview?.delivery?.revision),
+    onSuccess: (result, operation) => {
       queryClient.setQueryData<WorkArchitecturePreview>(previewKey, (current) => current && {
         ...current, preview_status: operation === "commit" ? "committed" : "withdrawn",
+        delivery: current.delivery && { ...current.delivery, revision: result.architecture.revision,
+          status: operation === "commit" ? "committed" : "withdrawn" },
       });
       void queryClient.invalidateQueries({ queryKey: workContextQueryKey(token, nodeId, "detail", delivery.resource_id) });
+      void queryClient.invalidateQueries({ queryKey: workContextQueryKey(token, nodeId, "architecture-deliveries", delivery.resource_id) });
     },
   });
   const status = preview?.preview_status ?? "draft";
   const operation = status === "committed" ? "withdraw" : "commit";
   const canApply = status === "committed" ||
     (status === "draft" && preview && Date.parse(preview.expires_at) > Date.now());
+  const card = preview?.delivery;
+  const knownCard = card?.schema_version === 1 && card.component === "form";
   return (
     <Modal open title={t("chat.capabilities.draftTitle")} onCancel={onClose} footer={null}>
       {query.isFetching ? <Spin /> : query.isError ? (
         <Alert type="error" showIcon message={query.error.message} />
-      ) : preview ? (
+      ) : card && !knownCard ? <Typography.Text>{card.summary}</Typography.Text> : preview ? (
         <>
           <Descriptions size="small" column={1} items={[
             { key: "revision", label: t("chat.capabilities.draftBaseRevision"), children: preview.base_revision },
@@ -80,7 +86,21 @@ function ArchitectureDeliveryModal({ token, delivery, onClose }: {
               </List.Item>
             )}
           />
-          {canApply ? (
+          {canApply && knownCard ? (
+            <UiCardView
+              key={operation}
+              card={{ kind: "form", title: t(`chat.capabilities.confirmDraft.${operation}`), fields: [{
+                name: "decision", type: "select", required: true,
+                label: t("chat.capabilities.draftStatus"),
+                options: [{ label: t(`chat.capabilities.applyDraft.${operation}`), value: operation }],
+              }] }}
+              submitting={apply.isPending}
+              labels={{ cardSubmit: t(`chat.capabilities.applyDraft.${operation}`) }}
+              onSubmitCard={(response) => {
+                if ((JSON.parse(response) as { decision?: string }).decision === operation) apply.mutate(operation);
+              }}
+            />
+          ) : canApply && !card ? (
             <Popconfirm
               title={t(`chat.capabilities.confirmDraft.${operation}`)}
               okText={t(`chat.capabilities.applyDraft.${operation}`)}

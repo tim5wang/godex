@@ -3,6 +3,8 @@ package agent
 import (
 	"fmt"
 	"strings"
+
+	"github.com/tim5wang/godex/internal/contracts/protocol"
 )
 
 func (a *Agent) longTaskViewForState(state workflowState) (longTaskView, error) {
@@ -38,6 +40,9 @@ func (a *Agent) longTaskViewFromSpec(spec longTaskSpec, workflow workflowView) l
 		Completed:     workflow.Completed,
 		Failed:        workflow.Failed,
 		Workflow:      workflow,
+	}
+	if workflow.sessionID != "" {
+		view.Delivery = &protocol.DeliveryRef{Kind: "long_task", ResourceID: workflow.sessionID, ID: spec.WorkflowID}
 	}
 	for _, story := range spec.Stories {
 		node, repairs := latestLongTaskStoryNode(workflow, story.ID)

@@ -671,3 +671,26 @@ func TestRunNowDeliversAnswerNotNarration(t *testing.T) {
 		t.Fatalf("expected the delivered text to be the answer, got %q", got)
 	}
 }
+
+type employeeTickBackend struct {
+	fakeBackend
+	ticks []time.Time
+}
+
+func (b *employeeTickBackend) TickWorkEmployees(_ context.Context, now time.Time) error {
+	b.ticks = append(b.ticks, now)
+	return nil
+}
+
+func TestCronDispatchUsesItsClockForDesktopEmployeeTicks(t *testing.T) {
+	backend := &employeeTickBackend{}
+	service := NewService(Config{Enabled: true}, NewFileStore(t.TempDir()), backend, nil)
+	now := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
+	service.now = func() time.Time { return now }
+	if err := service.dispatchDue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(backend.ticks) != 1 || !backend.ticks[0].Equal(now) || len(backend.locators) != 0 {
+		t.Fatalf("employee scheduling ticks=%v extra cron turns=%v", backend.ticks, backend.locators)
+	}
+}

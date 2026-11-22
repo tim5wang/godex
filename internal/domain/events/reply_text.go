@@ -26,6 +26,7 @@ type ReplyTextAssembler struct {
 	// what makes a following short line a closing note rather than the answer.
 	recording  bool
 	continuing bool
+	delivery   *TurnDelivery
 }
 
 // Observe consumes the runtime events that affect the delivered text.
@@ -34,10 +35,13 @@ func (a *ReplyTextAssembler) Observe(event Event) {
 	defer a.mu.Unlock()
 	switch event.Type {
 	case EventAssistantTextDelta:
+		a.delivery = nil
 		a.streamed.WriteString(replyEventPayload[TextPayload](event).Text)
 	case EventAssistantStreamReset:
+		a.delivery = nil
 		a.streamed.Reset()
 	case EventAssistantMessageComplete:
+		a.delivery = nil
 		a.completed(replyEventPayload[TextPayload](event).Text)
 	case EventRunnerPhaseChanged:
 		if replyEventPayload[RunnerPhasePayload](event).ContinueAnswer {
@@ -47,6 +51,11 @@ func (a *ReplyTextAssembler) Observe(event Event) {
 		payload := replyEventPayload[ToolCallPayload](event)
 		if strings.TrimSpace(payload.Error) == "" && IsLedgerRecordingTool(payload.Name, payload.Input) {
 			a.recording = true
+		}
+	case EventTurnCompleted:
+		payload := replyEventPayload[TurnPayload](event)
+		if payload.Delivery != nil && payload.Delivery.ID != "" {
+			a.delivery = payload.Delivery
 		}
 	}
 }
@@ -93,6 +102,9 @@ func (a *ReplyTextAssembler) completed(text string) {
 func (a *ReplyTextAssembler) Text() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.delivery != nil {
+		return a.delivery.ReplyText()
+	}
 	if a.answer == "" {
 		return strings.TrimSpace(a.streamed.String())
 	}
@@ -114,4 +126,23 @@ func IsLedgerRecordingTool(name string, input map[string]interface{}) bool {
 		return true
 	}
 	return false
+}
+
+// ReplyText returns text that remains useful in clients without a card renderer.
+func (d TurnDelivery) ReplyText() string {
+	if d.Text != "" {
+		return d.Text
+	}
+	if d.Failure != "" {
+		return d.Failure
+	}
+	for _, ref := range d.References {
+		switch ref.Kind {
+		case "architecture_preview":
+			return "Architecture draft saved for review in Work Desktop."
+		case "flow_run":
+			return "Flow run recorded. Open the conversation to review its status."
+		}
+	}
+	return ""
 }

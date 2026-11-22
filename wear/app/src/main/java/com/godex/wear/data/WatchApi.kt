@@ -211,6 +211,10 @@ class WatchApi(
         Request.Builder().url(url("/watch/sessions/$sessionId/messages/$index" + nodeQuery(nodeId))).get()
     }
 
+    suspend fun sessionDeliveryFull(sessionId: String, turnId: String, nodeId: String = ""): WatchHistoryMessageDetail = call {
+        Request.Builder().url(url("/watch/sessions/$sessionId/turns/$turnId/delivery" + nodeQuery(nodeId))).get()
+    }
+
     suspend fun nodes(): List<WatchNode> = call {
         Request.Builder().url(url("/watch/nodes")).get()
     }

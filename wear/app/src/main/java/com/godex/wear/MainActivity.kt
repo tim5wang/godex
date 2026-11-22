@@ -395,10 +395,10 @@ private fun GodexWearRoot(deepLinkSessionId: String = "", deepLinkApprovalKey: S
                         screen = Screen.History
                     },
                     fullText = fullText,
-                    onOpenFullText = { index, fallback ->
+                    onOpenFullText = { index, fallback, turnId ->
                         // index carries where the reply lives; the preview string is
                         // only a fallback for nodes too old to report it.
-                        vm.loadFullText(state.currentSessionId, index, fallback)
+                        vm.loadFullText(state.currentSessionId, index, fallback, turnId)
                     },
                     onCloseFullText = vm::closeFullText,
                 )

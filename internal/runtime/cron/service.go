@@ -394,6 +394,12 @@ func (s *Service) loop(ctx context.Context, done chan struct{}) {
 }
 
 func (s *Service) dispatchDue(ctx context.Context) error {
+	var employeeErr error
+	if employees, ok := s.backend.(interface {
+		TickWorkEmployees(context.Context, time.Time) error
+	}); ok {
+		employeeErr = employees.TickWorkEmployees(ctx, s.now())
+	}
 	jobs, err := s.store.ListJobs()
 	if err != nil {
 		return err
@@ -422,7 +428,7 @@ func (s *Service) dispatchDue(ctx context.Context) error {
 			_, _ = s.runJob(ctx, job, newRunLog(job, startedAt))
 		}(job, now)
 	}
-	return nil
+	return employeeErr
 }
 
 func (s *Service) beginRun(jobID string) bool {

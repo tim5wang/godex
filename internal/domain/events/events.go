@@ -316,11 +316,12 @@ type TurnPayload struct {
 
 // TurnDelivery is the user-facing result of a completed or paused turn.
 type TurnDelivery struct {
-	ID               string   `json:"id"`
-	Text             string   `json:"text,omitempty"`
-	AttachmentIDs    []string `json:"attachment_ids,omitempty"`
-	PendingRequestID string   `json:"pending_request_id,omitempty"`
-	Failure          string   `json:"failure,omitempty"`
+	ID               string                 `json:"id"`
+	Text             string                 `json:"text,omitempty"`
+	AttachmentIDs    []string               `json:"attachment_ids,omitempty"`
+	References       []protocol.DeliveryRef `json:"references,omitempty"`
+	PendingRequestID string                 `json:"pending_request_id,omitempty"`
+	Failure          string                 `json:"failure,omitempty"`
 }
 
 // Broadcaster fans runtime events out to multiple sinks.

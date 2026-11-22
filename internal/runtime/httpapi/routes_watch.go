@@ -1109,7 +1109,12 @@ func watchSessionDetail(snapshot backend.Snapshot) map[string]any {
 	// is not a summary: opening it on a watch showed the first two lines of a
 	// markdown reply, often a heading or the opening of a code fence. This field is
 	// the shaper output, so the detail screen can show a sentence instead.
-	if summary := watchReplySummary(lastAssistantText(snapshot.Messages)); summary != "" {
+	if turn := watchDeliveryTurn(snapshot); turn != nil {
+		out["reply_turn_id"] = turn.ID
+		out["reply_delivery_id"] = turn.Delivery.ID
+		out["reply_status"] = turn.Status
+	}
+	if summary := watchReplySummary(watchReplyBody(snapshot)); summary != "" {
 		out["reply_summary"] = summary
 		// reply_summary is a shaper output — 120 runes by design, because that is
 		// what a two-line wrist slot holds. It is not the reply, so the screen must
@@ -1120,6 +1125,22 @@ func watchSessionDetail(snapshot backend.Snapshot) map[string]any {
 		}
 	}
 	return out
+}
+
+func watchDeliveryTurn(snapshot backend.Snapshot) *backend.TurnRecord {
+	for i := len(snapshot.Turns) - 1; i >= 0; i-- {
+		if snapshot.Turns[i].Delivery != nil {
+			return &snapshot.Turns[i]
+		}
+	}
+	return nil
+}
+
+func watchReplyBody(snapshot backend.Snapshot) string {
+	if turn := watchDeliveryTurn(snapshot); turn != nil {
+		return turn.Delivery.ReplyText()
+	}
+	return lastAssistantText(snapshot.Messages)
 }
 
 // lastAssistantIndex returns the position of the message lastAssistantText read,

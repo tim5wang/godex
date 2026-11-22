@@ -461,10 +461,7 @@ func buildToolAvailabilityPrompt(catalog tools.ToolCatalog) string {
 	}
 	if hasToolExchange {
 		lines = append(lines,
-			"Use tool_exchange with a short query to discover or change bundle state when needed.",
-			"If a listed bundle is clearly needed by name, call tool_exchange with enable_bundles for that bundle directly; use query only when the bundle name is unclear.",
-			"Do not ask tool_exchange for tool schemas; enabled bundle tools appear in the next function list automatically.",
-			"Keep the active tool workspace tidy: use disable_bundles for active bundles that this conversation no longer needs.",
+			"Use tool_exchange to enable named bundles, query unfamiliar capabilities, or disable unused bundles. Newly enabled tools appear in the next request.",
 		)
 	} else {
 		lines = append(lines, "This session's tool set is fixed; capabilities not listed below are not available on demand.")

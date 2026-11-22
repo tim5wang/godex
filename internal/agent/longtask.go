@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/tools"
 )
 
@@ -218,7 +219,15 @@ func (a *Agent) ListLongTasks(sessionIDs ...string) ([]LongTaskView, error) {
 
 // GetLongTask returns one LongTask by workflow id.
 func (a *Agent) GetLongTask(workflowID string) (LongTaskView, error) {
-	return a.longTaskStatus(workflowID)
+	view, err := a.longTaskStatus(workflowID)
+	if err != nil {
+		return view, err
+	}
+	if runs, err := a.workflows.listLongTaskRuns(workflowID); err == nil && len(runs) > 0 {
+		run := runs[len(runs)-1]
+		view.Budget = &protocol.ExecutionBudget{Unit: "iterations", Limit: int64(run.MaxIterations), Used: int64(run.Iterations)}
+	}
+	return view, nil
 }
 
 // CreateLongTask creates a LongTask spec and backing workflow.

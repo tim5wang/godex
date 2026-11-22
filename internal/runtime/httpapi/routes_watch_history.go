@@ -73,6 +73,27 @@ type watchHistoryResponse struct {
 // Read scope: this only reads what the session already holds.
 func registerWatchHistoryRoute(mux *http.ServeMux, api watchAPI, read func(http.Handler) http.Handler) {
 	service := api.service
+	mux.Handle("GET /watch/sessions/{id}/turns/{turnID}/delivery", read(api.proxy.withForwardToNode(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, turnID := r.PathValue("id"), r.PathValue("turnID")
+		if _, err := loadWatchSession(r.Context(), service, id); err != nil {
+			writeError(w, statusForSessionError(err), err)
+			return
+		}
+		turn, err := service.GetTurn(r.Context(), id, turnID)
+		if err != nil || turn.Delivery == nil {
+			writeError(w, http.StatusNotFound, fmt.Errorf("turn delivery not found"))
+			return
+		}
+		text := turn.Delivery.ReplyText()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"session_id": id, "index": -1, "role": protocol.RoleAssistant,
+			"text": truncateRunes(text, watchHistoryFullTextMaxRunes), "timestamp": turn.UpdatedAt,
+			"truncated": len([]rune(text)) > watchHistoryFullTextMaxRunes,
+			"turn_id":   turn.ID, "delivery_id": turn.Delivery.ID, "status": turn.Status,
+			"failure": turn.Delivery.Failure, "pending_request_id": turn.Delivery.PendingRequestID,
+			"attachment_ids": turn.Delivery.AttachmentIDs, "references": turn.Delivery.References,
+		})
+	}))))
 
 	mux.Handle("GET /watch/sessions/{id}/messages", read(api.proxy.withForwardToNode(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sessionID := r.PathValue("id")

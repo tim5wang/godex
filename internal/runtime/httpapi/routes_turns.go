@@ -63,7 +63,15 @@ func registerTurnRoutes(
 			writeError(w, statusForSessionError(err), err)
 			return
 		}
-		writeJSON(w, http.StatusOK, record)
+		writeJSON(w, http.StatusOK, projectSessionTurn(*record))
+	})))
+	mux.Handle("GET /sessions/{id}/turns/{turnID}/flow-deliveries/{runID}", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		run, err := service.GetTurnFlowDelivery(r.Context(), r.PathValue("id"), r.PathValue("turnID"), r.PathValue("runID"))
+		if err != nil {
+			writeError(w, statusForSessionError(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, run)
 	})))
 	mux.Handle("POST /sessions/{id}/turns/{turnID}/capabilities/revoke", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query, err := url.ParseQuery(r.URL.RawQuery)

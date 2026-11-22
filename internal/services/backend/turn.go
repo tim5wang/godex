@@ -783,7 +783,7 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 		runErr = harnessErr
 	}
 	if runErr == nil && worker != nil {
-		runErr = worker.withActiveGrant(ctx, false, nil)
+		runErr = worker.prepareRun(ctx, session)
 	}
 	if runErr == nil {
 		options := agent.RunOptions{

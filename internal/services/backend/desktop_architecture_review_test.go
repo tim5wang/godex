@@ -15,6 +15,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/services/commands"
 	"github.com/tim5wang/godex/internal/toolruntime"
 	"github.com/tim5wang/godex/internal/workerruntime"
@@ -214,6 +215,127 @@ func TestDesktopArchitectureReviewSelectsReadOrParallelWorkers(t *testing.T) {
 			foreign := memory.WithOwner(ctx, memory.Owner{TenantID: "tenant", UserID: "foreign"})
 			if _, err := restored.GetSubagent(foreign, lead, result.Jobs[0].JobID); !errors.Is(err, ErrSessionNotFound) {
 				t.Fatalf("worker delivery leaked to another owner: %v", err)
+			}
+		})
+	}
+}
+
+func TestBoundDesktopReviewRecordsJobsBeforeHumanAcceptance(t *testing.T) {
+	for _, canceled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canceled=%t", canceled), func(t *testing.T) {
+			cfg := newTestConfig(t)
+			started := make(chan struct{}, 2)
+			release := make(chan struct{})
+			defer func() {
+				if release != nil {
+					close(release)
+				}
+			}()
+			gate := release
+			var ledger *taskboard.Ledger
+			var cardID string
+			calls := 0
+			caller := taskCapabilityCaller(func(ctx context.Context, _ protocol.Request) (*protocol.Response, error) {
+				usage, _ := conversation.UsageContextFromContext(ctx)
+				if usage.JobID != "" {
+					started <- struct{}{}
+					<-gate
+					return &protocol.Response{Content: []protocol.Block{protocol.TextBlock("Bound worker evidence.")}}, nil
+				}
+				calls++
+				switch calls {
+				case 1:
+					response := capabilityControlResponse("choose", "select", reviewDesktopArchitecture)
+					return &response, nil
+				case 2:
+					return &protocol.Response{Content: []protocol.Block{protocol.ToolUseBlock("review", reviewDesktopArchitecture,
+						map[string]any{"revision": 1, "groups": []desktopReviewGroup{{NodeIDs: []string{"api"}, Question: "Is API ownership clear?"}}})}}, nil
+				case 3:
+					card, err := ledger.GetCard(cardID)
+					if err != nil {
+						return nil, err
+					}
+					return &protocol.Response{Content: []protocol.Block{protocol.ToolUseBlock("review-card", "taskboard",
+						map[string]any{"action": "move", "card_id": card.ID, "to": taskboard.StatusInReview, "version": card.Version})}}, nil
+				}
+				return &protocol.Response{Content: []protocol.Block{protocol.TextBlock("Review summary ready.")}}, nil
+			})
+			service := trackTestService(cfg, NewService(cfg, agent.NewSharedDependenciesWithCaller(cfg, caller), commands.NewService(cfg)))
+			ctx, desktop, _ := taskCapabilityDesktop(t, service)
+			scope := workcontext.Scope{TenantID: "tenant", OwnerID: "owner"}
+			store, err := service.WorkContexts()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.SaveArchitecture(ctx, scope, desktop.ID, workcontext.Architecture{
+				Nodes: []workcontext.ArchitectureNode{{ID: "api", Name: "API", Kind: "service"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			task, err := service.DelegateWork(ctx, scope, desktop.ID, WorkDelegationInput{
+				RequestID: "review-evidence", Title: "Review the architecture", Acceptance: []string{"Report evidence"}, TemplateID: "minimal",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger, cardID = service.TaskboardLedger(), task.Card.ID
+			executor := NewTaskboardExecutor(service, ledger)
+			plan, err := executor.prepareDesktopDispatch(ctx, task.Card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := executor.executeDispatchPlan(ctx, task.Card, plan, "bound-review", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("bound worker never reached the provider")
+			}
+			var linked taskboard.Execution
+			deadline := time.Now().Add(3 * time.Second)
+			for len(linked.JobIDs) == 0 && time.Now().Before(deadline) {
+				card, _ := ledger.GetCard(cardID)
+				linked, _ = findExecution(card, run.ID)
+				time.Sleep(10 * time.Millisecond)
+			}
+			if len(linked.JobIDs) != 1 {
+				t.Fatalf("child job not linked before waiting: %+v", linked)
+			}
+			if canceled {
+				if _, err := executor.Cancel(ctx, cardID, run.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			close(release)
+			release = nil
+			snapshot := waitForBackendSnapshot(t, service, run.SessionID, func(s Snapshot) bool { return !s.Running })
+			card, err := ledger.GetCard(cardID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			linked, _ = findExecution(card, run.ID)
+			if canceled {
+				if card.Status == taskboard.StatusInReview || linked.Status != taskboard.ExecutionCancelled || linked.DeliveryID != "" {
+					t.Fatalf("late job advanced a canceled execution: %+v", card)
+				}
+				return
+			}
+			delivery := turnRecordByID(snapshot.Turns, run.Host.TurnID).Delivery
+			if card.Status != taskboard.StatusInReview || delivery == nil || linked.DeliveryID != delivery.ID {
+				t.Fatalf("review did not link delivery for acceptance: %+v, %+v", card, delivery)
+			}
+			reopened := newTestService(cfg, &stubCaller{})
+			if _, err := reopened.OpenSessionRef(ctx, SessionRef{SessionID: run.SessionID, OwnerNodeID: service.workArchitectureNode()}); err != nil {
+				t.Fatal(err)
+			}
+			job, err := reopened.GetSubagent(ctx, run.SessionID, linked.JobIDs[0])
+			if err != nil || job.Result != "Bound worker evidence." || job.ParentTurnID != run.Host.TurnID {
+				t.Fatalf("recovered job = %+v, %v", job, err)
+			}
+			if _, err := ledger.CompleteCard(cardID, card.Version, "human", true); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

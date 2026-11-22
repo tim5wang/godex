@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tim5wang/godex/internal/core/memory"
+	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
@@ -93,6 +94,18 @@ func (w *taskboardWorkerTurn) withGrant(ctx context.Context, requireWorker bool,
 	return store.WithDelegatedCard(ctx, scope, w.card.ID, sessionID, w.run.Host.DesktopLinkID, w.run.StartedAt, apply)
 }
 
+func (w *taskboardWorkerTurn) employeeTools() ([]string, error) {
+	revision := w.run.Host.TemplateRevision
+	if revision == "" {
+		return nil, nil
+	}
+	tpl, _, err := w.executor.service.ValidateAgentTemplate(w.card.TemplateID)
+	if err != nil || templates.TemplateRevision(tpl) != revision {
+		return nil, fmt.Errorf("%w: the employee template revision changed", taskboard.ErrInvalidTransition)
+	}
+	return append([]string{"taskboard"}, tpl.Tools...), nil
+}
+
 func (w *taskboardWorkerTurn) withActiveGrant(ctx context.Context, allowCompleted bool, apply func() error) error {
 	return w.withGrant(ctx, true, func() error {
 		card, err := w.executor.ledger.GetCard(w.card.ID)
@@ -104,10 +117,23 @@ func (w *taskboardWorkerTurn) withActiveGrant(ctx context.Context, allowComplete
 			(run.Status != taskboard.ExecutionRunning && !(allowCompleted && run.Status == taskboard.ExecutionCompleted)) {
 			return taskboard.ErrInvalidTransition
 		}
+		if _, err := w.employeeTools(); err != nil {
+			return err
+		}
 		if apply == nil {
 			return nil
 		}
 		return apply()
+	})
+}
+
+func (w *taskboardWorkerTurn) prepareRun(ctx context.Context, session *sessionState) error {
+	return w.withActiveGrant(ctx, false, func() error {
+		allowed, err := w.employeeTools()
+		if allowed != nil {
+			session.agent.RestrictActiveTools(allowed)
+		}
+		return err
 	})
 }
 

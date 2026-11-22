@@ -45,6 +45,16 @@ func (s *Service) ReadWorkArchitecturePreview(ctx context.Context, principal ide
 	return store.ReadArchitecturePreview(ctx, principal, resource, strings.TrimSpace(previewID), s.now())
 }
 
+func (s *Service) WorkArchitectureDeliveries(ctx context.Context, principal identity.Principal, contextID string) ([]workcontext.ArchitectureDeliveryCard, error) {
+	store, err := s.WorkContexts()
+	if err != nil {
+		return nil, err
+	}
+	resource := identity.Resource{NodeID: s.workArchitectureNode(), ID: strings.TrimSpace(contextID),
+		TenantID: principal.TenantID, OwnerID: principal.UserID}
+	return store.ArchitectureDeliveries(ctx, principal, resource, s.now())
+}
+
 func (s *Service) workArchitectureNode() string {
 	s.configMu.RLock()
 	defer s.configMu.RUnlock()

@@ -551,6 +551,7 @@ func cloneTurnRecord(record TurnRecord) TurnRecord {
 	if record.Delivery != nil {
 		delivery := *record.Delivery
 		delivery.AttachmentIDs = slices.Clone(delivery.AttachmentIDs)
+		delivery.References = slices.Clone(delivery.References)
 		cloned.Delivery = &delivery
 	}
 	if record.Capabilities != nil {

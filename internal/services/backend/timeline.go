@@ -220,8 +220,7 @@ func (s *Service) SessionSummary(ctx context.Context, sessionID string) (tools.S
 
 // Timeline returns recent structured runtime events for one session.
 func (s *Service) Timeline(ctx context.Context, sessionID string, limit int) ([]events.Event, error) {
-	_ = ctx
-	session, err := s.requireSession(sessionID)
+	session, err := s.requireSessionFor(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -234,8 +233,7 @@ func (s *Service) Timeline(ctx context.Context, sessionID string, limit int) ([]
 // TimelinePage returns a durable newest-first page sourced from the full
 // session event journal when available.
 func (s *Service) TimelinePage(ctx context.Context, sessionID string, req TimelinePageRequest) (TimelinePage, error) {
-	_ = ctx
-	if _, err := s.requireSession(sessionID); err != nil {
+	if _, err := s.requireSessionFor(ctx, sessionID); err != nil {
 		return TimelinePage{}, err
 	}
 	limit := req.Limit

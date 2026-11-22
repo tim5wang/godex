@@ -42,12 +42,33 @@ func TestArchitectureOperationsPersistReceiptsAndCompensate(t *testing.T) {
 		saved.ExpiresAt != preview.ExpiresAt || len(saved.Architecture.Nodes) != 1 || saved.Architecture.Nodes[0].Name != "new" {
 		t.Fatalf("saved proposal after restart and expiry = %+v, %v", saved, err)
 	}
+	cards, err := store.ArchitectureDeliveries(ctx, actor.Principal, resource, now)
+	if err != nil || len(cards) != 1 || preview.Delivery == nil || cards[0] != *preview.Delivery {
+		t.Fatalf("reopened delivery cards = %+v, %v", cards, err)
+	}
+	foreign := identity.NewPrincipal(scope.TenantID, "foreign-owner", "", identity.KindUser)
+	if _, err := store.ReadArchitecturePreview(ctx, foreign, resource, preview.PreviewID, now); err == nil {
+		t.Fatal("foreign owner read the evidence")
+	}
+	if _, err := store.ArchitectureDeliveries(ctx, foreign, resource, now); err == nil {
+		t.Fatal("foreign owner listed the evidence")
+	}
 	run := func(command ArchitectureCommand) (ArchitectureResult, error) {
 		t.Helper()
 		result, _, err := store.RunArchitecture(ctx, actor, resource, command, now)
 		return result, err
 	}
-	commit := ArchitectureCommand{Action: identity.ArchitectureCommit, PreviewID: preview.PreviewID, IdempotencyKey: "publish"}
+	schema, stale := 2, 0
+	commit := ArchitectureCommand{Action: identity.ArchitectureCommit, PreviewID: preview.PreviewID, IdempotencyKey: "publish",
+		DeliverySchema: &schema, IfRevision: &stale}
+	if _, err := run(commit); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown schema = %v", err)
+	}
+	schema = 1
+	if _, err := run(commit); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale form = %v", err)
+	}
+	commit.IfRevision = &initial.Revision
 	published, err := run(commit)
 	if err != nil || published.Architecture.Revision != 2 || published.Architecture.Nodes[0].Name != "new" {
 		t.Fatalf("publish = %+v, %v", published, err)
@@ -60,7 +81,7 @@ func TestArchitectureOperationsPersistReceiptsAndCompensate(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherCommit := commit
-	otherCommit.PreviewID = other.PreviewID
+	otherCommit.PreviewID, otherCommit.IfRevision = other.PreviewID, &other.BaseRevision
 	if _, err := run(otherCommit); !errors.Is(err, ErrConflict) {
 		t.Fatalf("reused key on another preview: %v", err)
 	}
@@ -77,9 +98,15 @@ func TestArchitectureOperationsPersistReceiptsAndCompensate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	total := 0
-	audited := 0
+	total, audited, replayed := 0, 0, 0
 	for _, event := range detail.Events {
+		if event.Kind == "architecture_delivery" && event.Source == "architecture-preview://"+preview.PreviewID {
+			item, err := store.EventDetail(ctx, scope, desktop.ID, event.ID)
+			if err != nil || item.Delivery == nil || *item.Delivery != *preview.Delivery {
+				t.Fatalf("replayed delivery event = %+v, %v", item, err)
+			}
+			replayed++
+		}
 		if event.Kind == "architecture_saved" {
 			total++
 			eventDetail, err := store.EventDetail(ctx, scope, desktop.ID, event.ID)
@@ -94,6 +121,9 @@ func TestArchitectureOperationsPersistReceiptsAndCompensate(t *testing.T) {
 				audited++
 			}
 		}
+	}
+	if replayed != 1 {
+		t.Fatalf("preview event count = %d", replayed)
 	}
 	if total != 3 || audited != 2 {
 		t.Fatalf("official architecture events = %d, with audit = %d, want 3 and 2", total, audited)

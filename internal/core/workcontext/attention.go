@@ -3,7 +3,6 @@ package workcontext
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"strings"
 	"time"
 )
@@ -71,11 +70,7 @@ func (s *Store) RecordEventIfNew(ctx context.Context, scope Scope, contextID, ki
 		return false, err
 	}
 	if inserted && len(details) > 0 {
-		raw, err := json.Marshal(details[0])
-		if err != nil {
-			return false, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE wc_events SET detail_json=? WHERE tenant_id=? AND context_id=? AND dedup_key=?`, string(raw), tenantID, contextID, dedup); err != nil {
+		if err := updateEventDetailTx(ctx, tx, tenantID, contextID, dedup, details[0]); err != nil {
 			return false, err
 		}
 	}

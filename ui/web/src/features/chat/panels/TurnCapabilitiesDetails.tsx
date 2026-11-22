@@ -6,6 +6,7 @@ import type { Snapshot, TurnCapabilities } from "../../../lib/types";
 import { applyTurnCapabilities } from "../turnCapabilities";
 import { ArchitectureDeliveryButton } from "./ArchitectureDeliveryButton";
 import { DesktopDraftDeliveryButton } from "./DesktopDraftDeliveryButton";
+import { FlowRunDeliveryButton } from "./FlowRunDeliveryButton";
 import { TemplateDraftDeliveryButton } from "./TemplateDraftDeliveryButton";
 
 export function TurnCapabilitiesDetails({
@@ -34,6 +35,7 @@ export function TurnCapabilitiesDetails({
     <TaskCapabilitiesDetails
       capabilities={capabilities}
       token={token}
+      flowDelivery={(id) => <FlowRunDeliveryButton token={token} sessionId={sessionId} turnId={turnId} runId={id} />}
       onRevokeAction={canRevoke ? (action) => revoking.mutateAsync(action) : undefined}
       onRevokeAll={canRevoke ? () => revoking.mutateAsync(undefined) : undefined}
       pending={revoking.isPending}
@@ -45,6 +47,7 @@ export function TurnCapabilitiesDetails({
 export function TaskCapabilitiesDetails({
   capabilities,
   token,
+  flowDelivery,
   onRevokeAction,
   onRevokeAll,
   pending,
@@ -52,6 +55,7 @@ export function TaskCapabilitiesDetails({
 }: {
   capabilities: TurnCapabilities;
   token: string | null;
+  flowDelivery?: (runId: string) => React.ReactNode;
   onRevokeAction?: (action: string) => Promise<unknown>;
   onRevokeAll?: () => Promise<unknown>;
   pending: boolean;
@@ -118,6 +122,7 @@ export function TaskCapabilitiesDetails({
                       <Typography.Text code copyable>{receipt.ref}</Typography.Text>
                     </div>
                   ) : null}
+                  {receipt.delivery?.kind === "flow_run" ? flowDelivery?.(receipt.delivery.id) : null}
                   {receipt.delivery?.kind === "architecture_preview" ? (
                     <ArchitectureDeliveryButton token={token} delivery={receipt.delivery} />
                   ) : null}

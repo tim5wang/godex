@@ -71,6 +71,7 @@ type taskboardDispatchPlan struct {
 	desktopID       string
 	desktopArchived bool
 	template        templates.AgentTemplate
+	employee        bool
 }
 
 func (e *TaskboardExecutor) prepareDispatch(ctx context.Context, card taskboard.Card) (taskboardDispatchPlan, error) {
@@ -225,6 +226,9 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 		// worker can call the model. Queue items can be steered into other turns.
 		hostRef.TurnID = session.nextTurnID(e.service.now())
 		hostRef.DesktopLinkID = workerLinkID
+		if plan.employee {
+			hostRef.TemplateRevision = plan.TemplateRevision
+		}
 		var replay bool
 		execution, replay, err = e.ledger.StartExecutionAtVersion(card.ID, executionID, sessionID, "taskboard", hostRef, plan.Version)
 		if err != nil {

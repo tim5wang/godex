@@ -65,7 +65,7 @@ fun SessionDetailScreen(
      * The preview here is a 120-rune summary or a 140-rune cut, so the text in
      * hand is never the whole reply. Only the node still has it.
      */
-    onOpenFullText: (index: Int, fallback: String) -> Unit = { _, _ -> },
+    onOpenFullText: (index: Int, fallback: String, turnId: String?) -> Unit = { _, _, _ -> },
     onCloseFullText: () -> Unit = {},
 ) {
     val listState = rememberScalingLazyListState()
@@ -130,7 +130,7 @@ private fun FullTextBody(
     speaking: Boolean,
     onSpeak: () -> Unit,
     elapsed: String,
-    onOpenFullText: (index: Int, fallback: String) -> Unit,
+    onOpenFullText: (index: Int, fallback: String, turnId: String?) -> Unit,
     onHistory: () -> Unit,
 ) {
     ScalingLazyColumn(
@@ -208,7 +208,7 @@ private fun FullTextBody(
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onOpenFullText(fullTextIndex, title) },
+                                .clickable { onOpenFullText(fullTextIndex, title, d.replyTurnId) },
                         )
                         // Only offered when there is actually more to see: a
                         // "read full text" hint on a 2-line reply opens a screen
@@ -221,7 +221,7 @@ private fun FullTextBody(
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onOpenFullText(fullTextIndex, title) },
+                                    .clickable { onOpenFullText(fullTextIndex, title, d.replyTurnId) },
                             )
                         }
                         Spacer(Modifier.height(4.dp))

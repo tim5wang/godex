@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/platform/fsutil"
 )
 
@@ -43,6 +44,7 @@ var (
 
 // FlowSessionView is the public snapshot of a long-lived FlowSession.
 type FlowSessionView struct {
+	Delivery               protocol.DeliveryRef         `json:"delivery"`
 	SessionID              string                       `json:"session_id"`
 	FlowID                 string                       `json:"flow_id"`
 	Version                string                       `json:"version"`
@@ -70,6 +72,7 @@ type FlowSessionView struct {
 // FlowSessionExecutionSummary reports the most recently committed event-region
 // execution in the session snapshot.
 type FlowSessionExecutionSummary struct {
+	Budget         *protocol.ExecutionBudget  `json:"budget,omitempty"`
 	Delivery       string                     `json:"delivery"`
 	LaneID         string                     `json:"lane_id,omitempty"`
 	InputSequence  uint64                     `json:"input_sequence,omitempty"`
@@ -141,19 +144,20 @@ type FlowSessionEventInput struct {
 
 // FlowSessionEvent is one durable, ordered event in a FlowSession journal.
 type FlowSessionEvent struct {
-	SessionID      string          `json:"flow_session_id"`
-	FlowID         string          `json:"flow_id"`
-	Version        string          `json:"version"`
-	Digest         string          `json:"digest"`
-	Source         string          `json:"source"`
-	SourceSequence uint64          `json:"source_sequence,omitempty"`
-	Sequence       uint64          `json:"sequence"`
-	StateVersion   uint64          `json:"state_version"`
-	Type           string          `json:"type"`
-	CorrelationID  string          `json:"correlation_id,omitempty"`
-	OccurredAt     time.Time       `json:"occurred_at,omitempty"`
-	ReceivedAt     time.Time       `json:"received_at"`
-	Payload        json.RawMessage `json:"payload"`
+	Result         *protocol.DeliveryRef `json:"result,omitempty"`
+	SessionID      string                `json:"flow_session_id"`
+	FlowID         string                `json:"flow_id"`
+	Version        string                `json:"version"`
+	Digest         string                `json:"digest"`
+	Source         string                `json:"source"`
+	SourceSequence uint64                `json:"source_sequence,omitempty"`
+	Sequence       uint64                `json:"sequence"`
+	StateVersion   uint64                `json:"state_version"`
+	Type           string                `json:"type"`
+	CorrelationID  string                `json:"correlation_id,omitempty"`
+	OccurredAt     time.Time             `json:"occurred_at,omitempty"`
+	ReceivedAt     time.Time             `json:"received_at"`
+	Payload        json.RawMessage       `json:"payload"`
 }
 
 // FlowSessionEventReceipt makes retried source-sequenced event submissions
@@ -1105,6 +1109,7 @@ func flowSessionEventHash(input FlowSessionEventInput) string {
 
 func flowSessionView(rec flowSessionRecord) FlowSessionView {
 	return FlowSessionView{
+		Delivery:               protocol.DeliveryRef{Kind: "flow_session", ResourceID: rec.FlowID, ID: rec.SessionID},
 		SessionID:              rec.SessionID,
 		FlowID:                 rec.FlowID,
 		Version:                rec.Version,
@@ -1133,6 +1138,10 @@ func cloneFlowSessionExecutionSummary(summary *FlowSessionExecutionSummary) *Flo
 		return nil
 	}
 	cloned := *summary
+	if summary.Budget != nil {
+		budget := *summary.Budget
+		cloned.Budget = &budget
+	}
 	cloned.Nodes = append([]FlowSessionNodeExecution{}, summary.Nodes...)
 	return &cloned
 }

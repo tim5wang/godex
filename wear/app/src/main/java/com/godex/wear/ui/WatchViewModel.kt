@@ -845,8 +845,8 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
      * [fallback] is shown if the fetch fails. It is the already-visible cut text,
      * so a network error degrades to today's behaviour instead of an empty screen.
      */
-    fun loadFullText(sessionId: String, index: Int, fallback: String) {
-        if (sessionId.isBlank() || index < 0) {
+    fun loadFullText(sessionId: String, index: Int, fallback: String, turnId: String? = null) {
+        if (sessionId.isBlank() || (index < 0 && turnId.isNullOrBlank())) {
             // No handle (an older node, or a detail response without reply_index):
             // show what we already have rather than nothing.
             _fullText.value = FullText(sessionId, index, fallback)
@@ -854,7 +854,12 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             try {
-                val loaded = api.sessionMessageFull(sessionId, index, nodeId = remoteNodeId())
+                val node = remoteNodeId()
+                val loaded = if (turnId.isNullOrBlank()) {
+                    api.sessionMessageFull(sessionId, index, nodeId = node)
+                } else {
+                    api.sessionDeliveryFull(sessionId, turnId, nodeId = node)
+                }
                 _fullText.value = FullText(
                     sessionId = sessionId,
                     index = index,

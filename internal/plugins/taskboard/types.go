@@ -127,11 +127,12 @@ type HostRef struct {
 	SessionID string `json:"session_id"`
 	TurnID    string `json:"turn_id,omitempty"`
 	// DesktopLinkID identifies the worker grant issued at dispatch.
-	DesktopLinkID string `json:"desktop_link_id,omitempty"`
-	Channel       string `json:"channel,omitempty"`
-	Key           string `json:"key,omitempty"`
-	UserID        string `json:"user_id,omitempty"`
-	ProjectDir    string `json:"project_dir,omitempty"`
+	DesktopLinkID    string `json:"desktop_link_id,omitempty"`
+	TemplateRevision string `json:"template_revision,omitempty"`
+	Channel          string `json:"channel,omitempty"`
+	Key              string `json:"key,omitempty"`
+	UserID           string `json:"user_id,omitempty"`
+	ProjectDir       string `json:"project_dir,omitempty"`
 }
 
 // Execution records one isolated session run of the task.
@@ -146,6 +147,8 @@ type Execution struct {
 	Host *HostRef `json:"host,omitempty"`
 	// DeliveryID refers to the saved delivery of Host.TurnID in Host.SessionID.
 	DeliveryID string `json:"delivery_id,omitempty"`
+	// JobIDs are scoped child jobs accessible through the host session.
+	JobIDs []string `json:"job_ids,omitempty"`
 	// RetryOf references the preceding execution when the worker never accepted it.
 	RetryOf string `json:"retry_of,omitempty"`
 	// JobSessionID is the isolated execution session's own id (recorded

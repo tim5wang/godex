@@ -141,25 +141,25 @@
 
 ### C01 最终交付与事件投影 · M
 
-- [ ] 在 `internal/domain/events`、`backend/turn.go`、`httpapi` 及 Web timeline adapter 添加可持久化的 delivery 记录及兼容投影。先用现有文本、工具、审批、附件和错误事件派生，逐步让 Harness 显式发出完成项。按事件类型和入口权限投影，内部诊断通过单独授权的调试入口读取。
+- [x] 在 `internal/domain/events`、`backend/turn.go`、`httpapi` 及 Web timeline adapter 添加可持久化的 delivery 记录及兼容投影。先用现有文本、工具、审批、附件和错误事件派生，逐步让 Harness 显式发出完成项。按事件类型和入口权限投影，内部诊断通过单独授权的调试入口读取。
 - [x] 把 Cron 和 Heartbeat 的交付文本选择收口到 `internal/domain/events`，两者从同一个事件转译提取正文和记账尾注，复用原有回归用例。
 - [x] GoDex 会话将共享选择结果存入 turn，在完成事件和会话快照发布同一交付 ID。正文保留长度续写，审批与附件保留引用，失败反馈沿用用户侧错误分层。Web 用同一记录呈现和复制正文，旧会话从已有时间线恢复。 `TestSessionRefAndReplaySurviveReload` 覆盖 JSON、SQLite 和续写回合的事件重放。
 - 验收流式、重连和刷新选中同一最终交付，最后一个工具调用或短尾注不会替换正文，老数据还能展示。失败保留具体阻塞和现成产物。B01、A02 通过后开工。回退为现有 timeline 展示，并保留可忽略的扩展事件。
 
 ### R01 性能 fixture 和前缀收敛 · M
 
-- [ ] 以 A03 的捕获和 `agent/context.go`、`system_prompt_dynamic.go`、`cache_stats.go` 为起点，固定 section/schema 顺序，对每次变化标记原因。把按轮变化且语义允许的内容放入动态尾部，减少 Tool/Skill catalog 重复说明。保持 compaction 和模型输入语义。
+- [x] 以 A03 的捕获和 `agent/context.go`、`system_prompt_dynamic.go`、`cache_stats.go` 为起点，固定 section/schema 顺序，对每次变化标记原因。把按轮变化且语义允许的内容放入动态尾部，减少 Tool/Skill catalog 重复说明。保持 compaction 和模型输入语义。
 - 验收 stable fixture 连续 20 轮的稳定前缀相同，重放不改变序列化顺序，角色/工具可用性变化有明确指纹。B03 接入后测 1 次按动作加载与回收。初始目标为有代表性的 fixture 中工具 schema 与 catalog token 合计中位数下降至少 25%，无授权误回归，任务通过率不降。真实缓存 hit rate 按 Provider 单独比较。回退用旧上下文组装器或关闭单项节策略。
 - [x] 首轮收敛把提示中的 bundle 目录缩为名称，详细说明保留在 `tool_exchange`。A03 回环 fixture 增加 20 轮连续前缀断言和工具目录估算。56 个请求的目录中位数由 517 降至 343，schema 与工具目录合计由 6,099 降至 5,925，下降 2.9%。后续按真实模型任务与 Provider 用量继续验证。
 
 ### R02 场景化回复和渠道适配 · M
 
-- [ ] 在 `backend/helpers.go`、`internal/domain/automation`、`runtime/channels`、`runtime/cron`、Wear HTTP 和 Web/TUI 展示处增加 reply policy。先接 Web 与 Wear，再接 IM/TUI/cron。策略包括详略、适用范围、可见媒体和完整内容获取路径。状态反馈与最终交付使用不同的呈现规则。
+- [x] 在 `backend/helpers.go`、`internal/domain/automation`、`runtime/channels`、`runtime/cron`、Wear HTTP 和 Web/TUI 展示处增加 reply policy。先接 Web 与 Wear，再接 IM/TUI/cron。策略包括详略、适用范围、可见媒体和完整内容获取路径。状态反馈与最终交付使用不同的呈现规则。
 - 验收用中文与混合文本 fixture。试行预算 Wear 首屏摘要 120 中文字符、IM 首段 300、Web/TUI 由用户指定或继续展开。超过预算保留摘要与有授权的详情链接，审批、安全提示和错误关键信息完整。用户明确要求详尽时，Web/TUI 可呈现完整正文。A03 后按实机、字符与渠道协议调整。回退以渠道开关恢复旧渲染。
 
 ### C02 结构化交付与桌面交互 · M
 
-- [ ] Web `features/workdesktop` 先将 B04 的架构变更附到一条有版本的交付卡，再试用受限表单或表格。复用内部附件、`ui_card` 及组件。对照 AG-UI 的事件映射与 A2UI 的 schema，适配实现和版本放在展示边缘。
+- [x] Web `features/workdesktop` 先将 B04 的架构变更附到一条有版本的交付卡，再试用受限表单或表格。复用内部附件、`ui_card` 及组件。对照 AG-UI 的事件映射与 A2UI 的 schema，适配实现和版本放在展示边缘。
 - 验收合法组件渲染、未知组件退化为纯文本摘要、读者可从分片事件重放，表单动作检查 scope/schema/revision 并幂等。服务端给出可以访问的证据链接。Web 单测与桌面 Playwright 通过，Wear/IM 用项目内适配 fixture 对照。回退撤下 renderer 注册，保留摘要和附件。
 
 ### C03 单次可恢复委派 · M
@@ -168,7 +168,7 @@
 - [x] 成功交付落入会话后关联到原 execution。任务板 reconcile 可从 JSON 或 SQLite 补写丢失的关联，校验会话拥有者并匹配原回合。取消或失败的执行拒绝覆盖，同卡后来发生的会话回合各自保留交付。工作卡的验收仍走既有流程。
 - [x] 已授权的桌面 lead 可在 B03 选择架构直接读取或 `desktop_architecture_review`。评审沿用本地 durable worker，每轮最多两个并行 Job，每个仅接收选定发布版本的至多八个节点、400 字的评审问题和 12 KB 输入。每个 Job 只有一轮模型请求、最多 512 输出 tokens 和 30 秒预算，以原 turn 及稳定槽位去重。
 - [x] 复验直接起草与并行评审后起草，分别验证 schema 按需披露、工作区和工具隔离、跨 owner 拒绝、重复调用复用、重开找回 Job 和回执。撤销本轮评审会取消其未完成的 Job，发布版本变化会阻止旧评审交付。
-- [ ] 将只读 durable Job 接入已有任务板 execution 引用，贯通 `context → card → execution → job → delivery` 的卡片派工和人工验收。
+- [x] 将只读 durable Job 接入已有任务板 execution 引用，贯通 `context → card → execution → job → delivery` 的卡片派工和人工验收。
 - [x] 为首个预览派工的 worker 保存启动前检查点。对账确认已登记的回合尚未被接受时，关闭该执行并释放卡片供重新预览。新执行通过 `retry_of` 保留来源。已接收记录、在途提交和较新的会话检查点均不会触发此类关闭。缺少可验证的会话检查点时保留原记录。
 - [x] 任务板可取消已接收的执行，涵盖在线回合、等待审批和重启后尚未打开的会话。先关闭指定执行，再向在线回合发停止信号。新预览派工保留 `retry_of`，原回合仅允许在授权有效时显式续跑。
 - [x] worker 移卡和交付写回使用同一桌面授权校验，校验会话链接及归档时间。同一会话解绑重绑、桌面归档后恢复，都不能让先前的执行重新取得权限。取消及撤权保留已有执行历史。
@@ -176,19 +176,32 @@
 
 ### C04 具名数字员工 MVP · M
 
-- [ ] 复用 `core/templates`、WorkContext、 `runtime/cron` 和 C03。持久化员工 ID、拥有者、模板引用、交付位置、可用动作、停用状态和预算。先交付一个已绑定桌面的员工，可手动和受控定时执行同类任务。终态由 C01 交付，卡片人工验收复用现有流程。
+- [x] 复用 `core/templates`、WorkContext、 `runtime/cron` 和 C03。持久化员工 ID、拥有者、模板引用、交付位置、可用动作、停用状态和预算。先交付一个已绑定桌面的员工，可手动和受控定时执行同类任务。终态由 C01 交付，卡片人工验收复用现有流程。
 - 验收两次触发共享身份而各有 run ID，触发幂等，达到预算或停用后不启动新工作，审批后可续跑，平台未授权无法读或触发，消息退回原入口或已配置工作桌面。以 fake 调度器跑 e2e，依赖 C02/C03。回退停止或禁用员工触发，不删除历史与任务。
 
 ### C05 FlowSession 与 LongTask 接收统一交付 · M
 
-- [ ] 先将 `flow_session_runtime.go` 映射到 C01/C03 的执行引用与取消结果，再按同一记录接 LongTask。优先保留各自业务状态与 scheduler。引入公共预算计量和可恢复结果查看。
-- [ ] 将一个版本固定且输入、权限、执行预算可校验的已有 FlowRun 加入 B03 的能力视图，验证 Agent 能按任务调用并用回执继续交付。现有 FlowRun 支持的审批、取消与恢复可从父会话定位。
+- [x] 先将 `flow_session_runtime.go` 映射到 C01/C03 的执行引用与取消结果，再按同一记录接 LongTask。优先保留各自业务状态与 scheduler。引入公共预算计量和可恢复结果查看。
+- [x] 将一个版本固定且输入、权限、执行预算可校验的已有 FlowRun 加入 B03 的能力视图，验证 Agent 能按任务调用并用回执继续交付。现有 FlowRun 支持的审批、取消与恢复可从父会话定位。
 - 验收复用 `TestFlowSessionLLMResultBeforeCheckpointReplaysAfterRestart`、`TestFlowSessionTurnInterruptSkipsOldWorkAndFencesLateResult` 和 `TestFlowSessionServiceSideEffectReplayUsesStableIdempotencyKey`。断线、重复提交、过期 worker 通过，主 Agent 使用持久链接查看子任务证据。回退维持原本调度路径与事件格式。
 
 ### C06 数字员工试点的注意力和并发评估 · M
 
-- [ ] 为 C04 小规模使用记录每个完成任务的人工唤醒次数、审批等待、无进展重复消息、失败恢复率、任务成本与证据可达性。验证资源引用有效、定时触发没有重复工作，有真实需要后再扩 IM、跨节点和 worker 并发。
+- [x] 完成 C04 的离线试点对照。记录人工发起、审批、验收、失败恢复、请求数与证据可达性。验证资源引用和定时去重。真实使用期间继续采集推送、等待时长、计费及失败样本，再评估 IM、跨节点和 worker 并发。
 - 验收至少含手动、定时、审批卡住、预算耗尽、停用五条回放。相对相同任务的工作桌面人工委派流程，以决策/验收完成率和每任务唤醒次数判定。回退关闭对应触发和路由。
+
+### M2 验收索引
+
+| 任务 | 可复验的交付 |
+| --- | --- |
+| C01 / R02 | `TestSessionRefAndReplaySurviveReload` 覆盖两种存储和续答。Wear 通过 turn ID 取同一份正文，IM 首段最多 300 个 Unicode 码点并续发全文，TUI 用 `/delivery` 读取保存结果。普通会话接口呈现用户可见错误，原始 Provider 诊断从受保护的 capture 和日志访问。 |
+| R01 | `TestRuntimeContextBaseline` 保留 20 轮稳定前缀。默认会话按需加载 `task_board` 与 `delivery`，A03 测试的 schema 与目录估算中位数从 6,099 降到 4,516。 |
+| C02 | `TestArchitectureOperationsPersistReceiptsAndCompensate` 验证草稿卡和分片事件重放、证据权限、版本与幂等。Chromium 验证可操作表单及未知组件摘要。 |
+| C03 | `TestBoundDesktopReviewRecordsJobsBeforeHumanAcceptance` 覆盖执行、Job 和交付的引用、重启、取消及人工验收。已有 B03 测试继续覆盖并行、授权撤销和版本变化。 |
+| C04 / C06 | `TestWorkEmployeeManualScheduledApprovalBudgetAndDisable` 和 `TestCronDispatchUsesItsClockForDesktopEmployeeTicks`。真实通知和长期运营数据待使用中采样。 |
+| C05 | `TestDesktopFlowPinsBudgetAndRecoversRunThroughParentTurn` 覆盖按需披露、重复触发、权限、重启及审批。既有 FlowSession 三项重启与取消门禁保持可复验。 |
+
+[M2 测量、接入及试点范围](./godex-refactor-baseline.md#m2-验收)
 
 ## 5. M3 gmem 与跨节点资源
 

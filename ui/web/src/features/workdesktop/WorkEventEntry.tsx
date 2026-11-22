@@ -5,6 +5,7 @@ import { useI18n } from "../../i18n";
 import { useNodeContextStore } from "../../store/nodeContext";
 import { useSettingsStore } from "../../store/settings";
 import { getWorkEvent, workContextQueryKey, type WorkCheckpoint, type WorkEvent } from "../../lib/apiWorkContext";
+import { ArchitectureDeliveryButton } from "../chat/panels/ArchitectureDeliveryButton";
 import { useOpenWorkConversation } from "./useWorkDesktopData";
 import { useWorkDesktopStore, sectionForTarget } from "./workDesktopStore";
 import { formatTimestamp } from "./workDesktopView";
@@ -51,8 +52,12 @@ export function WorkEventEntry({ contextId, event }: { contextId: string; event:
           </>}
           {data?.request && <div><Typography.Text strong>{tr("eventRequest")}</Typography.Text><Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>{data.request}</Typography.Paragraph></div>}
           {data?.result && <div><Typography.Text strong>{tr("eventResult")}</Typography.Text><Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>{data.result}</Typography.Paragraph></div>}
-          {!cp && !data?.request && !data?.result && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tr("eventNoSnapshot")} />}
+          {data?.delivery && <Typography.Paragraph>{data.delivery.summary}</Typography.Paragraph>}
+          {!cp && !data?.request && !data?.result && !data?.delivery && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tr("eventNoSnapshot")} />}
           <Space wrap>
+            {data?.delivery?.schema_version === 1 && data.delivery.component === "form" &&
+              data.delivery.evidence.kind === "architecture_preview" && data.delivery.evidence.resource_id === contextId &&
+              <ArchitectureDeliveryButton token={token || null} delivery={data.delivery.evidence} />}
             {data?.session_id && <Button onClick={() => { void openConversation(data.session_id!); setOpen(false); }}>{tr("openConversation")}</Button>}
             {data?.target && <Button onClick={() => { setSection(sectionForTarget(data.target!)); setOpen(false); }}>{tr("eventOpenTarget")}</Button>}
           </Space>

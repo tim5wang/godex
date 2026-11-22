@@ -328,6 +328,7 @@ type workflowView struct {
 	Appended   []string           `json:"appended,omitempty"`
 	Edges      []workflowEdge     `json:"edges,omitempty"`
 	Wait       *subagentWaitView  `json:"wait,omitempty"`
+	sessionID  string
 	runOutputs map[string]any
 	runError   string
 	runUpdated time.Time
@@ -1667,6 +1668,7 @@ func (a *Agent) finalizeWorkflowRunOutputs(state *workflowState) bool {
 func workflowViewFromState(state workflowState) workflowView {
 	view := workflowView{
 		WorkflowID: state.Summary.ID,
+		sessionID:  state.Summary.SessionID,
 		Status:     state.Summary.Status,
 		Total:      len(state.Nodes),
 		Nodes:      workflowNodeViews(state.Nodes),

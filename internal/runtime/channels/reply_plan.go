@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/tim5wang/godex/internal/domain/automation"
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/platform/textutil"
 	"github.com/tim5wang/godex/internal/tools"
@@ -347,7 +348,7 @@ func sensitivePreviewKey(key string) bool {
 
 type replyCollector struct {
 	mu        sync.Mutex
-	builder   strings.Builder
+	text      events.ReplyTextAssembler
 	notices   []string
 	toolOrder []string
 	tools     map[string]*ReplyTool
@@ -359,12 +360,8 @@ func (c *replyCollector) Emit(event events.Event) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	c.text.Observe(event)
 	switch event.Type {
-	case events.EventAssistantTextDelta:
-		payload, ok := event.Payload.(events.TextPayload)
-		if ok {
-			c.builder.WriteString(payload.Text)
-		}
 	case events.EventWarningRaised, events.EventErrorRaised:
 		payload, ok := event.Payload.(events.NoticePayload)
 		if ok && strings.TrimSpace(payload.Message) != "" {
@@ -438,7 +435,7 @@ func (c *replyCollector) Plan() ReplyPlan {
 	defer c.mu.Unlock()
 
 	plan := ReplyPlan{
-		Text:      strings.TrimSpace(c.builder.String()),
+		Text:      c.text.Text(),
 		Notices:   append([]string{}, c.notices...),
 		Todos:     cloneReplyTodos(c.todos),
 		Artifacts: append([]ReplyArtifact{}, c.artifacts...),
@@ -492,6 +489,28 @@ func sendReply(ctx context.Context, reply ReplySender, plan ReplyPlan) error {
 		return sender.SendReplyPlan(ctx, plan)
 	}
 	return reply.SendText(ctx, plan.RenderText())
+}
+
+// imReplySender retains the first successful send across transport retries.
+func imReplySender(send func(context.Context, ReplyPlan) error) func(context.Context, ReplyPlan) error {
+	headSent := false
+	return func(ctx context.Context, plan ReplyPlan) error {
+		if plan.Status != "completed" || plan.Command != "" {
+			return send(ctx, plan)
+		}
+		head, tail := automation.IMReplyPolicy().SplitReply(plan.Text)
+		if tail == "" {
+			return send(ctx, plan)
+		}
+		if !headSent {
+			plan.Text = head
+			if err := send(ctx, plan); err != nil {
+				return err
+			}
+			headSent = true
+		}
+		return send(ctx, ReplyPlan{Text: tail, Status: plan.Status})
+	}
 }
 
 func strconvItoa(v int) string {

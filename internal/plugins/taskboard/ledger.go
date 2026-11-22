@@ -1097,6 +1097,39 @@ func (l *Ledger) LinkExecutionDelivery(cardID, sessionID, turnID, deliveryID str
 	return nil
 }
 
+// LinkExecutionJob records a child job before its result can be consumed.
+func (l *Ledger) LinkExecutionJob(cardID, executionID, sessionID, turnID, jobID string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	card, err := l.findCardLocked(cardID)
+	if err != nil || card.Deleted {
+		return ErrCardNotFound
+	}
+	for i, run := range card.Executions {
+		if run.ID != executionID || run.SessionID != sessionID || run.Host == nil ||
+			run.Host.SessionID != sessionID || run.Host.TurnID != turnID {
+			continue
+		}
+		if run.Status != ExecutionRunning {
+			return ErrInvalidTransition
+		}
+		if slices.Contains(run.JobIDs, jobID) {
+			return nil
+		}
+		before := *card
+		_, err := l.mutateCard(cardID, card.Version, "taskboard", func(card *Card) error {
+			card.Executions = slices.Clone(card.Executions)
+			card.Executions[i].JobIDs = append(slices.Clone(run.JobIDs), jobID)
+			return nil
+		})
+		if err != nil {
+			*card = before
+		}
+		return err
+	}
+	return ErrCardNotFound
+}
+
 // SetExecutionJobSession records the isolated execution session's own id
 // once the durable subagent materializes it (the id is not available at
 // StartExecution time). Idempotent: writing the same id again does not bump

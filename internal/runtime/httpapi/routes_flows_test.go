@@ -285,6 +285,27 @@ func TestFlowsHumanTaskListAndReply(t *testing.T) {
 	if len(after) != 1 || after[0].Status != "replied" {
 		t.Fatalf("expected task replied, got %+v", after)
 	}
+
+	// The reply also releases a dependent worker. Let it finish writing
+	// its checkpoints before the fixture's temporary state is removed.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		resp, raw = doFlowJSON(t, http.MethodGet, server.URL+"/v1/flow-runs/"+run.RunID+"?flow_id=fl_http_human", nil)
+		var current agent.FlowRunView
+		if err := json.Unmarshal(raw, &current); err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("flow run after reply: %d, %s, %v", resp.StatusCode, raw, err)
+		}
+		if current.Status == "completed" {
+			if current.Delivery != run.Delivery || current.Delivery.ID != run.RunID {
+				t.Fatalf("flow delivery identity changed: %+v to %+v", run.Delivery, current.Delivery)
+			}
+			break
+		}
+		if current.Status == "error" || time.Now().After(deadline) {
+			t.Fatalf("dependent worker did not complete: %+v", current)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestFlowsRunEventsSSE(t *testing.T) {

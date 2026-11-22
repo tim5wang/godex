@@ -114,6 +114,7 @@ export interface WorkEventDetail extends WorkEvent {
   result?: string;
   status?: string;
   target?: string;
+  delivery?: ArchitectureDeliveryCard;
 }
 
 export function getWorkEvent(token: string | null, contextId: string, eventId: string) {
@@ -188,6 +189,17 @@ export interface WorkArchitecturePreview {
   base_revision: number;
   expires_at: string;
   preview_status?: "draft" | "committed" | "withdrawn";
+  delivery?: ArchitectureDeliveryCard;
+}
+
+export interface ArchitectureDeliveryCard {
+  schema_version: number;
+  component: string;
+  summary: string;
+  evidence: { kind: string; resource_id: string; id: string };
+  status: "draft" | "committed" | "withdrawn";
+  revision: number;
+  expires_at: string;
 }
 
 // WorkTodo is a first-class plan item: unlike the free-text checkpoint lists it
@@ -421,10 +433,20 @@ export function getWorkArchitecturePreview(token: string | null, desktopId: stri
   );
 }
 
-export function applyWorkArchitecturePreview(token: string | null, desktopId: string, previewId: string, operation: "commit" | "withdraw") {
+export function listWorkArchitectureDeliveries(token: string | null, id: string) {
+  return request<ArchitectureDeliveryCard[]>(
+    `/v1/work-contexts/${encodeURIComponent(id)}/architecture/deliveries`, { method: "GET" }, token,
+  );
+}
+
+export function applyWorkArchitecturePreview(token: string | null, desktopId: string, previewId: string, operation: "commit" | "withdraw", revision?: number) {
   return request<{ architecture: WorkArchitecture; preview_id: string; replayed?: boolean }>(
     `/v1/work-contexts/${encodeURIComponent(desktopId)}/architecture/${operation}`,
-    { method: "POST", body: JSON.stringify({ preview_id: previewId, idempotency_key: `web-${operation}-${previewId}` }) },
+    { method: "POST", body: JSON.stringify({
+      preview_id: previewId,
+      idempotency_key: `web-${operation}-${previewId}`,
+      ...(revision === undefined ? {} : { delivery_schema_version: 1, if_revision: revision }),
+    }) },
     token,
   );
 }
@@ -788,4 +810,21 @@ export function workContextQueryKey(
   ...parts: (string | undefined)[]
 ) {
   return ["work-context", token ?? "", nodeID ?? "", ...parts] as const;
+}
+
+export interface WorkEmployeeRun {
+  id: string;
+  trigger: string;
+  status: string;
+  card_status?: string;
+  execution?: { session_id: string };
+}
+
+export interface WorkEmployeeView {
+  employee: { id: string; name: string; enabled: boolean; run_budget: number; next_run_at?: string };
+  runs: WorkEmployeeRun[];
+}
+
+export function workEmployeePath(contextId: string) {
+  return `/v1/work-contexts/${encodeURIComponent(contextId)}/employee`;
 }

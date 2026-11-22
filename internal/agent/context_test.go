@@ -785,10 +785,18 @@ func TestBuildContextExposesOnlyActiveToolSchemas(t *testing.T) {
 	wantNames := []string{
 		"attach_file", "bash", "call_mcp_tool", "compress", "edit_file", "find", "glob", "godex_docs", "grep",
 		"history_search", "list_mcp_tools", "ls", "lsp", "memory", "read_file", "skill",
-		"taskboard", "todo_list", "todo_write", "tool_exchange", "ui_card", "web_fetch", "web_search", "write_file",
+		"todo_list", "todo_write", "tool_exchange", "web_fetch", "web_search", "write_file",
 	}
 	if !slices.Equal(gotNames, wantNames) {
 		t.Fatalf("active tool schema set changed.\nwant: %v\ngot:  %v", wantNames, gotNames)
+	}
+	a.ActivateBundles(bundleTaskBoard, bundleDelivery)
+	if !a.toolHandler.IsActive("taskboard") || !a.toolHandler.IsActive("ui_card") {
+		t.Fatal("delivery bundles are not available on demand")
+	}
+	a.toolHandler.DeactivateBundles(bundleTaskBoard, bundleDelivery)
+	if a.toolHandler.IsActive("taskboard") || a.toolHandler.IsActive("ui_card") {
+		t.Fatal("released delivery bundles remained active")
 	}
 }
 
@@ -1109,11 +1117,10 @@ func TestBuildContextIncludesToolAvailabilityPrompt(t *testing.T) {
 	for _, want := range []string{
 		"# Tool Availability",
 		"Only active tools are callable right now.",
-		"Use tool_exchange with a short query to discover or change bundle state when needed.",
+		"Use tool_exchange to enable named bundles, query unfamiliar capabilities, or disable unused bundles.",
 		"Shell is allowed only after a reported fetch failure with a fallback_hint explicitly requiring it",
-		"Keep the active tool workspace tidy: use disable_bundles for active bundles that this conversation no longer needs.",
-		"- Active bundles: always_on [template-pinned], core_code, lsp, mcp, planning, task_board, web",
-		"- Available bundles: background, desktop, external_agents, packages, subagent, team",
+		"- Active bundles: always_on [template-pinned], core_code, lsp, mcp, planning, web",
+		"- Available bundles: background, delivery, desktop, external_agents, packages, subagent, task_board, team",
 	} {
 		if strings.Contains(build.System, want) {
 			t.Fatalf("did not expect tool availability prompt %q in system prompt, got %q", want, build.System)

@@ -60,6 +60,7 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 	id := func(r *http.Request) string { return strings.TrimSpace(r.PathValue("id")) }
 	invalidJSON := func(err error) error { return fmt.Errorf("%w: %v", workcontext.ErrInvalid, err) }
 	registerWorkArchitectureRoutes(handle, service, invalidJSON)
+	registerWorkEmployeeRoutes(handle, service, invalidJSON)
 	registerDesktopDraftRoutes(handle, service)
 	handle("GET /v1/work-contexts", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		return s.List(r.Context(), scope)
@@ -133,6 +134,12 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 		var input workcontext.ResourceInput
 		if err := decodeJSON(r, &input); err != nil {
 			return nil, invalidJSON(err)
+		}
+		if input.Kind == "flow_run" {
+			principal, _ := PrincipalFromContext(r.Context())
+			if !principal.IsHumanOperator() {
+				return nil, workcontext.ErrArchitectureDenied
+			}
 		}
 		return s.AddResource(r.Context(), scope, id(r), input)
 	})

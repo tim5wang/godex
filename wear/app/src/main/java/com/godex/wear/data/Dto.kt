@@ -181,6 +181,7 @@ data class WatchSessionDetail(
     // needs this handle to fetch the real thing. -1 means the node cannot tell
     // us (an older node), in which case the screen keeps showing the summary.
     @SerialName("reply_index") val replyIndex: Int = -1,
+    @SerialName("reply_turn_id") val replyTurnId: String? = null,
     @SerialName("current_tool") val currentTool: String? = null,
     // The recent tool sequence (mockup 05's "what has it been doing"), bounded
     // server-side. Distinct from currentTool, which is only the most recent name.

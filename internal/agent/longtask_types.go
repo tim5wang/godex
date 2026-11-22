@@ -1,6 +1,10 @@
 package agent
 
-import "time"
+import (
+	"time"
+
+	"github.com/tim5wang/godex/internal/contracts/protocol"
+)
 
 const (
 	longTaskSpecFile       = "longtask.json"
@@ -191,24 +195,26 @@ type LongTaskRunSummary struct {
 }
 
 type longTaskView struct {
-	LongTaskID    string              `json:"longtask_id"`
-	WorkflowID    string              `json:"workflow_id"`
-	Project       string              `json:"project,omitempty"`
-	BranchName    string              `json:"branch_name,omitempty"`
-	Description   string              `json:"description,omitempty"`
-	QualityChecks []string            `json:"quality_checks,omitempty"`
-	Status        string              `json:"status"`
-	Total         int                 `json:"total"`
-	Pending       int                 `json:"pending"`
-	Running       int                 `json:"running"`
-	Completed     int                 `json:"completed"`
-	Failed        int                 `json:"failed"`
-	Stories       []LongTaskStoryView `json:"stories"`
-	Workflow      workflowView        `json:"workflow"`
-	Graph         *agentGraphView     `json:"graph,omitempty"`
-	Started       []string            `json:"started,omitempty"`
-	Wait          *subagentWaitView   `json:"wait,omitempty"`
-	Run           *LongTaskRunSummary `json:"run,omitempty"`
+	Budget        *protocol.ExecutionBudget `json:"budget,omitempty"`
+	Delivery      *protocol.DeliveryRef     `json:"delivery,omitempty"`
+	LongTaskID    string                    `json:"longtask_id"`
+	WorkflowID    string                    `json:"workflow_id"`
+	Project       string                    `json:"project,omitempty"`
+	BranchName    string                    `json:"branch_name,omitempty"`
+	Description   string                    `json:"description,omitempty"`
+	QualityChecks []string                  `json:"quality_checks,omitempty"`
+	Status        string                    `json:"status"`
+	Total         int                       `json:"total"`
+	Pending       int                       `json:"pending"`
+	Running       int                       `json:"running"`
+	Completed     int                       `json:"completed"`
+	Failed        int                       `json:"failed"`
+	Stories       []LongTaskStoryView       `json:"stories"`
+	Workflow      workflowView              `json:"workflow"`
+	Graph         *agentGraphView           `json:"graph,omitempty"`
+	Started       []string                  `json:"started,omitempty"`
+	Wait          *subagentWaitView         `json:"wait,omitempty"`
+	Run           *LongTaskRunSummary       `json:"run,omitempty"`
 }
 
 // LongTaskArgs is the public API/CLI input shape for durable LongTask actions.

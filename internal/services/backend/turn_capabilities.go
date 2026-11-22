@@ -67,7 +67,10 @@ func (s *Service) runTurnWithCapabilities(ctx context.Context, session *sessionS
 		}
 		previous = record.Capabilities
 	}
-	scope := s.desktopTaskCapabilities(ctx, session, options.TurnID, options.RuntimeContext, previous)
+	scope := s.boundDesktopReviewScope(ctx, session, options.TurnID)
+	if scope == nil {
+		scope = s.desktopTaskCapabilities(ctx, session, options.TurnID, options.RuntimeContext, previous)
+	}
 	if scope == nil {
 		scope = s.unboundDesktopTaskCapabilities(ctx, session, options.TurnID, options.RuntimeContext.Source)
 	}
@@ -193,6 +196,10 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 	operatorTurn, _ := ctx.Value(templateDraftAuthorityKey{}).(bool)
 	allowTemplateDrafts := previous == nil && operatorTurn && desktopLeadMatches(ctx, store, binding, desktopID, session.id)
 	started, _ := session.getTurnRecord(turnID)
+	var flowPin desktopFlowPin
+	if allowTemplateDrafts {
+		flowPin = desktopFlowBinding(ctx, store, binding, desktopID, resource.NodeID)
+	}
 	authorize := func(runCtx context.Context, name string) bool {
 		usage, _ := conversation.UsageContextFromContext(runCtx)
 		if usage.SessionID != session.id || usage.TurnID != turnID || usage.JobID != "" ||
@@ -201,6 +208,11 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 		}
 		if isDesktopTaskboardAction(name) {
 			return session.agent.AllowsDesktopTaskboardActions() && desktopLeadMatches(runCtx, store, binding, desktopID, session.id)
+		}
+		if name == startDesktopFlow {
+			return flowPin.resourceID != "" &&
+				store.ArchitectureReviewAllowed(runCtx, actor, resource, started.StartedAt, s.now()) &&
+				desktopFlowBinding(runCtx, store, binding, desktopID, resource.NodeID) == flowPin
 		}
 		if name == reviewDesktopArchitecture {
 			return session.agent.AllowsDesktopTaskboardActions() &&
@@ -234,8 +246,12 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 	}
 	extra, version := s.desktopExtraActions(ctx, session, store, binding, desktopID, turnID, resource.NodeID, previous, allowTemplateDrafts, authorize)
 	actions = append(actions, extra...)
+	if flowPin.resourceID != "" {
+		actions = append(actions, s.desktopFlowAction(session, turnID, flowPin, authorize))
+	}
 	scope := toolruntime.NewTaskCapabilities("work_context://"+desktopID, version, "desktop_session_role", desktopTaskCallLimit, authorize, actions...)
 	scope.DiscardResultOnRevocation(reviewDesktopArchitecture)
+	scope.DiscardResultOnRevocation(startDesktopFlow)
 	if uncertainPreview {
 		scope.HoldAction(previewDesktopArchitecture, priorOutcomeUnknown)
 	}

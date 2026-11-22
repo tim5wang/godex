@@ -85,3 +85,16 @@ func TestIsLedgerRecordingTool(t *testing.T) {
 		}
 	}
 }
+
+func TestReplyTextAssemblerPrefersDurableDeliveryAndAcceptsContinuation(t *testing.T) {
+	var reply ReplyTextAssembler
+	reply.Observe(Event{Type: EventAssistantMessageComplete, Payload: TextPayload{Text: "working narration"}})
+	reply.Observe(Event{Type: EventTurnCompleted, Payload: TurnPayload{Delivery: &TurnDelivery{ID: "delivery", Text: "saved result"}}})
+	if got := reply.Text(); got != "saved result" {
+		t.Fatalf("durable reply = %q", got)
+	}
+	reply.Observe(Event{Type: EventAssistantMessageComplete, Payload: TextPayload{Text: "approval continuation"}})
+	if got := reply.Text(); got != "approval continuation" {
+		t.Fatalf("continued reply = %q", got)
+	}
+}

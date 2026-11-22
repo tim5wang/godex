@@ -124,6 +124,10 @@ func registerSessionRoutes(mux *http.ServeMux, service *backend.Service, protect
 			writeError(w, statusForSessionError(err), err)
 			return
 		}
+		for i, turn := range snapshot.Turns {
+			snapshot.Turns[i] = projectSessionTurn(turn)
+		}
+		projectSessionEvents(snapshot.Timeline)
 		writeJSON(w, http.StatusOK, snapshot)
 	})))
 	mux.Handle("GET /sessions/{id}/context-inspector", gated(sessionContextInspectorHandler(service)))
@@ -188,6 +192,7 @@ func registerSessionRoutes(mux *http.ServeMux, service *backend.Service, protect
 			writeError(w, statusForSessionError(err), err)
 			return
 		}
+		projectSessionEvents(items)
 		writeJSON(w, http.StatusOK, items)
 	})))
 	mux.Handle("GET /sessions/{id}/timeline/page", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -226,6 +231,7 @@ func registerSessionRoutes(mux *http.ServeMux, service *backend.Service, protect
 			writeError(w, statusForSessionError(err), err)
 			return
 		}
+		projectSessionEvents(page.Items)
 		writeJSON(w, http.StatusOK, page)
 	})))
 	mux.Handle("GET /sessions/{id}/compactions", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

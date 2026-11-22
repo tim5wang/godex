@@ -211,6 +211,7 @@ export interface TaskboardExecution {
   /** Isolated execution session's own id — the run's messages and timeline
    * live here; primary jump-to-progress target. */
   job_session_id?: string;
+  job_ids?: string[];
   /** Hosting session (jump-to-progress: subagent timeline in that chat). */
   host?: {
     session_id: string;

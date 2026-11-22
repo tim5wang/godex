@@ -44,6 +44,13 @@ func (s *sessionState) recordTurnDelivery(turnID, status, pendingRequestID, text
 			delivery.AttachmentIDs = append(delivery.AttachmentIDs, attachment.ID)
 		}
 	}
+	if capabilities := s.turns[idx].Capabilities; capabilities != nil {
+		for _, receipt := range capabilities.Receipts {
+			if receipt.Status == "completed" && receipt.Delivery.ID != "" && !slices.Contains(delivery.References, receipt.Delivery) {
+				delivery.References = append(delivery.References, receipt.Delivery)
+			}
+		}
+	}
 	if status == "error" && runErr != nil {
 		delivery.Failure = conversation.TurnFailureMessage(runErr)
 	}

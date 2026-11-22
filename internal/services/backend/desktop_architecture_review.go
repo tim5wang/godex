@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tim5wang/godex/internal/contracts/protocol"
+	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/identity"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/automation"
@@ -38,6 +39,32 @@ type desktopReviewJob struct {
 	JobID    string               `json:"job_id"`
 	Status   workerruntime.Status `json:"status"`
 	Findings string               `json:"findings,omitempty"`
+}
+
+func (s *Service) boundDesktopReviewScope(ctx context.Context, session *sessionState, turnID string) *toolruntime.TaskCapabilities {
+	worker := s.boundWorkerRecord(session, turnID)
+	if worker == nil || worker.run.Host.TemplateRevision != "" || session.ownerNodeID != s.workArchitectureNode() ||
+		worker.withActiveGrant(ctx, false, nil) != nil {
+		return nil
+	}
+	store, err := s.WorkContexts()
+	if err != nil {
+		return nil
+	}
+	owner, desktopID, err := store.DelegationBinding(ctx, worker.card.ID)
+	if err != nil || owner.TenantID != session.memoryOwner.TenantID || owner.OwnerID != session.memoryOwner.UserID {
+		return nil
+	}
+	authorize := func(ctx context.Context, _ string) bool {
+		usage, _ := conversation.UsageContextFromContext(ctx)
+		return usage.SessionID == session.id && usage.TurnID == turnID && usage.JobID == "" &&
+			session.ownerNodeID == s.workArchitectureNode() &&
+			worker.withActiveGrant(ctx, false, nil) == nil
+	}
+	scope := toolruntime.NewTaskCapabilities("work_context://"+desktopID, desktopWorkerActionsPolicy, "bound_worker_execution",
+		desktopTaskCallLimit, authorize, s.desktopArchitectureReviewAction(session, desktopID, turnID, authorize))
+	scope.DiscardResultOnRevocation(reviewDesktopArchitecture)
+	return scope
 }
 
 func (s *Service) desktopArchitectureReviewAction(session *sessionState, desktopID, turnID string, authorize func(context.Context, string) bool) toolruntime.Tool {
@@ -100,7 +127,7 @@ func (s *Service) runDesktopArchitectureReview(ctx context.Context, session *ses
 	if err != nil {
 		return toolruntime.ToolResult{}, err
 	}
-	jobs, err := dispatchDesktopReview(ctx, session, requests, check, func() error { _, err := read(); return err })
+	jobs, err := dispatchDesktopReview(ctx, session, s.boundWorkerRecord(session, turnID), requests, check, func() error { _, err := read(); return err })
 	if err != nil {
 		return toolruntime.ToolResult{}, err
 	}
@@ -156,7 +183,7 @@ func desktopArchitectureReviewJobs(sessionID, desktopID, turnID string, architec
 	return requests, nil
 }
 
-func dispatchDesktopReview(ctx context.Context, session *sessionState, requests []workerruntime.JobRequest, check, checkResult func() error) ([]desktopReviewJob, error) {
+func dispatchDesktopReview(ctx context.Context, session *sessionState, worker *taskboardWorkerTurn, requests []workerruntime.JobRequest, check, checkResult func() error) ([]desktopReviewJob, error) {
 	runtime := session.agent.WorkerRuntime()
 	refs := make([]workerruntime.JobRef, 0, len(requests))
 	delivered := false
@@ -177,6 +204,13 @@ func dispatchDesktopReview(ctx context.Context, session *sessionState, requests 
 			return nil, err
 		}
 		refs = append(refs, workerruntime.JobRef{JobID: handle.JobID, WorkerID: handle.WorkerID, SessionID: session.id})
+		if worker != nil {
+			if err := worker.withActiveGrant(ctx, false, func() error {
+				return worker.executor.ledger.LinkExecutionJob(worker.card.ID, worker.run.ID, session.id, req.ParentTurnID, handle.JobID)
+			}); err != nil {
+				return nil, err
+			}
+		}
 		if err := check(); err != nil {
 			return nil, err
 		}

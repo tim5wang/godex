@@ -265,7 +265,7 @@ func (a *Agent) ExecuteFlowSessionWork(ctx context.Context, work *FlowSessionWor
 	var nodeExecutions []FlowSessionNodeExecution
 	state, nodeIDs, branchRoutes, runErr := a.runFlowSessionRegion(ctx, work.record, work.compiled, work.event, &outputs, &nodeExecutions)
 	if runErr != nil {
-		execution := flowSessionExecutionSummary(work.event, flow.SessionDeliveryDurable, startedAt, nodeExecutions, 0, runErr)
+		execution := flowSessionExecutionSummary(work.event, flow.SessionDeliveryDurable, work.deadlineMS, startedAt, nodeExecutions, 0, runErr)
 		execution.LaneID = work.laneID
 		return FlowSessionWorkResult{
 			NodeIDs: nodeIDs, BranchRoutes: branchRoutes,
@@ -273,7 +273,7 @@ func (a *Agent) ExecuteFlowSessionWork(ctx context.Context, work *FlowSessionWor
 			Error:     truncateFlowSessionError(runErr),
 		}, nil
 	}
-	execution := flowSessionExecutionSummary(work.event, flow.SessionDeliveryDurable, startedAt, nodeExecutions, len(outputs), nil)
+	execution := flowSessionExecutionSummary(work.event, flow.SessionDeliveryDurable, work.deadlineMS, startedAt, nodeExecutions, len(outputs), nil)
 	execution.LaneID = work.laneID
 	return FlowSessionWorkResult{
 		State: state, NodeIDs: nodeIDs, BranchRoutes: branchRoutes, Outputs: outputs,
@@ -324,6 +324,7 @@ func (a *Agent) CancelFlowSessionWork(work *FlowSessionWork) (bool, error) {
 	execution := flowSessionExecutionSummary(
 		work.event,
 		flow.SessionDeliveryDurable,
+		work.deadlineMS,
 		now,
 		nil,
 		0,
@@ -354,6 +355,7 @@ func truncateFlowSessionError(err error) string {
 func flowSessionExecutionSummary(
 	event FlowSessionEvent,
 	delivery string,
+	deadlineMS int,
 	startedAt time.Time,
 	nodeExecutions []FlowSessionNodeExecution,
 	outputCount int,
@@ -369,7 +371,7 @@ func flowSessionExecutionSummary(
 	} else if len(nodeExecutions) == 0 {
 		status = "skipped"
 	}
-	return &FlowSessionExecutionSummary{
+	execution := &FlowSessionExecutionSummary{
 		Delivery:       delivery,
 		InputSequence:  event.Sequence,
 		EventType:      event.Type,
@@ -383,6 +385,10 @@ func flowSessionExecutionSummary(
 		Nodes:          append([]FlowSessionNodeExecution{}, nodeExecutions...),
 		OutputCount:    outputCount,
 	}
+	if deadlineMS > 0 {
+		execution.Budget = &protocol.ExecutionBudget{Unit: "milliseconds", Limit: int64(deadlineMS), Used: execution.DurationMS}
+	}
+	return execution
 }
 
 // ProcessFlowSessionSignal runs a volatile latest-wins signal on the same
@@ -437,7 +443,7 @@ func (a *Agent) ProcessFlowSessionSignal(
 		nextState = nil
 		outputs = nil
 	}
-	execution := flowSessionExecutionSummary(event, flow.SessionDeliveryLatestWins, startedAt, nodeExecutions, len(outputs), runErr)
+	execution := flowSessionExecutionSummary(event, flow.SessionDeliveryLatestWins, input.DeadlineMS, startedAt, nodeExecutions, len(outputs), runErr)
 	execution.LaneID = input.LaneID
 	return a.flows.checkpointFlowSessionSignal(
 		rec.FlowID, rec.SessionID, rec.StateVersion, rec.ExecutionGeneration,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -14,8 +15,10 @@ import (
 
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/compress"
+	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/llmcapture"
+	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/domain/automation"
 	"github.com/tim5wang/godex/internal/domain/events"
 )
@@ -241,4 +244,68 @@ func logRuntimeContextBaseline(t *testing.T, turn int, phase string, record *llm
 		t.Fatalf("%s: marshal baseline row: %v", phase, err)
 	}
 	t.Logf("A03_CONTEXT %s", data)
+}
+
+// The opt-in provider comparison uses the same current prompt code and
+// changes only whether the two delivery bundles are active.
+func TestLiveRuntimeContextDeliveryCache(t *testing.T) {
+	id := strings.TrimSpace(os.Getenv("GODEX_M2_CACHE_PROFILE"))
+	if id == "" {
+		t.Skip("set GODEX_M2_CACHE_PROFILE to a configured profile")
+	}
+	manager, err := config.NewManager(config.Options{ProjectDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, ok := manager.Current().ModelProfileByID(id)
+	if !ok || profile.APIKey == "" {
+		t.Fatal("profile is unavailable or has no credentials")
+	}
+	profile.MaxTokens = 256
+	for _, preloaded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("preloaded=%t", preloaded), func(t *testing.T) {
+			cfg := newTestAgent(t, 1_000_000).cfg
+			cfg.DefaultProfileID, cfg.Model, cfg.MaxTokens = id, profile.Model, 256
+			cfg.ModelProfiles = map[string]config.ModelProfileConfig{id: profile}
+			sessionID := fmt.Sprintf("m2-cache-%t-%d", preloaded, time.Now().UnixNano())
+			a := NewForSession(cfg, NewSharedDependencies(cfg), sessionID)
+			a.RegisterTools()
+			a.ApplyTemplate(templates.AgentTemplate{ID: templates.BuiltinDefault, Memory: templates.MemoryNone})
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if err := a.WaitBackground(ctx); err != nil {
+					t.Errorf("drain fixture background work: %v", err)
+				}
+			})
+			if preloaded {
+				a.ActivateBundles(bundleTaskBoard, bundleDelivery)
+			}
+			var usage []events.ModelRequestPayload
+			reply := ""
+			sink := events.SinkFunc(func(event events.Event) {
+				if event.Type == events.EventAssistantMessageComplete {
+					if text, ok := event.Payload.(events.TextPayload); ok {
+						reply = strings.TrimSpace(text.Text)
+					}
+				}
+				if event.Type == events.EventModelRequestCompleted {
+					if model, ok := event.Payload.(events.ModelRequestPayload); ok {
+						usage = append(usage, model)
+					}
+				}
+			})
+			for i := 1; i <= 6; i++ {
+				reply = ""
+				a.AddMessage(fmt.Sprintf("Synthetic cache run %s. Compute %d + 17. Reply with only the number. Do not call tools.", sessionID, i))
+				err := a.RunWithOptions(t.Context(), RunOptions{SessionID: sessionID, TurnID: fmt.Sprintf("turn-%d", i), Sink: sink})
+				if err != nil || len(usage) != i || reply != fmt.Sprint(i+17) {
+					t.Fatalf("turn %d: requests=%d, reply=%q, error=%v", i, len(usage), reply, err)
+				}
+				row := usage[i-1]
+				t.Logf("M2_CACHE provider=%s model=%s preloaded=%t turn=%d uncached=%d read=%d write=%d output=%d",
+					profile.Provider, profile.Model, preloaded, i, row.InputTokens, row.CacheReadTokens, row.CacheWriteTokens, row.OutputTokens)
+			}
+		})
+	}
 }

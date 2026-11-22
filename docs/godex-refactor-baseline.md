@@ -105,6 +105,8 @@ python3 scripts/measure_local_startup.py "$dist_dir/godex-v1.6.0-mac-apple/godex
 
 macOS arm64 以 A03 记录的 831.7 ms 为基准，p95 上限为 914.87 ms。每组包含解包后首次运行。最初 ReAct 候选的换序对照中，两组 p95 分别为 3,843.3 ms 与 839.6 ms，A03 分别为 834.5 ms 与 830.0 ms。另一次连续对照为候选 3,938.3 ms、A03 1,149.4 ms。候选组的后续启动约 67–84 ms。独立 `GODEBUG=inittrace=1` 定位测试中，A03 也出现约 3.89 秒的首次启动，其中首次 Go 初始化日志在约 3.80 秒才出现。候选的一次 1.22 秒启动中，Go 初始化日志在约 1.12 秒才出现。已观测到的主要等待发生在可见的 Go 初始化前。现有证据无法归因到新增依赖或资产。保留全部冷样本，门禁结果仍有波动。
 
+含 MIT 和第三方声明的候选 `34098db556b0` 三次独立解包测得 p95 为 855.6、844.4 和 866.1 ms，均在门槛内。四个平台的归档及 SHA-256 校验通过。
+
 ```sh
 make react-check
 make release DIST_DIR="$dist_dir"

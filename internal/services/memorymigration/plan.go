@@ -23,7 +23,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/workcontext"
 )
 
-const mappingVersion = 1
+const mappingVersion = 2
 
 type Manifest struct {
 	WorkspaceID string          `json:"workspace_id"`
@@ -41,11 +41,21 @@ type PartitionSpec struct {
 	Excluded  bool   `json:"excluded,omitempty"`
 }
 
+// DesktopSnapshot extends the existing desktop detail with optional reviewed
+// identities from the same owner, desktop and frozen revision.
+type DesktopSnapshot struct {
+	Context  workcontext.Context        `json:"context"`
+	Facts    []workcontext.Fact         `json:"facts"`
+	Entities []workcontext.MemoryEntity `json:"memory_entities,omitempty"`
+}
+
 type migrationRecord struct {
 	ID          string `json:"id"`
 	State       string `json:"state"`
 	Kind        store.MemoryKind
 	Body        string
+	Title       string
+	Aliases     []indexedAlias
 	Source      json.RawMessage
 	ValidUntil  time.Time
 	NeedsOrigin *memory.Origin
@@ -265,7 +275,7 @@ func loadMarkdown(ctx context.Context, root *os.Root, part *migrationPartition, 
 			return err
 		}
 		part.Records = append(part.Records, migrationRecord{
-			ID: item.ID, State: state, Kind: kind, Body: item.Content, Source: source,
+			ID: item.ID, State: state, Kind: kind, Body: item.Content, Title: item.Title, Source: source,
 			ValidUntil: item.ExpiresAt, NeedsOrigin: item.Origin,
 		})
 	}
@@ -285,7 +295,7 @@ func loadDesktop(root *os.Root, part *migrationPartition, at time.Time) error {
 		return err
 	}
 	part.Report.SourceHashes = map[string]string{part.Report.Source: hash(raw)}
-	var detail workcontext.Detail
+	var detail DesktopSnapshot
 	if err := json.Unmarshal(raw, &detail); err != nil {
 		return fmt.Errorf("desktop export: %w", err)
 	}
@@ -315,8 +325,12 @@ func loadDesktop(root *os.Root, part *migrationPartition, at time.Time) error {
 		}
 		until, _ := time.Parse(time.RFC3339Nano, fact.ValidUntil)
 		part.Records = append(part.Records, migrationRecord{
-			ID: fact.ID, State: state, Kind: store.KindSemantic, Body: body, Source: source, ValidUntil: until,
+			ID: fact.ID, State: state, Kind: store.KindSemantic, Body: body, Title: fact.Title, Source: source, ValidUntil: until,
 		})
+	}
+	aliases := currentAliases(detail.Entities, part.Facts, at)
+	for i := range part.Records {
+		part.Records[i].Aliases = aliases[part.Records[i].ID]
 	}
 	return nil
 }

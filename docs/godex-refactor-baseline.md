@@ -261,3 +261,31 @@ GOWORK=off go test -mod=readonly -tags=gmem_probe ./examples/memory-recall-eval 
 词法差异可复现。冻结集的 PostgreSQL VACUUM 无答案查询返回了两条无关结果，`apply_memory_verification` 原子回写查询漏掉目标条目。gmem 分词会把下划线标识符拆开，并把正文的 CamelCase 标识符保留为一个词。现有测试目录 `entity-corpus.json` 的 10 条查询中，桌面 Recall@5 从 1.0000 降到 0.5714。只存在于目录的 `memory_registry`、`find_references` 和“记忆台账”在 G02 正文投影中缺少对应词条。当前候选采用 gmem 的 bigram OR 匹配和 BM25，没有现有的桌面目录展开。
 
 `quality_passed` 按入口和切分记录门槛。冻结 holdout 要求 Recall@5 与无答案准确率为 1、精确率至少为 16/17，MRR 至少维持 G01 的桌面 31/32、个人 1；会话使用个人阈值。另要求隔离、来源和状态检查通过。公开固定版本与本地修复均未达到冻结集质量门槛。G03 此轮完成离线评测，G04 切写仍需候选排名、无答案判断与目录证据投影通过复验。
+
+### G03 召回改进复验
+
+gmem 本地 `bc8c667` 在词法通道验证候选的查询证据，再按候选预算返回。普通词片段需要足够的不同词证据和同查询相对相关性，显式标识符要求对应的整体匹配。查询侧兼容旧索引中的 CamelCase 和 snake_case 两种写法，同时保留完整路径与标点边界。两种标识符的词片段、大小写转换和扩展都在词法通道内处理，继续使用现有 FTS 数据格式。
+
+G02 映射 v2 将标题和审阅过的别名放入词法文档，原正文和版本仍由 G02 的记忆及来源 episode 保留。桌面详情 JSON 可附带同一个冻结副本内的 `memory_entities` 数组，数据由该 owner 的实体目录导出。只有当前 fact 版本和适用范围核对通过的别名进入索引，歧义名称按同一桌面分区排除。episode 保留实际索引的别名、实体 ID 与版本。新增索引字段进入映射摘要，v2 产物按新的 hash 单独发布。
+
+在相同的冻结主语料上，用 G01 临时 workspace 链接 gmem `bc8c667` 后，个人、会话和桌面各 20 条 holdout 查询都满足冻结门槛。隔离命中、证据错误和模型调用均为 0。以下数值是本次本机对照，旧值来自上一节的本地 gmem 基线。
+
+| 指标 | `7be8d2c` + 投影 v1 | `bc8c667` + 投影 v2 |
+| --- | ---: | ---: |
+| 主语料 holdout Recall@5 | 93.75% | 100% |
+| 主语料 holdout 精确率 | 28.30% | 94.12% |
+| 主语料 holdout MRR | 0.9375 | 1.0000 |
+| 主语料 holdout 无答案准确率 | 75% | 100% |
+| 桌面别名集 Recall@5 | 57.14% | 92.86% |
+| 桌面别名集精确率 | 71.43% | 100% |
+
+主语料全量 Recall@5 为 98.44%，开发集的 macOS OCR 查询仍缺一条补充证据。别名集的四个目录别名均恢复召回，歧义和外桌面别名仍为空。剩余漏召回是有来源的一跳子模块。多轮语料三项准确性指标均为 100%。意图语料 Recall@5 和无答案准确率均为 100%，桌面精确率为 68.18%，说明同主题的不同任务意图与近重复证据仍需区分。下一轮按同适用范围和源版本投影目录关系，并在截断前对查询意图及近重复结果做配对验证。
+
+```sh
+g03_workspace=$(mktemp -d)
+GOWORK="$g03_workspace/go.work" go work init "$PWD" "$PWD/../gmem"
+GOWORK="$g03_workspace/go.work" go run -tags=gmem_probe ./examples/memory-recall-eval -gmem-shadow
+GOWORK="$g03_workspace/go.work" go run -tags=gmem_probe ./examples/memory-recall-eval -gmem-shadow -corpus examples/memory-recall-eval/testdata/entity-corpus.json
+```
+
+线上依赖以公开版本固定。本地 gmem 修改通过临时 workspace 交叉复验。

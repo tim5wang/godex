@@ -73,7 +73,16 @@ func evaluateShadow(ctx context.Context, fixture evaluationFixture, out *report)
 		for _, f := range rows {
 			facts[f.ID] = shadowSource{ID: f.ID, Source: f.Source, Version: f.Version, Scope: f.Scope, Status: f.Status}
 		}
-		if err := writeFixtureJSON(filepath.Join(source, desktop.ID+".json"), workcontext.Detail{Context: desktop, Facts: rows}); err != nil {
+		detail := memorymigration.DesktopSnapshot{Context: desktop, Facts: rows}
+		for cursor := 0; cursor >= 0; {
+			page, err := fixture.Desktop.ListMemoryEntities(ctx, fixture.Scope, desktop.ID, "", cursor, 100)
+			if err != nil {
+				return err
+			}
+			detail.Entities = append(detail.Entities, page.Items...)
+			cursor = page.NextCursor
+		}
+		if err := writeFixtureJSON(filepath.Join(source, desktop.ID+".json"), detail); err != nil {
 			return err
 		}
 	}

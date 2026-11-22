@@ -167,10 +167,11 @@ func writePartition(ctx context.Context, file string, at time.Time, part migrati
 				return err
 			}
 			payload, err := json.Marshal(struct {
-				Status string          `json:"status"`
-				Source json.RawMessage `json:"source"`
-				Body   string          `json:"body"`
-			}{record.State, record.Source, record.Body})
+				Status  string          `json:"status"`
+				Source  json.RawMessage `json:"source"`
+				Body    string          `json:"body"`
+				Aliases []indexedAlias  `json:"search_aliases,omitempty"`
+			}{record.State, record.Source, record.Body, record.Aliases})
 			if err != nil {
 				return err
 			}
@@ -194,12 +195,24 @@ func writePartition(ctx context.Context, file string, at time.Time, part migrati
 					invalid++
 				}
 			}
-			_, err = writer.PutMemory(txCtx, store.Memory{
+			written, err := writer.PutMemory(txCtx, store.Memory{
 				ID: id, Scope: part.Report.Scope, Kind: record.Kind, Content: record.Body,
 				TValid: at.Unix(), TCreated: at.Unix(), TInvalid: invalid, SourceEpisode: episode.ID,
 			})
 			if err != nil {
 				return err
+			}
+			if record.Title != "" || len(record.Aliases) > 0 {
+				text := []string{record.Title, record.Body}
+				for _, alias := range record.Aliases {
+					text = append(text, alias.Name)
+				}
+				document := store.Document{
+					ID: written.ID, Version: written.Version, Scope: part.Report.Scope, Text: strings.Join(text, "\n"),
+				}
+				if err := ports.Lexical.Index(txCtx, []store.Document{document}); err != nil {
+					return err
+				}
 			}
 		}
 		return tx.PutEpisode(txCtx, store.Episode{

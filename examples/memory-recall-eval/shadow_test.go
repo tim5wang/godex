@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -57,6 +58,22 @@ func TestShadowEvaluationPreservesEvidenceAndIsolation(t *testing.T) {
 			}
 			if test.name == "frozen" && r.CorpusSHA != g01CorpusSHA {
 				t.Fatal("frozen G01 corpus changed")
+			}
+			if test.name == "aliases" {
+				for _, row := range r.Results["desktop/gmem"] {
+					switch row.Query {
+					case "记忆台账", "memory_registry", "find_references", "查找引用入口":
+						for _, id := range row.Expected {
+							if !slices.Contains(row.Retrieved, id) {
+								t.Errorf("reviewed alias %q missed %q: %v", row.Query, id, row.Retrieved)
+							}
+						}
+					case "common_tool", "private_remote_alias":
+						if len(row.Retrieved) != 0 {
+							t.Errorf("ambiguous or foreign alias %q returned %v", row.Query, row.Retrieved)
+						}
+					}
+				}
 			}
 		})
 	}

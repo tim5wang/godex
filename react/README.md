@@ -8,4 +8,4 @@ Run the [minimal calculator](../examples/react-minimal/main.go) from this checko
 
 Snapshot version 1 is the prototype format. Its message and tool shapes are scoped to the embedding API. GoDex's persisted sessions and Harness checkpoints have their own compatibility contracts. Pin the GoDex revision when embedding during the pilot.
 
-The external consumer dependency check covers the Go standard library and the GoDex packages used for the loop, message contracts, and bounded context. The Go runtime and standard library are distributed under the Go project license. [Go license](https://go.dev/LICENSE)
+The standalone package follows the GoDex MIT license. The external consumer dependency check covers the Go standard library and the GoDex packages used for the loop, message contracts, and bounded context. [GoDex license](../LICENSE) · [Go license](./LICENSE-go)

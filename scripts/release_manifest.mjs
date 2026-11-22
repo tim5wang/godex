@@ -28,6 +28,10 @@ const a03BinaryBytes = {
 const maxBinaryGrowthPercent = 5;
 const maxExtractBytes = 256 * 1024 * 1024;
 
+function distributionFiles(binary) {
+  return [binary, "LICENSE", "README.md", "THIRD_PARTY_NOTICES.txt"].sort();
+}
+
 function parseOptions(args) {
   const options = {};
   for (let index = 0; index < args.length; index += 1) {
@@ -85,7 +89,7 @@ function createPackageManifest(options) {
     throw new Error(`Unexpected binary ${binary} for platform ${platform}`);
   }
 
-  const files = [binary, "README.md"].sort().map((relativePath) => {
+  const files = distributionFiles(binary).map((relativePath) => {
     const absolutePath = path.join(stageDir, relativePath);
     const data = readFileSync(absolutePath);
     return {
@@ -132,15 +136,9 @@ function verifyArchive(archivePath, expectedMetadata, smokePlatform) {
     throw new Error(`${packageName}: unsupported platform ${manifest.platform}`);
   }
   const binaryName = expectedPlatforms[manifest.platform];
-  const fileNames = manifest.files.map((file) => file.path);
-  if (
-    new Set(fileNames).size !== fileNames.length ||
-    fileNames.some((name) => path.basename(name) !== name) ||
-    !fileNames.includes("README.md") ||
-    !fileNames.includes(binaryName) ||
-    fileNames.length !== 2
-  ) {
-    throw new Error(`${packageName}: manifest must contain its binary and README.md only`);
+  const fileNames = manifest.files.map((file) => file.path).sort();
+  if (JSON.stringify(fileNames) !== JSON.stringify(distributionFiles(binaryName))) {
+    throw new Error(`${packageName}: manifest must list the binary, README, LICENSE and dependency notices`);
   }
 
   const expectedFiles = [...manifest.files.map((file) => `${packageName}/${file.path}`), manifestPath].sort();

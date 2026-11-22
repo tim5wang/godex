@@ -2,6 +2,8 @@
 
 # GoDex
 
+GoDex 采用 MIT 许可证。[许可证](LICENSE)
+
 <p align="center">
   <img src="ui/web/public/brand/godex-icon.jpg" alt="GoDex icon" width="160" />
 </p>

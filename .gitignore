@@ -36,6 +36,7 @@ docs/.vitepress/dist/
 # ignore files that changed erery time we build the ui
 internal/uiassets/embedded_dist/assets
 internal/uiassets/embedded_dist/index.html
+internal/uiassets/embedded_dist/.vite/licenses.json
 godex-linux-amd64
 
 # Playwright e2e test artifacts

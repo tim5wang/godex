@@ -8,6 +8,8 @@
 
 GoDex is a local-first AI agent workspace. It connects CLI, TUI, Web, HTTP API, Feishu, Weixin, and other entry points to the same backend so chat, tool execution, file attachments, long-term memory, subagents, approvals, and run audits share one session runtime.
 
+GoDex is licensed under the MIT License. [License](LICENSE)
+
 ## Screenshots
 
 ### tui

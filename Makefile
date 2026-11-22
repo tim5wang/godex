@@ -35,7 +35,7 @@ web-bundle-check:
 web-clean:
 	rm -rf ui/web/dist
 	rm -rf internal/uiassets/embedded_dist/assets
-	rm -f internal/uiassets/embedded_dist/index.html
+	rm -f internal/uiassets/embedded_dist/index.html internal/uiassets/embedded_dist/.vite/licenses.json
 
 ## docs-dev: Run the VitePress documentation site locally
 docs-dev:
@@ -141,7 +141,8 @@ release: release-clean react-check web
 		mkdir -p "$$stage"; \
 		echo "[release] build $$platform ($$goos/$$goarch)"; \
 		CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build -trimpath -ldflags "$(LDFLAGS)" -o "$$stage/$(APP)$$ext" ./cmd/godex; \
-		cp README.md "$$stage/"; \
+		cp README.md LICENSE "$$stage/"; \
+		CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch node scripts/release_notices.mjs "$$stage/THIRD_PARTY_NOTICES.txt"; \
 		node scripts/release_manifest.mjs package \
 			--stage-dir "$$stage" \
 			--app "$(APP)" \

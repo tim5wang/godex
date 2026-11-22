@@ -9,6 +9,7 @@ export default defineConfig({
   build: {
     outDir: '../../internal/uiassets/embedded_dist',
     emptyOutDir: true,
+    license: { fileName: ".vite/licenses.json" },
     rollupOptions: {
       output: {
         manualChunks(id) {

@@ -1,6 +1,7 @@
 package taskboard
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -25,7 +26,8 @@ type CardScope struct {
 	// Delegated reports whether this desktop delegated cardID. A callback rather
 	// than a snapshot: a card delegated later in the same conversation must become
 	// visible immediately, without remounting the tool.
-	Delegated func(cardID string) bool
+	Delegated   func(cardID string) bool
+	CheckAction func(context.Context, string) error
 }
 
 // allows reports whether this desktop may act on cardID.
@@ -69,6 +71,9 @@ func (s *CardScope) scopeAllowsAction(action string) error {
 	}
 	if action == actionReconcile {
 		return fmt.Errorf("taskboard: reconcile sweeps the whole board and is not available from a work desktop (%s); use observe on one of its delegated cards", strings.TrimSpace(s.Desktop))
+	}
+	if action == actionStatus || action == actionCreate {
+		return fmt.Errorf("taskboard: action %s requires the full board; use the current desktop's delegation tools", action)
 	}
 	return nil
 }

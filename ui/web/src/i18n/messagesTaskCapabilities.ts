@@ -41,6 +41,9 @@ export const taskCapabilitiesEn = {
     desktop_architecture_read: "Read architecture",
     desktop_architecture_preview: "Preview architecture draft",
     create_desktop_draft: "Prepare a desktop draft",
+    desktop_card_read: "Read a desktop card",
+    desktop_delegation_preview: "Preview card dispatch",
+    desktop_delegation_start: "Start card execution",
   },
   sources: { desktop_session_role: "Desktop session role", job_tool_policy: "Job tool policy", unbound_desktop_session: "Unbound desktop session" },
   states: {
@@ -103,6 +106,9 @@ export const taskCapabilitiesZh = {
     desktop_architecture_read: "读取架构",
     desktop_architecture_preview: "预览架构草稿",
     create_desktop_draft: "准备桌面草稿",
+    desktop_card_read: "读取桌面卡片",
+    desktop_delegation_preview: "预览卡片派工",
+    desktop_delegation_start: "启动卡片执行",
   },
   sources: { desktop_session_role: "桌面对话角色", job_tool_policy: "子任务工具策略", unbound_desktop_session: "未关联的桌面会话" },
   states: {

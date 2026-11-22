@@ -1,9 +1,20 @@
 package agent
 
 import (
+	"slices"
+
+	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/tools"
 )
+
+// AllowsDesktopTaskboardActions reports the template's taskboard opt-in. The
+// host still checks the desktop binding, lead role and resource on each call.
+func (a *Agent) AllowsDesktopTaskboardActions() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.templateID == templates.BuiltinWorkDesk && slices.Contains(a.templateToolBaseline, "taskboard")
+}
 
 // DeactivateTaskboard removes the taskboard tool from this session's active set.
 //

@@ -147,7 +147,7 @@ func architecturePreviewDelivery(desktopID, previewID string) protocol.DeliveryR
 
 // qualifyLegacyDesktopReceipts only interprets IDs issued by the desktop preview policy.
 func qualifyLegacyDesktopReceipts(summary *toolruntime.TaskCapabilitySummary) {
-	if summary.PolicyVersion != "desktop-architecture/v1" || summary.Authorization != "desktop_session_role" {
+	if summary.PolicyVersion != desktopArchitecturePolicy || summary.Authorization != "desktop_session_role" {
 		return
 	}
 	id, ok := strings.CutPrefix(summary.Resource, "work_context://")
@@ -172,6 +172,10 @@ func (s *sessionState) architectureTaskActionRevoked(turnID string, action ident
 	default:
 		return false
 	}
+	return s.desktopTaskActionRevoked(turnID, name)
+}
+
+func (s *sessionState) desktopTaskActionRevoked(turnID, name string) bool {
 	record, err := s.getTurnRecord(turnID)
 	if err != nil || record.Capabilities == nil || record.Capabilities.Authorization != "desktop_session_role" {
 		return false

@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/workcontext"
-	"strings"
-
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 )
@@ -50,29 +49,54 @@ func NewTaskboardExecutor(service *Service, ledger *taskboard.Ledger) *Taskboard
 // conversation). Unlike the pre-M3 host dispatch, no other live session is
 // required.
 func (e *TaskboardExecutor) Execute(ctx context.Context, card taskboard.Card) (string, string, error) {
+	plan, err := e.prepareDispatch(ctx, card)
+	if err != nil {
+		return "", "", err
+	}
+	executionID := "exec-" + card.ID + "-" + e.service.now().Format("20060102150405.000")
+	return e.executeDispatchPlan(ctx, card, plan, executionID, false)
+}
+
+type taskboardDispatchPlan struct {
+	CardID           string `json:"card_id"`
+	Version          int    `json:"card_version"`
+	WorkDir          string `json:"work_dir"`
+	TemplateID       string `json:"template_id,omitempty"`
+	TemplateRevision string `json:"template_revision,omitempty"`
+
+	store           *workcontext.Store
+	scope           workcontext.Scope
+	desktopID       string
+	desktopArchived bool
+}
+
+func (e *TaskboardExecutor) prepareDispatch(ctx context.Context, card taskboard.Card) (taskboardDispatchPlan, error) {
 	rootDir := e.cardWorkDir(card)
 	// Resolve ownership from the persisted desktop delegation, not card prose.
 	store, err := e.service.WorkContexts()
 	if err != nil {
-		return "", "", err
+		return taskboardDispatchPlan{}, err
 	}
 	workScope, workID, bindErr := store.DelegationBinding(ctx, card.ID)
+	var archived bool
 	if bindErr != nil && !errors.Is(bindErr, workcontext.ErrNotFound) {
-		return "", "", bindErr
+		return taskboardDispatchPlan{}, bindErr
 	}
 	// Ownership travels with the delegation, so it is checked BEFORE anything reads
 	// desktop state on this card's behalf.
 	if workID != "" {
 		owner := memory.Owner{TenantID: workScope.TenantID, UserID: workScope.OwnerID}
 		if caller, ok := memory.OwnerFromContext(ctx); ok && caller != owner {
-			return "", "", workcontext.ErrNotFound
+			return taskboardDispatchPlan{}, workcontext.ErrNotFound
 		}
 		if card.CreatedBy != workActor(workScope) {
-			return "", "", workcontext.ErrConflict
+			return taskboardDispatchPlan{}, workcontext.ErrConflict
 		}
-		if _, err := store.PromptState(ctx, workScope, workID); err != nil {
-			return "", "", err
+		desktop, err := store.PromptState(ctx, workScope, workID)
+		if err != nil {
+			return taskboardDispatchPlan{}, err
 		}
+		archived = desktop.Context.Status == "archived"
 		ctx = memory.WithOwner(ctx, owner)
 	}
 	// A delegated card with no explicit WorkDir must run where its LEAD conversation
@@ -99,14 +123,29 @@ func (e *TaskboardExecutor) Execute(ctx context.Context, card taskboard.Card) (s
 	// Keep the dispatch conflict gate on the shared execution funnel, including
 	// callers that dispatch through work_context rather than the taskboard tool.
 	if err := e.ledger.PrecheckDispatchConflicts(card); err != nil {
-		return "", "", err
+		return taskboardDispatchPlan{}, err
 	}
 	templateID := strings.TrimSpace(card.TemplateID)
-	executionID := "exec-" + card.ID + "-" + e.service.now().Format("20060102150405.000")
+	var templateRevision string
 	if templateID != "" {
-		if _, _, err := e.service.ValidateAgentTemplate(templateID); err != nil {
-			return "", "", fmt.Errorf("taskboard: agent template %q is unavailable: %w", templateID, err)
+		template, _, err := e.service.ValidateAgentTemplate(templateID)
+		if err != nil {
+			return taskboardDispatchPlan{}, fmt.Errorf("taskboard: agent template %q is unavailable: %w", templateID, err)
 		}
+		templateRevision = taskboardTemplateRevision(template)
+	}
+
+	return taskboardDispatchPlan{
+		CardID: card.ID, Version: card.Version, WorkDir: rootDir, TemplateID: templateID, TemplateRevision: templateRevision,
+		store: store, scope: workScope, desktopID: workID, desktopArchived: archived,
+	}, nil
+}
+
+func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskboard.Card, plan taskboardDispatchPlan, executionID string, previewed bool) (string, string, error) {
+	rootDir, templateID := plan.WorkDir, plan.TemplateID
+	workID, workScope := plan.desktopID, plan.scope
+	if workID != "" {
+		ctx = memory.WithOwner(ctx, memory.Owner{TenantID: workScope.TenantID, UserID: workScope.OwnerID})
 	}
 
 	locator := SessionLocator{
@@ -127,7 +166,7 @@ func (e *TaskboardExecutor) Execute(ctx context.Context, card taskboard.Card) (s
 	}
 	sessionID := opened.SessionID
 	if workID != "" {
-		if _, err := store.LinkSession(ctx, workScope, workID, workcontext.SessionLink{SessionID: sessionID, Topic: card.Title, Role: "worker"}); err != nil {
+		if _, err := plan.store.LinkSession(ctx, workScope, workID, workcontext.SessionLink{SessionID: sessionID, Topic: card.Title, Role: "worker"}); err != nil {
 			return "", "", fmt.Errorf("taskboard: bind execution to work desktop: %w", err)
 		}
 	}
@@ -152,7 +191,18 @@ func (e *TaskboardExecutor) Execute(ctx context.Context, card taskboard.Card) (s
 		Key:        "card-" + card.ID,
 		ProjectDir: rootDir,
 	}
-	if _, err := e.ledger.StartExecution(card.ID, executionID, sessionID, "taskboard", hostRef); err != nil {
+	if previewed {
+		execution, replay, err := e.ledger.StartExecutionAtVersion(card.ID, executionID, sessionID, "taskboard", hostRef, plan.Version)
+		if err != nil {
+			if errors.Is(err, taskboard.ErrPathConflict) {
+				err = taskboard.ErrPathConflict
+			}
+			return "", "", err
+		}
+		if replay {
+			return execution.ID, execution.SessionID, nil
+		}
+	} else if _, err := e.ledger.StartExecution(card.ID, executionID, sessionID, "taskboard", hostRef); err != nil {
 		return "", "", err
 	}
 	envelope := message.NewRuntimeEnvelope(message.SourceBackground, sessionID, "taskboard", executionPrompt(card, rootDir), e.service.now(), map[string]string{

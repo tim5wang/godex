@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -343,6 +344,12 @@ func (l *Ledger) dispatchBlockingCardsLocked() []Card {
 // surface) never triggers it, so a card that did not declare its surface still
 // dispatches (its runtime report, gate 3, is the fallback).
 func (l *Ledger) PrecheckDispatchConflicts(card Card) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.precheckDispatchLocked(card)
+}
+
+func (l *Ledger) precheckDispatchLocked(card Card) error {
 	report := checkPathConflictsAgainst(card, l.dispatchBlockingCardsLocked())
 	if report.HasConflicts() {
 		return &PathConflictError{Report: report}
@@ -438,6 +445,11 @@ func (l *Ledger) GetCard(id string) (Card, error) {
 	defer l.mu.Unlock()
 	for _, card := range l.data.Cards {
 		if card.ID == id {
+			card.Checklist = slices.Clone(card.Checklist)
+			card.Comments = slices.Clone(card.Comments)
+			card.Executions = slices.Clone(card.Executions)
+			card.ObservedPaths = slices.Clone(card.ObservedPaths)
+			card.TouchedPaths = slices.Clone(card.TouchedPaths)
 			return card, nil
 		}
 	}
@@ -980,7 +992,40 @@ func (l *Ledger) SoftDeleteCard(id string, ifVersion int, actor string) (Card, e
 func (l *Ledger) StartExecution(cardID, executionID, sessionID, actor string, host *HostRef) (Card, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.mutateCard(cardID, versionForExecution(l, cardID), actor, func(card *Card) error {
+	return l.startExecutionLocked(cardID, executionID, sessionID, actor, host, versionForExecution(l, cardID))
+}
+
+// StartExecutionAtVersion commits a previewed dispatch or replays its recorded
+// execution. The conflict gate and revision check run under the writer lock.
+func (l *Ledger) StartExecutionAtVersion(cardID, executionID, sessionID, actor string, host *HostRef, version int) (Execution, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	card, err := l.findCardLocked(cardID)
+	if err != nil || card.Deleted {
+		return Execution{}, false, ErrCardNotFound
+	}
+	for _, execution := range card.Executions {
+		if execution.ID == executionID {
+			return execution, true, nil
+		}
+	}
+	if card.Blocked || card.Status == StatusDone || card.Status == StatusInReview {
+		return Execution{}, false, ErrInvalidTransition
+	}
+	if err := l.precheckDispatchLocked(*card); err != nil {
+		return Execution{}, false, err
+	}
+	previous := *card
+	started, err := l.startExecutionLocked(cardID, executionID, sessionID, actor, host, version)
+	if err != nil {
+		*card = previous
+		return Execution{}, false, err
+	}
+	return started.Executions[len(started.Executions)-1], false, nil
+}
+
+func (l *Ledger) startExecutionLocked(cardID, executionID, sessionID, actor string, host *HostRef, version int) (Card, error) {
+	return l.mutateCard(cardID, version, actor, func(card *Card) error {
 		if card.HasRunningExecution() {
 			return ErrRunningExecution
 		}

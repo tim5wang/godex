@@ -222,6 +222,11 @@ func dispatchTaskboard(ctx context.Context, ledger toolLedger, executor Executor
 	if err := guard.scopeAllowsAction(action); err != nil {
 		return tools.ToolResult{}, err
 	}
+	if guard != nil && guard.CheckAction != nil {
+		if err := guard.CheckAction(ctx, action); err != nil {
+			return tools.ToolResult{}, err
+		}
+	}
 	// Every action that NAMES an existing card is gated here, in one place. Doing
 	// it per handler is how one handler ends up unscoped — and the ones that
 	// mutate (move/checklist/delete) are exactly the ones that must not leak.

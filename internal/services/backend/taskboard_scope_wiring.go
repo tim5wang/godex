@@ -2,11 +2,14 @@ package backend
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/tim5wang/godex/internal/agent"
+	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/templates"
+	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/platform/logger"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 )
@@ -83,8 +86,30 @@ func (s *Service) mountScopedTaskboard(a *agent.Agent, sessionID string) bool {
 	// conversation is usable immediately without re-mounting the tool.
 	cardScope := &taskboard.CardScope{
 		Desktop: desktop,
+		CheckAction: func(ctx context.Context, action string) error {
+			if !desktopLeadMatches(ctx, store, scope, contextID, sessionID) {
+				return workcontext.ErrNotFound
+			}
+			var scopedAction string
+			switch action {
+			case "get", "list", "observe":
+				scopedAction = readDesktopCard
+			case "dispatch", "retry":
+				scopedAction = startDesktopDelegation
+			default:
+				return nil
+			}
+			usage, _ := conversation.UsageContextFromContext(ctx)
+			if session, err := s.requireSession(sessionID); err == nil && usage.SessionID == sessionID &&
+				session.desktopTaskActionRevoked(usage.TurnID, scopedAction) {
+				return fmt.Errorf("taskboard: the action was revoked for this turn")
+			}
+			return nil
+		},
 		Delegated: func(cardID string) bool {
-			ids, idErr := store.DelegatedCardIDs(context.Background(), scope, contextID)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			ids, idErr := store.DelegatedCardIDs(ctx, scope, contextID)
 			if idErr != nil {
 				// Fail closed: a store error must not widen the window to the whole
 				// board. The refusal the agent sees is actionable and the log says why.

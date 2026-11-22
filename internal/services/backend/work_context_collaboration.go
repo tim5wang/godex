@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/platform/textutil"
@@ -29,12 +30,21 @@ func (s *Service) handleWorkCollaboration(ctx context.Context, sessionID string,
 	if err != nil {
 		return true, nil, err
 	}
-	if input.Action == "delegate" || input.Action == "dispatch" {
-		role, err := store.SessionRole(ctx, scope, id, sessionID)
-		if err != nil {
-			return true, nil, err
+	usage, _ := conversation.UsageContextFromContext(ctx)
+	if usage.SessionID == sessionID {
+		var scopedAction string
+		switch input.Action {
+		case "dispatch":
+			scopedAction = startDesktopDelegation
+		case "delegation", "delegations":
+			scopedAction = readDesktopCard
 		}
-		if role != "lead" {
+		if scopedAction != "" && session.desktopTaskActionRevoked(usage.TurnID, scopedAction) {
+			return true, nil, fmt.Errorf("taskboard: the action was revoked for this turn")
+		}
+	}
+	if input.Action == "delegate" || input.Action == "dispatch" {
+		if !desktopLeadMatches(ctx, store, scope, id, sessionID) {
 			return true, nil, fmt.Errorf("%w: only this desktop's main conversation may delegate or dispatch", workcontext.ErrInvalid)
 		}
 	}

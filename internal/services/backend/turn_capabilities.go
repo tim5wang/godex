@@ -21,6 +21,8 @@ import (
 const (
 	readDesktopArchitecture    = "desktop_architecture_read"
 	previewDesktopArchitecture = "desktop_architecture_preview"
+	desktopArchitecturePolicy  = "desktop-architecture/v1"
+	desktopActionsPolicy       = "desktop-actions/v2"
 	desktopTaskCallLimit       = 4
 )
 
@@ -192,6 +194,9 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 			!session.agent.AllowsDesktopTaskActions() || s.workArchitectureNode() != resource.NodeID {
 			return false
 		}
+		if isDesktopTaskboardAction(name) {
+			return session.agent.AllowsDesktopTaskboardActions() && desktopLeadMatches(runCtx, store, binding, desktopID, session.id)
+		}
 		action := identity.ArchitectureRead
 		if name == previewDesktopArchitecture {
 			if uncertainPreview {
@@ -218,7 +223,18 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 	if store.ArchitectureActionAllowed(ctx, actor, resource, identity.ArchitecturePreview, s.now()) {
 		actions = append(actions, preview)
 	}
-	return toolruntime.NewTaskCapabilities("work_context://"+desktopID, "desktop-architecture/v1", "desktop_session_role", desktopTaskCallLimit, authorize, actions...)
+	version := desktopArchitecturePolicy
+	if previous != nil && previous.PolicyVersion == desktopActionsPolicy {
+		version = desktopActionsPolicy
+	}
+	if (previous == nil || previous.PolicyVersion == desktopActionsPolicy) && session.agent.AllowsDesktopTaskboardActions() &&
+		desktopLeadMatches(ctx, store, binding, desktopID, session.id) {
+		if delegation := s.desktopTaskboardActions(session, store, binding, desktopID, turnID); len(delegation) != 0 {
+			actions = append(actions, delegation...)
+			version = desktopActionsPolicy
+		}
+	}
+	return toolruntime.NewTaskCapabilities("work_context://"+desktopID, version, "desktop_session_role", desktopTaskCallLimit, authorize, actions...)
 }
 
 func (s *sessionState) openTurnCapabilities(turnID string, scope *toolruntime.TaskCapabilities) bool {

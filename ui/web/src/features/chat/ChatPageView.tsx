@@ -311,6 +311,7 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
   const inspectorPanel = (
     <InspectorTabs
       activeKey={inspectorActiveKey}
+      subagentRecords={subagentsQuery.data ?? []}
       onActiveKeyChange={setInspectorActiveKey}
       onCollapseInspector={v2CloseRight}
       taskCenterPanel={(

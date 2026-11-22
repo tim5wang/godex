@@ -244,12 +244,14 @@ export const enProductMessages = {
         revokedActions: "Revoked actions",
         revokeAction: "Revoke {action}",
         revokeActionConfirm: "Revoke {action} for this turn?",
+        revokeJobActionConfirm: "Revoke {action} for this job?",
         revokeActionSubmit: "Revoke action",
         actions: {
+          read_file: "Read file",
           desktop_architecture_read: "Read architecture",
           desktop_architecture_preview: "Preview architecture draft",
         },
-        sources: { desktop_session_role: "Desktop session role" },
+        sources: { desktop_session_role: "Desktop session role", job_tool_policy: "Job tool policy" },
         states: {
           open: "Available",
           waiting_approval: "Waiting for approval",

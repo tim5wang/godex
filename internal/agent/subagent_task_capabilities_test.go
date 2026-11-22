@@ -197,6 +197,68 @@ func TestSubagentTaskCapabilitiesDenyWrongOrCanceledJob(t *testing.T) {
 	}
 }
 
+func TestSubagentTaskCapabilitiesRevocationSurvivesCheckpointAndResume(t *testing.T) {
+	a := newTestAgent(t, 4096)
+	job := prepareSubagentTaskFixture(t, a)
+	task, err := a.openSubagentTaskScope(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := subagentTaskTestContext(t.Context(), task, job.ID)
+	if _, err := task.handler.Handle(ctx, subagentCapabilityControl, map[string]any{"action": "select", "name": subagentReadAction}); err != nil {
+		t.Fatal(err)
+	}
+	task.handler.TaskCapabilitySchemas(ctx)
+	input := map[string]any{"path": "evidence.txt"}
+	if _, err := task.handler.Handle(ctx, subagentReadAction, input); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := task.handler.PrepareResult(ctx, subagentReadAction, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.RevokeSubagentTaskAction("other-session", job.ID, subagentReadAction); err == nil {
+		t.Fatal("another session revoked the job action")
+	}
+	if _, err := a.RevokeSubagentTaskAction(job.SessionID, job.ID, "bash"); err == nil {
+		t.Fatal("a direct tool was treated as a scoped action")
+	}
+	for range 2 {
+		view, err := a.RevokeSubagentTaskAction(job.SessionID, job.ID, subagentReadAction)
+		if err != nil || view.Status != string(subagentStatusRunning) || view.TaskCapabilities == nil ||
+			!slices.Equal(view.TaskCapabilities.RevokedActions, []string{subagentReadAction}) {
+			t.Fatalf("revoked job = %+v, %v", view, err)
+		}
+	}
+	if _, err := prepared(ctx); err == nil || task.scope.Snapshot().CallsStarted != 1 {
+		t.Fatalf("revoked prepared call: %v, summary=%+v", err, task.scope.Snapshot())
+	}
+	if err := task.checkpoint(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := newSubagentJobStore(a.subagentJobs.dir)
+	a.subagentJobs = reloaded
+	var calls int
+	a.client = subagentTaskCaller(func(_ context.Context, req protocol.Request) (*protocol.Response, error) {
+		checkSubagentTaskSchemas(t, req)
+		calls++
+		if calls == 1 {
+			return subagentTaskCall("revoked-read", subagentReadAction, input), nil
+		}
+		checkSubagentTaskResult(t, req, "revoked-read", "unavailable")
+		return &protocol.Response{Content: []protocol.Block{protocol.TextBlock("Finished without another read.")}}, nil
+	})
+	if _, err := a.WorkerRuntime().Resume(t.Context(), workerruntime.JobRef{JobID: job.ID}); err != nil {
+		t.Fatal(err)
+	}
+	finished := waitForSubagentStatus(t, reloaded, job.ID, subagentStatusCompleted)
+	summary := finished.TaskCapabilities
+	if summary == nil || summary.CallsStarted != 1 || !slices.Equal(summary.RevokedActions, []string{subagentReadAction}) ||
+		!slices.Equal(summary.Receipts, []toolruntime.TaskCapabilityReceipt{{Action: subagentReadAction, Status: "completed"}}) {
+		t.Fatalf("resumed scope = %+v", summary)
+	}
+}
+
 type subagentTaskCaller func(context.Context, protocol.Request) (*protocol.Response, error)
 
 func (f subagentTaskCaller) Call(ctx context.Context, req protocol.Request) (*protocol.Response, error) {

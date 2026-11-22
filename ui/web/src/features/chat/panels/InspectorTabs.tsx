@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { PendingPermission, LongTaskView, FeedItem, PackageRoleEntry, TurnRecord, SessionTimelineEntry, TimelinePage, SessionContextInspector, SkillActivation, CompactionRecord } from "../../../lib/types";
+import type { PendingPermission, LongTaskView, FeedItem, DurableSubagentJob, PackageRoleEntry, TurnRecord, SessionTimelineEntry, TimelinePage, SessionContextInspector, SkillActivation, CompactionRecord } from "../../../lib/types";
 import { useMutation } from "@tanstack/react-query";
 import { useI18n } from "../../../i18n";
 import { Tabs, Button, Badge, Space } from "antd";
@@ -22,6 +22,7 @@ export function InspectorTabs(props: {
   longTasks: LongTaskView[];
   longTasksLoading: boolean;
   subagentJobs: FeedItem[];
+  subagentRecords: DurableSubagentJob[];
   packageRoles: PackageRoleEntry[];
   packageRolesLoading: boolean;
   turnRecords: TurnRecord[];
@@ -147,6 +148,9 @@ export function InspectorTabs(props: {
                 <AvailableSubagentRoles items={props.packageRoles} loading={props.packageRolesLoading} />
                 <SubagentList
                   items={props.subagentJobs}
+                  records={props.subagentRecords}
+                  sessionId={props.sessionId}
+                  token={props.token}
                   reviewing={props.reviewingSubagent}
                   canceling={props.cancelingSubagent}
                   resuming={props.resumingSubagent}

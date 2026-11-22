@@ -244,12 +244,14 @@ export const zhProductMessages = {
         revokedActions: "已撤销的动作",
         revokeAction: "撤销「{action}」",
         revokeActionConfirm: "在当前轮次撤销「{action}」？",
+        revokeJobActionConfirm: "在此子任务撤销「{action}」？",
         revokeActionSubmit: "撤销动作",
         actions: {
+          read_file: "读取文件",
           desktop_architecture_read: "读取架构",
           desktop_architecture_preview: "预览架构草稿",
         },
-        sources: { desktop_session_role: "桌面对话角色" },
+        sources: { desktop_session_role: "桌面对话角色", job_tool_policy: "子任务工具策略" },
         states: {
           open: "可用",
           waiting_approval: "等待审批",

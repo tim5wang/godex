@@ -104,6 +104,7 @@ func TestStaticRoutePatternsHaveSingleOwner(t *testing.T) {
 		"routes_workflows.go": {
 			"GET /sessions/{id}/subagents", "GET /sessions/{id}/subagents/{jobID}",
 			"GET /sessions/{id}/subagents/{jobID}/review", "POST /sessions/{id}/subagents/{jobID}/cancel",
+			"POST /sessions/{id}/subagents/{jobID}/capabilities/{action}/revoke",
 			"POST /sessions/{id}/subagents/{jobID}/resume", "POST /sessions/{id}/subagents/{jobID}/merge",
 			"GET /sessions/{id}/longtasks", "POST /sessions/{id}/longtasks",
 			"GET /sessions/{id}/longtasks/{workflowID}", "POST /sessions/{id}/longtasks/{workflowID}/run",

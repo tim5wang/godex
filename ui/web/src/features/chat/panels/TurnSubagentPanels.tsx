@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { TurnRecord, FeedItem, LongTaskView, DurableSubagentReview, PackageRoleEntry, AgentGraphNode } from "../../../lib/types";
+import type { TurnRecord, FeedItem, LongTaskView, DurableSubagentReview, DurableSubagentJob, PackageRoleEntry, AgentGraphNode } from "../../../lib/types";
 import { useMutation } from "@tanstack/react-query";
 import { useI18n } from "../../../i18n";
 import { Empty, List, Tooltip, Button, Space, Typography, Tag, Card, Progress, Popconfirm, Alert, Descriptions, Collapse, Drawer } from "antd";
@@ -8,6 +8,7 @@ import { SubagentCard } from "../../../components/SubagentCard";
 import { turnStatusColor, shortTurnId, formatTimelineTime, formatTurnError, previewText, formatCompactNumber } from "../../../lib/timelineUtils";
 import { AgentGraphDiagram } from "./AgentGraphDiagram";
 import { TurnCapabilitiesDetails } from "./TurnCapabilitiesDetails";
+import { SubagentCapabilitiesDetails } from "./SubagentCapabilitiesDetails";
 
 export function TurnList({
   items,
@@ -94,6 +95,9 @@ export function TurnList({
 
 export function SubagentList({
   items,
+  records,
+  sessionId,
+  token,
   reviewing,
   canceling,
   resuming,
@@ -104,6 +108,9 @@ export function SubagentList({
   onMerge,
 }: {
   items: FeedItem[];
+  records: DurableSubagentJob[];
+  sessionId: string;
+  token: string | null;
   reviewing: ReturnType<typeof useMutation<unknown, Error, string>>;
   canceling: ReturnType<typeof useMutation<unknown, Error, string>>;
   resuming: ReturnType<typeof useMutation<unknown, Error, string>>;
@@ -119,28 +126,34 @@ export function SubagentList({
   return (
     <Space direction="vertical" size={12} style={{ width: "100%" }}>
       <SubagentOverview items={items} />
-      {items.map((item) => (
-        <div key={item.id} className="subagent-inspector-item">
-          <SubagentQuickMeta item={item} />
-          <SubagentCard
-            item={item}
-            defaultExpanded
-            actions={
-              <SubagentActions
-                item={item}
-                reviewing={reviewing.isPending && reviewing.variables === item.jobId}
-                canceling={canceling.isPending && canceling.variables === item.jobId}
-                resuming={resuming.isPending && resuming.variables === item.jobId}
-                merging={merging.isPending && merging.variables === item.jobId}
-                onReview={onReview}
-                onCancel={onCancel}
-                onResume={onResume}
-                onMerge={onMerge}
-              />
-            }
-          />
-        </div>
-      ))}
+      {items.map((item) => {
+        const record = records.find((job) => job.job_id === item.jobId);
+        return (
+          <div key={item.id} className="subagent-inspector-item">
+            <SubagentQuickMeta item={item} />
+            <SubagentCard
+              item={item}
+              defaultExpanded
+              actions={
+                <SubagentActions
+                  item={item}
+                  reviewing={reviewing.isPending && reviewing.variables === item.jobId}
+                  canceling={canceling.isPending && canceling.variables === item.jobId}
+                  resuming={resuming.isPending && resuming.variables === item.jobId}
+                  merging={merging.isPending && merging.variables === item.jobId}
+                  onReview={onReview}
+                  onCancel={onCancel}
+                  onResume={onResume}
+                  onMerge={onMerge}
+                />
+              }
+            />
+            {record?.task_capabilities ? (
+              <SubagentCapabilitiesDetails job={record} sessionId={sessionId} token={token} />
+            ) : null}
+          </div>
+        );
+      })}
     </Space>
   );
 }

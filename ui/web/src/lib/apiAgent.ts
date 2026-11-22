@@ -326,6 +326,14 @@ export function revokeSessionTurnCapabilities(token: string | null, sessionId: s
   );
 }
 
+export function revokeSessionSubagentCapability(token: string | null, sessionId: string, jobId: string, action: string) {
+  return request<DurableSubagentJob>(
+    `/sessions/${encodeURIComponent(sessionId)}/subagents/${encodeURIComponent(jobId)}/capabilities/${encodeURIComponent(action)}/revoke`,
+    { method: "POST" },
+    token,
+  );
+}
+
 export function cancelQueuedTurn(token: string | null, sessionId: string, queueId: string) {
   return request<{ session_id: string; turn_id: string; status: string; updated_at: string; text?: string; attachments?: AttachmentRef[] }>(
     `/sessions/${encodeURIComponent(sessionId)}/queued/${encodeURIComponent(queueId)}/cancel`,

@@ -24,6 +24,15 @@ func (s *Service) GetSubagent(ctx context.Context, sessionID, jobID string) (age
 	return session.agent.GetDurableSubagent(sessionID, jobID)
 }
 
+// RevokeSubagentTaskAction limits one Job belonging to the caller's session.
+func (s *Service) RevokeSubagentTaskAction(ctx context.Context, sessionID, jobID, action string) (agent.DurableSubagentJobView, error) {
+	session, err := s.requireSessionFor(ctx, sessionID)
+	if err != nil {
+		return agent.DurableSubagentJobView{}, err
+	}
+	return session.agent.RevokeSubagentTaskAction(sessionID, jobID, action)
+}
+
 // ReviewSubagent returns the merge review for one durable subagent job.
 func (s *Service) ReviewSubagent(ctx context.Context, sessionID, jobID string) (agent.DurableSubagentReviewView, error) {
 	_ = ctx

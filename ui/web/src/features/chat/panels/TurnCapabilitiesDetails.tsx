@@ -18,13 +18,7 @@ export function TurnCapabilitiesDetails({
   turnStatus: string;
   capabilities: TurnCapabilities;
 }) {
-  const { t } = useI18n();
   const queryClient = useQueryClient();
-  const localized = (group: string, value: string) => {
-    const key = `chat.capabilities.${group}.${value}`;
-    const label = t(key);
-    return label === key ? value : label;
-  };
   const revoking = useMutation({
     mutationFn: (action?: string) => revokeSessionTurnCapabilities(token, sessionId, turnId, action),
     onSuccess: (revoked) => {
@@ -33,6 +27,36 @@ export function TurnCapabilitiesDetails({
   });
   const canRevoke = sessionId && capabilities.state !== "revoked" &&
     ["running", "pending_approval", "interrupted"].includes(turnStatus);
+  return (
+    <TaskCapabilitiesDetails
+      capabilities={capabilities}
+      onRevokeAction={canRevoke ? (action) => revoking.mutateAsync(action) : undefined}
+      onRevokeAll={canRevoke ? () => revoking.mutateAsync(undefined) : undefined}
+      pending={revoking.isPending}
+      error={revoking.error?.message}
+    />
+  );
+}
+
+export function TaskCapabilitiesDetails({
+  capabilities,
+  onRevokeAction,
+  onRevokeAll,
+  pending,
+  error,
+}: {
+  capabilities: TurnCapabilities;
+  onRevokeAction?: (action: string) => Promise<unknown>;
+  onRevokeAll?: () => Promise<unknown>;
+  pending: boolean;
+  error?: string;
+}) {
+  const { t } = useI18n();
+  const localized = (group: string, value: string) => {
+    const key = `chat.capabilities.${group}.${value}`;
+    const label = t(key);
+    return label === key ? value : label;
+  };
   const actionLabels = (actions?: string[]) => actions?.map((action) => localized("actions", action)).join(", ") || "—";
   const revocableActions = (capabilities.allowed ?? capabilities.selected ?? []).filter(
     (action) => !capabilities.revoked_actions?.includes(action),
@@ -79,31 +103,31 @@ export function TurnCapabilitiesDetails({
             </ul>
           </div>
         ) : null}
-        {canRevoke ? (
+        {onRevokeAll || (onRevokeAction && revocableActions.length) ? (
           <Space wrap>
-            {revocableActions.map((action) => {
+            {onRevokeAction && revocableActions.map((action) => {
               const label = t("chat.capabilities.revokeAction", { action: localized("actions", action) });
               return (
                 <Popconfirm key={action}
-                  title={t("chat.capabilities.revokeActionConfirm", { action: localized("actions", action) })}
+                  title={t(onRevokeAll ? "chat.capabilities.revokeActionConfirm" : "chat.capabilities.revokeJobActionConfirm", { action: localized("actions", action) })}
                   okText={t("chat.capabilities.revokeActionSubmit")}
-                  onConfirm={() => revoking.mutateAsync(action).catch(() => undefined)}
+                  onConfirm={() => onRevokeAction(action).catch(() => undefined)}
                 >
-                  <Button size="small" danger disabled={revoking.isPending}>{label}</Button>
+                  <Button size="small" danger disabled={pending}>{label}</Button>
                 </Popconfirm>
               );
             })}
-            <Popconfirm
+            {onRevokeAll ? <Popconfirm
               title={t("chat.capabilities.revokeConfirm")}
               description={t("chat.capabilities.revokeHint")}
               okText={t("chat.capabilities.revoke")}
-              onConfirm={() => revoking.mutateAsync(undefined).catch(() => undefined)}
+              onConfirm={() => onRevokeAll().catch(() => undefined)}
             >
-              <Button size="small" danger disabled={revoking.isPending}>{t("chat.capabilities.revoke")}</Button>
-            </Popconfirm>
+              <Button size="small" danger disabled={pending}>{t("chat.capabilities.revoke")}</Button>
+            </Popconfirm> : null}
           </Space>
         ) : null}
-        {revoking.isError ? <Alert type="error" showIcon message={revoking.error.message} /> : null}
+        {error ? <Alert type="error" showIcon message={error} /> : null}
       </Space>
     </details>
   );

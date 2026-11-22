@@ -69,6 +69,7 @@ Web 从聊天的「状态 → 轮次」展开「任务能力」可查看额度�
 - Job 起初通过 `task_capabilities` 发现读取动作。选择后在下一次模型请求加载 `read_file` 的 schema，释放后可重新选择。其他获准的 Job 工具按原路径使用。
 - 执行时校验当前会话、Job、其执行尝试、工作区和父 Agent 当前的工具权限。读取继续使用 Job 自己的工作区与文件工具。取消 Job 会关闭能力范围，已准备的调用随即失效。
 - 同一 Job 最多开始四次按需读取。选择和动作回执随 Job 的 `task_capabilities` 摘要保存。重开后 Agent 重新选择，继续使用剩余额度。已持久化扣减但缺少结果的动作记为未知。
+- 会话所有者可在 Web 的「状态 → Subagents → 任务能力」撤销 `read_file`，也可调用 `POST /sessions/{id}/subagents/{jobID}/capabilities/read_file/revoke`。撤销绑定原 Job ID，重复请求沿用同一记录。已准备但尚未获准的调用失效，后续模型请求收回动作 schema，同一个 Job 可继续作答或恢复。此前读取的额度和回执保留。
 
 Taskboard、流程、自动化与外部 Harness 继续使用各自的执行路径。
 

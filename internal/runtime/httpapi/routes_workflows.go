@@ -44,6 +44,14 @@ func registerWorkflowRoutes(mux *http.ServeMux, service *backend.Service, protec
 		}
 		writeJSON(w, http.StatusOK, review)
 	})))
+	mux.Handle("POST /sessions/{id}/subagents/{jobID}/capabilities/{action}/revoke", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		job, err := service.RevokeSubagentTaskAction(r.Context(), r.PathValue("id"), r.PathValue("jobID"), r.PathValue("action"))
+		if err != nil {
+			writeError(w, statusForSessionError(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, job)
+	})))
 	mux.Handle("POST /sessions/{id}/subagents/{jobID}/cancel", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		item, err := service.CancelSubagent(r.Context(), r.PathValue("id"), r.PathValue("jobID"))
 		if err != nil {

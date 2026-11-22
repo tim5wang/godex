@@ -29,7 +29,8 @@ type subagentTaskScope struct {
 }
 
 func (a *Agent) openSubagentTaskScope(job *subagentJob) (*subagentTaskScope, error) {
-	if !slices.Contains(job.ToolPolicy, packages.DeferReadFileToolPolicy) || !subagentJobAllowsTool(job.ToolNames, subagentReadAction) {
+	deferred := slices.Contains(job.ToolPolicy, packages.DeferReadFileToolPolicy)
+	if (!deferred && !job.taskActionRevoked(subagentReadAction)) || !subagentJobAllowsTool(job.ToolNames, subagentReadAction) {
 		return nil, nil
 	}
 	if strings.TrimSpace(job.WorktreeDir) == "" {
@@ -69,6 +70,7 @@ func (t *subagentTaskScope) authorized(ctx context.Context) bool {
 	defer t.store.mu.Unlock()
 	job := t.store.jobs[t.job.ID]
 	return sameSubagentTaskAttempt(job, t.job) && job.Status == subagentStatusRunning &&
+		!job.taskActionRevoked(subagentReadAction) &&
 		job.WorktreeDir == t.job.WorktreeDir && slices.Contains(job.ToolPolicy, packages.DeferReadFileToolPolicy) &&
 		subagentJobAllowsTool(job.ToolNames, subagentReadAction)
 }
@@ -113,12 +115,55 @@ func (t *subagentTaskScope) checkpoint() error {
 		return fmt.Errorf("subagent job %s is %s", job.ID, job.Status)
 	}
 	previous := job.TaskCapabilities
+	if previous != nil {
+		for _, action := range previous.RevokedActions {
+			summary.RevokeAction(action)
+		}
+	}
 	job.TaskCapabilities = &summary
 	if err := t.store.saveSummaryLocked(job); err != nil {
 		job.TaskCapabilities = previous
 		return fmt.Errorf("save subagent job %s capabilities: %w", job.ID, err)
 	}
 	return nil
+}
+
+func (job *subagentJob) taskActionRevoked(action string) bool {
+	return job.TaskCapabilities != nil && slices.Contains(job.TaskCapabilities.RevokedActions, action)
+}
+
+// RevokeSubagentTaskAction removes one scoped action for this Job, including
+// future attempts using the same durable ID.
+func (a *Agent) RevokeSubagentTaskAction(sessionID, jobID, action string) (DurableSubagentJobView, error) {
+	job, err := a.subagentJobs.revokeTaskAction(strings.TrimSpace(sessionID), strings.TrimSpace(jobID), strings.TrimSpace(action))
+	if err != nil {
+		return DurableSubagentJobView{}, err
+	}
+	return durableSubagentJobView(job), nil
+}
+
+func (s *subagentJobStore) revokeTaskAction(sessionID, jobID, action string) (*subagentJob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	job := s.jobs[jobID]
+	if sessionID == "" || !subagentJobMatchesSession(job, sessionID) {
+		return nil, fmt.Errorf("%w: %s", ErrDurableSubagentNotFound, jobID)
+	}
+	previous := job.TaskCapabilities
+	if previous == nil {
+		return nil, fmt.Errorf("%w: action %q in job %s", ErrDurableSubagentNotFound, action, jobID)
+	}
+	summary := previous.Clone()
+	if !summary.RevokeAction(action) {
+		return nil, fmt.Errorf("%w: action %q in job %s", ErrDurableSubagentNotFound, action, jobID)
+	}
+	job.TaskCapabilities = &summary
+	if err := s.saveSummaryLocked(job); err != nil {
+		job.TaskCapabilities = previous
+		return nil, fmt.Errorf("save subagent job %s capabilities: %w", jobID, err)
+	}
+	s.notifyWatchersLocked()
+	return cloneSubagentJob(job), nil
 }
 
 func sameSubagentTaskAttempt(current, attempt *subagentJob) bool {

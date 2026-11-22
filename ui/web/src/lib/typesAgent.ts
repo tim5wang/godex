@@ -70,6 +70,7 @@ export interface DurableSubagentJob {
   default_bundles?: string[];
   tool_policy?: string[];
   tool_names?: string[];
+  task_capabilities?: TurnCapabilities;
   worktree_dir?: string;
   isolation?: string;
   workspace_origin?: string;

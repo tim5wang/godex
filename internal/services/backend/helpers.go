@@ -19,6 +19,7 @@ import (
 	"github.com/tim5wang/godex/internal/tools"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -535,6 +536,9 @@ func mergeTurnRecord(existing, next TurnRecord) TurnRecord {
 		summary := next.Capabilities.Clone()
 		merged.Capabilities = &summary
 	}
+	if next.Delivery != nil && (existing.Delivery == nil || !next.UpdatedAt.Before(existing.UpdatedAt)) {
+		merged.Delivery = next.Delivery
+	}
 	if next.AutoResume != "" && merged.AutoResume != automaticResumeAttempted {
 		merged.AutoResume = next.AutoResume
 	}
@@ -544,6 +548,11 @@ func mergeTurnRecord(existing, next TurnRecord) TurnRecord {
 func cloneTurnRecord(record TurnRecord) TurnRecord {
 	cloned := record
 	cloned.MemoryVerification = cloneMemoryVerificationGrant(record.MemoryVerification)
+	if record.Delivery != nil {
+		delivery := *record.Delivery
+		delivery.AttachmentIDs = slices.Clone(delivery.AttachmentIDs)
+		cloned.Delivery = &delivery
+	}
 	if record.Capabilities != nil {
 		summary := record.Capabilities.Clone()
 		qualifyLegacyDesktopReceipts(&summary)

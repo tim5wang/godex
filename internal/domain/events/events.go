@@ -265,6 +265,8 @@ type RunnerPhasePayload struct {
 	ToolName     string `json:"tool_name,omitempty"`
 	RecoveryHint string `json:"recovery_hint,omitempty"`
 	ScopeLabel   string `json:"scope_label,omitempty"`
+
+	ContinueAnswer bool `json:"continue_answer,omitempty"`
 }
 
 // MessageInjectedPayload records user follow-up messages that were folded into
@@ -308,7 +310,17 @@ type SnapshotPayload struct {
 
 // TurnPayload summarizes one completed turn.
 type TurnPayload struct {
-	Status string `json:"status"`
+	Status   string        `json:"status"`
+	Delivery *TurnDelivery `json:"delivery,omitempty"`
+}
+
+// TurnDelivery is the user-facing result of a completed or paused turn.
+type TurnDelivery struct {
+	ID               string   `json:"id"`
+	Text             string   `json:"text,omitempty"`
+	AttachmentIDs    []string `json:"attachment_ids,omitempty"`
+	PendingRequestID string   `json:"pending_request_id,omitempty"`
+	Failure          string   `json:"failure,omitempty"`
 }
 
 // Broadcaster fans runtime events out to multiple sinks.

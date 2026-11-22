@@ -143,6 +143,7 @@
 
 - [ ] 在 `internal/domain/events`、`backend/turn.go`、`httpapi` 及 Web timeline adapter 添加可持久化的 delivery 记录及兼容投影。先用现有文本、工具、审批、附件和错误事件派生，逐步让 Harness 显式发出完成项。按事件类型和入口权限投影，内部诊断通过单独授权的调试入口读取。
 - [x] 把 Cron 和 Heartbeat 的交付文本选择收口到 `internal/domain/events`，两者从同一个事件转译提取正文和记账尾注，复用原有回归用例。
+- [x] GoDex 会话将共享选择结果存入 turn，在完成事件和会话快照发布同一交付 ID。正文保留长度续写，审批与附件保留引用，失败反馈沿用用户侧错误分层。Web 用同一记录呈现和复制正文，旧会话从已有时间线恢复。 `TestSessionRefAndReplaySurviveReload` 覆盖 JSON、SQLite 和续写回合的事件重放。
 - 验收流式、重连和刷新选中同一最终交付，最后一个工具调用或短尾注不会替换正文，老数据还能展示。失败保留具体阻塞和现成产物。B01、A02 通过后开工。回退为现有 timeline 展示，并保留可忽略的扩展事件。
 
 ### R01 性能 fixture 和前缀收敛 · M

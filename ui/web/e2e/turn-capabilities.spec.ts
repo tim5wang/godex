@@ -239,3 +239,47 @@ test("reviews template changes before publishing", async ({ page }) => {
   await expect(dialog.getByText("Template published for future sessions.")).toBeVisible();
   expect(published).toBe(1);
 });
+
+test("renders one complete delivery after the turn event and after refresh", async ({ page }) => {
+  await mockBackend(page);
+  const sessionId = "playwright-session";
+  const turnId = "turn-delivery";
+  const time = "2026-11-22T06:00:00Z";
+  const tail = "This is the closing line.";
+  const delivery = { id: turnId + ":delivery", text: "Orders API publishes to Queue. " + tail };
+  const completed = {
+    type: "turn_completed", session_id: sessionId, turn_id: turnId, timestamp: time,
+    payload: { status: "completed", delivery },
+  };
+  const timeline = [{
+    type: "assistant_message_completed", session_id: sessionId, turn_id: turnId, timestamp: time, payload: { text: tail },
+  }];
+  let saved = false;
+  let finishStream!: () => void;
+  const streamReady = new Promise<void>((resolve) => { finishStream = resolve; });
+  await page.route(`**/api/sessions/${sessionId}`, (route) => route.fulfill({ json: {
+    session_id: sessionId, locator: { channel: "web", key: sessionId }, updated_at: time,
+    running: !saved, active_turn_id: saved ? undefined : turnId,
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Explain the orders change." }] },
+      { role: "assistant", content: [{ type: "text", text: tail }] },
+    ],
+    timeline,
+    turns: [{
+      id: turnId, status: saved ? "completed" : "running", started_at: time, updated_at: time, delivery: saved ? delivery : undefined,
+    }],
+  } }));
+  await page.route(`**/api/sessions/${sessionId}/timeline?*`, (route) => route.fulfill({ json: timeline }));
+  await page.route(`**/api/sessions/${sessionId}/events?*`, async (route) => {
+    await streamReady;
+    saved = true;
+    return route.fulfill({ contentType: "text/event-stream", body: `data: ${JSON.stringify(completed)}\n\n` });
+  });
+  await page.goto(`/chat/web/${sessionId}`);
+  await expect(page.getByText(tail, { exact: true })).toBeVisible();
+  finishStream();
+  await expect(page.getByText(delivery.text, { exact: true })).toHaveCount(1);
+  await page.unroute(`**/api/sessions/${sessionId}/events?*`);
+  await page.reload();
+  await expect(page.getByText(delivery.text, { exact: true })).toHaveCount(1);
+});

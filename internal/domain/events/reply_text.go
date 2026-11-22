@@ -1,7 +1,9 @@
 package events
 
 import (
+	"encoding/json"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -16,49 +18,68 @@ import (
 // So the substantive answer wins, the wrap-up is kept below it, and the raw stream
 // remains the fallback for backends that never complete a message.
 type ReplyTextAssembler struct {
+	mu       sync.Mutex
 	streamed strings.Builder
 	answer   string
 	wrapUp   string
 	// recording is set when a recording call lands between messages, which is
 	// what makes a following short line a closing note rather than the answer.
-	recording bool
+	recording  bool
+	continuing bool
 }
 
 // Observe consumes the runtime events that affect the delivered text.
 func (a *ReplyTextAssembler) Observe(event Event) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	switch event.Type {
 	case EventAssistantTextDelta:
-		if payload, ok := event.Payload.(TextPayload); ok {
-			a.Streamed(payload.Text)
-		}
+		a.streamed.WriteString(replyEventPayload[TextPayload](event).Text)
+	case EventAssistantStreamReset:
+		a.streamed.Reset()
 	case EventAssistantMessageComplete:
-		if payload, ok := event.Payload.(TextPayload); ok {
-			a.Completed(payload.Text)
+		a.completed(replyEventPayload[TextPayload](event).Text)
+	case EventRunnerPhaseChanged:
+		if replyEventPayload[RunnerPhasePayload](event).ContinueAnswer {
+			a.continuing = true
 		}
 	case EventToolCallFinished:
-		if payload, ok := event.Payload.(ToolCallPayload); ok && strings.TrimSpace(payload.Error) == "" &&
-			IsLedgerRecordingTool(payload.Name, payload.Input) {
-			a.RecordingToolCalled()
+		payload := replyEventPayload[ToolCallPayload](event)
+		if strings.TrimSpace(payload.Error) == "" && IsLedgerRecordingTool(payload.Name, payload.Input) {
+			a.recording = true
 		}
 	}
 }
 
-// Streamed records one assistant text delta (fallback only).
-func (a *ReplyTextAssembler) Streamed(text string) { a.streamed.WriteString(text) }
+func replyEventPayload[T any](event Event) T {
+	if payload, ok := event.Payload.(T); ok {
+		return payload
+	}
+	var payload T
+	if raw, err := json.Marshal(event.Payload); err == nil {
+		_ = json.Unmarshal(raw, &payload)
+	}
+	return payload
+}
 
-// RecordingToolCalled marks that a bookkeeping call completed successfully.
-func (a *ReplyTextAssembler) RecordingToolCalled() { a.recording = true }
-
-// Completed records one complete assistant message.
+// completed records one complete assistant message.
 //
 // After a recording call, a line less than half the length of the report is a
 // closing note: it is appended below the report instead of replacing it. The
 // comparison counts characters, not bytes — byte length made Chinese wrap-ups look
 // long enough to win the answer slot.
-func (a *ReplyTextAssembler) Completed(text string) {
+func (a *ReplyTextAssembler) completed(text string) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
+	}
+	if a.continuing {
+		a.continuing = false
+		if a.answer != "" {
+			a.answer += "\n\n" + text
+			a.recording = false
+			return
+		}
 	}
 	if a.recording && a.answer != "" && utf8.RuneCountInString(text)*2 <= utf8.RuneCountInString(a.answer) {
 		a.wrapUp = text
@@ -70,6 +91,8 @@ func (a *ReplyTextAssembler) Completed(text string) {
 
 // Text returns what should be delivered.
 func (a *ReplyTextAssembler) Text() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.answer == "" {
 		return strings.TrimSpace(a.streamed.String())
 	}

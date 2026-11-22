@@ -1,4 +1,4 @@
-import type { AttachmentRef, FeedItem, FeedSegment, TodoFeedItem, TodoFeedStats } from "../lib/types";
+import type { AttachmentRef, FeedItem, FeedSegment, TodoFeedItem, TodoFeedStats, TurnRecord } from "../lib/types";
 
 /**
  * Group a flat chronological feed into per-turn items for the Chat V2 layout.
@@ -17,7 +17,7 @@ import type { AttachmentRef, FeedItem, FeedSegment, TodoFeedItem, TodoFeedStats 
  *
  * Pure: does not mutate its input items.
  */
-export function groupFeedItemsIntoTurns(items: FeedItem[]): FeedItem[] {
+export function groupFeedItemsIntoTurns(items: FeedItem[], turns: TurnRecord[] = []): FeedItem[] {
   const result: FeedItem[] = [];
   let openGroup: FeedItem | null = null;
   let openGroupIsArchive = false;
@@ -117,6 +117,19 @@ export function groupFeedItemsIntoTurns(items: FeedItem[]): FeedItem[] {
     }
   }
   closeGroup();
+  const deliveries = new Map(turns.map((turn) => [turn.id, turn.delivery]));
+  for (let index = result.length - 1; index >= 0; index--) {
+    const item = result[index]!;
+    if (item.archiveOnly || !item.segments || !item.turnId) continue;
+    const delivery = deliveries.get(item.turnId);
+    if (!delivery) continue;
+    deliveries.delete(item.turnId);
+    item.delivery = delivery;
+    if (delivery.text) {
+      item.finalBody = delivery.text;
+      item.summary = firstSummaryLine(delivery.text);
+    }
+  }
   return result;
 }
 

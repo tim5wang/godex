@@ -219,6 +219,15 @@ export interface TurnRecord {
   injection_count?: number;
   last_tool_name?: string;
   capabilities?: TurnCapabilities;
+  delivery?: TurnDelivery;
+}
+
+export interface TurnDelivery {
+  id: string;
+  text?: string;
+  attachment_ids?: string[];
+  pending_request_id?: string;
+  failure?: string;
 }
 
 export interface DeliveryRef {
@@ -388,6 +397,7 @@ export interface FeedItem {
    * used by copy/save-to-note so only the answer is captured, not the process.
    */
   finalBody?: string;
+  delivery?: TurnDelivery;
 }
 
 export interface TodoFeedItem {

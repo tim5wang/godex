@@ -47,6 +47,9 @@ func TestDesktopCapabilitiesContinueAfterApprovalAndRestart(t *testing.T) {
 		if err != nil || reloaded.Capabilities == nil || reloaded.Capabilities.LastApprovalWait != turn.Capabilities.LastApprovalWait {
 			t.Fatalf("reloaded approval pause = %+v, %v", reloaded, err)
 		}
+		if reloaded.Delivery == nil || reloaded.Delivery.PendingRequestID != turn.PendingRequestID {
+			t.Fatalf("reloaded delivery lost the approval reference: %+v", reloaded.Delivery)
+		}
 		receipt := turn.Capabilities.Receipts[0]
 		desktopID := strings.TrimPrefix(turn.Capabilities.Resource, "work_context://")
 		if receipt.Delivery != architecturePreviewDelivery(desktopID, receipt.Ref) {
@@ -75,7 +78,12 @@ func TestDesktopCapabilitiesContinueAfterApprovalAndRestart(t *testing.T) {
 		if output := capabilityToolOutput(t, snapshot, "resume-read-3", true); !strings.Contains(output, "call limit reached") {
 			t.Fatalf("exhausted attempt returned %q", output)
 		}
-		final := turnRecordByID(snapshot.Turns, turn.ID).Capabilities
+		completed := turnRecordByID(snapshot.Turns, turn.ID)
+		if completed.Delivery == nil || completed.Delivery.ID != reloaded.Delivery.ID ||
+			completed.Delivery.PendingRequestID != "" || completed.Delivery.Text != "Done." {
+			t.Fatalf("approval did not update the same delivery: %+v", completed.Delivery)
+		}
+		final := completed.Capabilities
 		if len(snapshot.Turns) != 1 || final == nil || final.CallsStarted != desktopTaskCallLimit || len(final.Receipts) != desktopTaskCallLimit ||
 			final.Receipts[0] != turn.Capabilities.Receipts[0] || final.State != "released" ||
 			final.LastApprovalWait != turn.Capabilities.LastApprovalWait {

@@ -12,6 +12,22 @@ function makeItem(partial: Partial<FeedItem> & Pick<FeedItem, "id" | "kind">): F
 }
 
 describe("groupFeedItemsIntoTurns", () => {
+  it("uses the persisted turn delivery when the final message is a continuation", () => {
+    const first = "Orders API publishes to Queue.";
+    const tail = "Consumers reconcile order state.";
+    const items = [
+      makeItem({ id: "assistant:1", kind: "assistant", turnId: "t1", body: first }),
+      makeItem({ id: "assistant:2", kind: "assistant", turnId: "t1", body: tail }),
+    ];
+    const delivery = { id: "t1:delivery", text: first + "\n\n" + tail };
+    const [turn] = groupFeedItemsIntoTurns(items, [{
+      id: "t1", status: "completed", started_at: "2026-11-22T08:00:00Z", updated_at: "2026-11-22T08:01:00Z", delivery,
+    }]);
+    expect(turn?.delivery).toEqual(delivery);
+    expect(turn?.finalBody).toBe(delivery.text);
+    expect(groupFeedItemsIntoTurns(items)[0]?.finalBody).toBe(tail);
+  });
+
   it("merges same-turn assistant text and tool calls into one assistant item with ordered segments", () => {
     const items: FeedItem[] = [
       makeItem({ id: "user:t1", kind: "user", turnId: "t1", body: "do it", timestamp: "2026-07-31T10:00:00Z" }),

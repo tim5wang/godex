@@ -208,10 +208,18 @@ const FeedItemBody = memo(function FeedItemBody({
   // whole after the turn finishes (while it runs it stays expanded), and each
   // thinking segment can additionally be collapsed to a single line. The final
   // answer text always stays visible.
-  if (item.segments?.length) {
+  if (item.segments?.length || item.delivery?.text) {
     // Trailing wrap-up lines (the "…记完台账，无新请求。" kind that follows a
     // work_context checkpoint/ack) must not take the answer slot; see splitTurnSegments.
-    const { process: processSegments, answer: answerSegments } = splitTurnSegments(item.segments);
+    const segments = item.segments ?? [];
+    const { process, answer } = splitTurnSegments(segments);
+    const deliveredText = item.delivery?.text;
+    const processSegments = deliveredText
+      ? process.filter((segment) => segment.type !== "text" || segment.thinking || !deliveredText.includes(segment.text?.trim() ?? ""))
+      : process;
+    const answerSegments: FeedSegment[] = deliveredText
+      ? [{ type: "text", text: deliveredText }, ...answer.filter((segment) => segment.type !== "text")]
+      : answer;
     const hasProcess = processSegments.some((segment) => segment.type !== "text" || segment.thinking);
     // Plain text-only turn (no thinking/tools): nothing to fold, so render every remaining
     // segment with the original divider-based layout. Concatenating the split's two halves
@@ -227,7 +235,7 @@ const FeedItemBody = memo(function FeedItemBody({
             </Fragment>
           ))}
           {item.attachments?.length ? <AttachmentList attachments={item.attachments} /> : null}
-          <ChangesCard segments={item.segments} workspaceDir={workspaceDir} token={token} isLatestTurn={isLatestTurn} onOpenInFiles={onOpenInFiles} />
+          <ChangesCard segments={segments} workspaceDir={workspaceDir} token={token} isLatestTurn={isLatestTurn} onOpenInFiles={onOpenInFiles} />
           <TurnActions item={item} onCopy={() => onCopyItem(item)} copyLabel={copyLabel} saveLabel={saveLabel} onSaveToNote={onSaveToNote} savingToNote={savingToNote} token={token} voiceEnabled={voiceEnabled} onForkTurn={item.archiveOnly ? undefined : onForkTurn} />
         </div>
       );
@@ -255,7 +263,7 @@ const FeedItemBody = memo(function FeedItemBody({
           </>
         ) : null}
         {item.attachments?.length ? <AttachmentList attachments={item.attachments} /> : null}
-        <ChangesCard segments={item.segments} workspaceDir={workspaceDir} token={token} isLatestTurn={isLatestTurn} onOpenInFiles={onOpenInFiles} />
+        <ChangesCard segments={segments} workspaceDir={workspaceDir} token={token} isLatestTurn={isLatestTurn} onOpenInFiles={onOpenInFiles} />
         <TurnActions item={item} onCopy={() => onCopyItem(item)} copyLabel={copyLabel} saveLabel={saveLabel} onSaveToNote={onSaveToNote} savingToNote={savingToNote} token={token} voiceEnabled={voiceEnabled} onForkTurn={item.archiveOnly ? undefined : onForkTurn} />
       </div>
     );

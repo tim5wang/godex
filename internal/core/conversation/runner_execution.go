@@ -272,9 +272,13 @@ func (r Runner) appendAssistantResponse(message protocol.Message, streamed bool,
 func (r Runner) handleFinalResponse(ctx context.Context, req protocol.Request, resp *protocol.Response, assistant protocol.Message, iteration int, options runnerOptions, state *runnerState) (bool, bool) {
 	if resp.StopReason == "length" && strings.TrimSpace(protocol.MessageText(assistant)) != "" && state.lengthRecoveries < options.maxLengthRecoveries {
 		state.lengthRecoveries++
-		r.emitPhase(PhaseEvent{Phase: PhaseRecoveryAttempt, Iteration: iteration, Model: req.Model, Message: "model response reached length limit; requesting continuation", RecoveryHint: "The provider stopped because of the output length limit; the runner requested continuation."})
-		if r.AppendInjectedMessages != nil {
-			r.AppendInjectedMessages([]protocol.Message{protocol.NewTextMessage(protocol.RoleUser, "Continue exactly where the previous response stopped. Do not repeat completed content.")})
+		r.emitPhase(PhaseEvent{Phase: PhaseRecoveryAttempt, Iteration: iteration, Model: req.Model, ContinueAnswer: true,
+			Message: "model response reached length limit; requesting continuation", RecoveryHint: "The provider stopped because of the output length limit; the runner requested continuation."})
+		continuation := protocol.NewTextMessage(protocol.RoleUser, "Continue exactly where the previous response stopped. Do not repeat completed content.")
+		if r.AppendRuntimeFeedback != nil {
+			r.AppendRuntimeFeedback(continuation)
+		} else if r.AppendInjectedMessages != nil {
+			r.AppendInjectedMessages([]protocol.Message{continuation})
 		}
 		return false, true
 	}

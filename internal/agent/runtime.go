@@ -1088,6 +1088,8 @@ func (a *Agent) RunWithOptions(ctx context.Context, opts RunOptions) error {
 				ToolName:     phase.ToolName,
 				RecoveryHint: phase.RecoveryHint,
 				ScopeLabel:   string(a.SandboxScope()),
+
+				ContinueAnswer: phase.ContinueAnswer,
 			})
 		},
 		DrainInjections: opts.DrainInjections,

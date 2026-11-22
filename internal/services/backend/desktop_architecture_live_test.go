@@ -92,8 +92,12 @@ func TestLiveDesktopArchitectureDelivery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			capabilities := turnRecordByID(snapshot.Turns, result.TurnID).Capabilities
-			reply := assistantTextSince(snapshot.Messages, 0)
+			record := turnRecordByID(snapshot.Turns, result.TurnID)
+			if record.Delivery == nil {
+				t.Fatal("completed turn has no delivery record")
+			}
+			capabilities := record.Capabilities
+			reply := record.Delivery.Text
 			if capabilities == nil || capabilities.State != "released" || len(capabilities.Active) != 0 ||
 				!slices.ContainsFunc(capabilities.Receipts, func(receipt toolruntime.TaskCapabilityReceipt) bool {
 					return receipt.Action == readDesktopArchitecture && receipt.Status == "completed"

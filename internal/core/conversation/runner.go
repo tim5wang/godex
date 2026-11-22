@@ -134,6 +134,8 @@ type PhaseEvent struct {
 	ToolID       string
 	ToolName     string
 	RecoveryHint string
+
+	ContinueAnswer bool
 }
 
 // InjectionDrain describes one successful mid-turn injection drain.

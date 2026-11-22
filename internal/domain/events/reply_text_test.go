@@ -4,9 +4,9 @@ import "testing"
 
 func TestReplyTextAssemblerDeliversAnswerNotNarration(t *testing.T) {
 	var a ReplyTextAssembler
-	a.Streamed("Let me check the board. ")
-	a.Streamed("Now running the tests. ")
-	a.Completed("No changes since 05:40.")
+	a.Observe(Event{Type: EventAssistantTextDelta, Payload: TextPayload{Text: "Let me check the board. "}})
+	a.Observe(Event{Type: EventAssistantTextDelta, Payload: TextPayload{Text: "Now running the tests. "}})
+	a.Observe(Event{Type: EventAssistantMessageComplete, Payload: TextPayload{Text: "No changes since 05:40."}})
 
 	if got := a.Text(); got != "No changes since 05:40." {
 		t.Fatalf("expected only the answer, got %q", got)
@@ -39,9 +39,9 @@ func TestReplyTextAssemblerTreatsComparableTextAsNewAnswer(t *testing.T) {
 	first := "Sweep finished with no blocking issues."
 	second := "Next run will recheck the same cards."
 	var a ReplyTextAssembler
-	a.Completed(first)
-	a.RecordingToolCalled()
-	a.Completed(second)
+	a.Observe(Event{Type: EventAssistantMessageComplete, Payload: TextPayload{Text: first}})
+	a.Observe(Event{Type: EventToolCallFinished, Payload: ToolCallPayload{Name: "work_context", Input: map[string]any{"action": "ack"}}})
+	a.Observe(Event{Type: EventAssistantMessageComplete, Payload: TextPayload{Text: second}})
 
 	if got := a.Text(); got != second {
 		t.Fatalf("expected the newer comparable answer, got %q", got)
@@ -51,8 +51,8 @@ func TestReplyTextAssemblerTreatsComparableTextAsNewAnswer(t *testing.T) {
 // Streaming-only backends never complete a message; the stream stays the fallback.
 func TestReplyTextAssemblerFallsBackToStream(t *testing.T) {
 	var a ReplyTextAssembler
-	a.Streamed("streamed ")
-	a.Streamed("reply")
+	a.Observe(Event{Type: EventAssistantTextDelta, Payload: TextPayload{Text: "streamed "}})
+	a.Observe(Event{Type: EventAssistantTextDelta, Payload: TextPayload{Text: "reply"}})
 
 	if got := a.Text(); got != "streamed reply" {
 		t.Fatalf("expected delta fallback, got %q", got)
@@ -61,7 +61,7 @@ func TestReplyTextAssemblerFallsBackToStream(t *testing.T) {
 
 func TestReplyTextAssemblerEmptyWhenNothingArrived(t *testing.T) {
 	var a ReplyTextAssembler
-	a.Completed("   ")
+	a.Observe(Event{Type: EventAssistantMessageComplete, Payload: TextPayload{Text: "   "}})
 	if got := a.Text(); got != "" {
 		t.Fatalf("expected empty text, got %q", got)
 	}

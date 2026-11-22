@@ -12,7 +12,7 @@ import { type ReviewMergeFilter, buildReviewMergeSummary, defaultReviewMergeJobI
 import { useConversationLayoutStore, type DockTab, DOCK_TABS } from "./layout/layoutStore";
 import { useBrowserViewStore } from "../browser/browserViewStore";
 import { getMeta, openSession, getNote, saveNote, getSnapshot, getSessionTimeline, getSessionTimelinePage, getSessionCompactions, listSessionSubagents, listSessionLongTasks, listPackageCommands, listCommands, listPackageRoles, getSessionContextInspector, getSessionContextUsage, getActiveSessionSkills, getModels, listSessions, approveSessionPermission, denySessionPermission, deleteSession, renameSession, APIError, cancelSessionTurn, cancelQueuedTurn, steerQueuedTurn, retrySessionTurn, resumeSessionTurn, setSessionModel, unloadSessionSkill, forkSession, reviewSessionSubagent, cancelSessionSubagent, resumeSessionSubagent, mergeSessionSubagent, runSessionLongTask, cancelSessionLongTask, finalizeSessionLongTaskStory, executeCommand, uploadAttachments, submitMessage, listSkillsCatalog, listSessionSkills, listMCPServers, listAgentTemplates, listControlNodes } from "../../lib/api";
-import type { SkillCatalogEntry, Snapshot, TurnCapabilities } from "../../lib/types";
+import type { SkillCatalogEntry, Snapshot, TurnCapabilities, TurnDelivery } from "../../lib/types";
 import { applyTurnCapabilities } from "./turnCapabilities";
 import type { TerminalExecutionConfig } from "../../lib/terminalClient";
 import { streamEvents } from "../../lib/sse";
@@ -650,6 +650,18 @@ export function useChatSessionState(layout: ChatLayoutState) {
             // Refresh list metadata once per completed turn (title, activity,
             // running badge), not on every snapshot/tool checkpoint.
             if (event.type === "turn_completed") {
+              const { delivery } = (event.payload ?? {}) as { delivery?: TurnDelivery };
+              if (delivery?.id && event.turn_id) {
+                queryClient.setQueryData<Snapshot>(["snapshot", token, sessionId], (current) => {
+                  if (!current?.turns) return current;
+                  return {
+                    ...current,
+                    turns: current.turns.map((turn) => turn.id === event.turn_id && Date.parse(turn.updated_at) <= Date.parse(event.timestamp)
+                      ? { ...turn, delivery }
+                      : turn),
+                  };
+                });
+              }
               // Agent-maintained resources/plan/checkpoint live on the desktop,
               // not in the chat snapshot. Refresh the same node's active views.
               void queryClient.invalidateQueries({ queryKey: ["work-context", token ?? "", remoteNodeID ?? ""] });

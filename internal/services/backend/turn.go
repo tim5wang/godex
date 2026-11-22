@@ -731,7 +731,18 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 	artifactEvents := &artifactCollector{}
 	unsubscribeArtifacts := session.events.Attach(artifactEvents)
 	defer unsubscribeArtifacts()
+	var reply events.ReplyTextAssembler
+	if capabilityMode == capabilitiesResume {
+		for _, event := range session.timeline.Entries(0) {
+			if event.TurnID == turnID {
+				reply.Observe(event)
+			}
+		}
+	}
 	runSink := events.SinkFunc(func(event events.Event) {
+		if event.TurnID == turnID {
+			reply.Observe(event)
+		}
 		if event.Type == events.EventRunnerPhaseChanged {
 			if payload, ok := event.Payload.(events.RunnerPhasePayload); ok {
 				now := event.Timestamp
@@ -879,6 +890,7 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 		}
 	}
 	status = memoryVerificationTurnStatus(status, runErr)
+	delivery := session.recordTurnDelivery(turnID, status, pendingRequestID, reply.Text(), artifactAttachments, runErr)
 	session.updateTurnStatus(turnID, status, pendingRequestID, errorText, updatedAt)
 	if status == "error" {
 		session.updateTurnPhase(turnID, conversation.PhaseError, "", "", updatedAt)
@@ -917,7 +929,7 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 		})
 	}
 
-	s.publishTurnCompletion(session, turnID, status, updatedAt, priorMessageCount, persistErr == nil)
+	s.publishTurnCompletion(session, turnID, status, updatedAt, priorMessageCount, persistErr == nil, delivery)
 
 	return &SubmitResult{
 		SessionID:        sessionID,

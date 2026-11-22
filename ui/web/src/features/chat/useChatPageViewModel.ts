@@ -235,7 +235,7 @@ const activeHistorySessionID = openQuery.data?.session_id ?? "";
     [toggleTool],
   );
   // V2 groups the flat feed into per-turn items (text + tool + todo segments).
-  const v2Items = useMemo(() => groupFeedItemsIntoTurns(items), [items]);
+  const v2Items = useMemo(() => groupFeedItemsIntoTurns(items, snapshotQuery.data?.turns), [items, snapshotQuery.data?.turns]);
   // User messages sitting in the send queue (pending, not yet accepted by the
   // server) are intentionally NOT rendered as bubbles in the history feed:
   // they only appear once actually sent, when user_message_accepted fires or

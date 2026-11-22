@@ -16,6 +16,7 @@ const (
 	ProviderOpenAICompatible    = llm.ProviderOpenAICompatible
 	ProviderOpenAICodex         = llm.ProviderOpenAICodex
 	ProviderOpenAIResponses     = llm.ProviderOpenAIResponses
+	ProviderGoDexGateway        = llm.ProviderGoDexGateway
 	// ProviderLaya is a native Jev/Laya structured decision endpoint.
 	ProviderLaya = llm.ProviderLaya
 )
@@ -872,6 +873,9 @@ func (c *Config) ModelProfileByID(id string) (ModelProfileConfig, bool) {
 		return normalizeModelProfile(id, profile, c), true
 	}
 	if id == defaultProfileID {
+		if profile := c.ModelProfiles[c.DefaultProfileID]; profile.Provider == ProviderGoDexGateway {
+			return normalizeModelProfile(c.DefaultProfileID, profile, c), true
+		}
 		return normalizeModelProfile(defaultProfileID, ModelProfileConfig{
 			ID:                defaultProfileID,
 			Name:              "Default",
@@ -909,11 +913,14 @@ func normalizeModelProfile(id string, profile ModelProfileConfig, cfg *Config) M
 	if strings.TrimSpace(profile.Model) == "" && cfg != nil {
 		profile.Model = cfg.Model
 	}
-	if strings.TrimSpace(profile.BaseURL) == "" && cfg != nil {
-		profile.BaseURL = cfg.BaseURL
-	}
-	if strings.TrimSpace(profile.APIKey) == "" && cfg != nil {
-		profile.APIKey = cfg.APIKey
+	// Endpoint and credential inheritance would cross a Provider node boundary.
+	if cfg != nil && provider != ProviderGoDexGateway && cfg.ModelProfiles[cfg.DefaultProfileID].Provider != ProviderGoDexGateway {
+		if strings.TrimSpace(profile.BaseURL) == "" {
+			profile.BaseURL = cfg.BaseURL
+		}
+		if strings.TrimSpace(profile.APIKey) == "" {
+			profile.APIKey = cfg.APIKey
+		}
 	}
 	if profile.MaxTokens <= 0 && cfg != nil {
 		profile.MaxTokens = cfg.MaxTokens

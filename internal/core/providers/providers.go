@@ -149,15 +149,7 @@ func Test(ctx context.Context, cfg *config.Config, id string) TestResponse {
 		status.LastTestError = "base_url not configured"
 		return TestResponse{Status: status, OK: false, Error: status.LastTestError}
 	}
-	endpoint := providerModelsEndpoint(provider.BaseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		status.LastTestError = err.Error()
-		return TestResponse{Status: status, OK: false, Error: status.LastTestError}
-	}
-	setProviderModelHeaders(req, provider)
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := requestProviderModels(ctx, provider, 10*time.Second)
 	if err != nil {
 		status.LastTestError = err.Error()
 		return TestResponse{Status: status, OK: false, Error: status.LastTestError}
@@ -198,13 +190,7 @@ func DiscoverModels(ctx context.Context, cfg *config.Config, id string) ModelsRe
 		return ModelsResponse{ProviderID: providerID, OK: false, Error: "base_url not configured"}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, providerModelsEndpoint(provider.BaseURL), nil)
-	if err != nil {
-		return ModelsResponse{ProviderID: providerID, OK: false, Error: err.Error()}
-	}
-	setProviderModelHeaders(req, provider)
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := requestProviderModels(ctx, provider, 15*time.Second)
 	if err != nil {
 		return ModelsResponse{ProviderID: providerID, OK: false, Error: err.Error()}
 	}
@@ -218,6 +204,25 @@ func DiscoverModels(ctx context.Context, cfg *config.Config, id string) ModelsRe
 		return ModelsResponse{ProviderID: providerID, OK: false, Error: err.Error()}
 	}
 	return ModelsResponse{ProviderID: providerID, Models: models, OK: true}
+}
+
+func requestProviderModels(ctx context.Context, provider llm.ProviderConfig, timeout time.Duration) (*http.Response, error) {
+	endpoint := providerModelsEndpoint(provider.BaseURL)
+	client := &http.Client{Timeout: timeout}
+	if provider.Type == config.ProviderGoDexGateway {
+		base, err := llm.GoDexGatewayEndpoint(provider.BaseURL, provider.APIKey)
+		if err != nil {
+			return nil, err
+		}
+		endpoint = base + "/v1/models"
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	setProviderModelHeaders(req, provider)
+	return client.Do(req)
 }
 
 func cloneModels(models []ModelInfo) []ModelInfo {

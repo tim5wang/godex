@@ -239,17 +239,7 @@ func (c *Client) callOnce(ctx context.Context, reqBody []byte) (*protocol.Respon
 		return nil, "", err
 	}
 
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", c.apiKey)
-	httpReq.Header.Set("anthropic-version", "2023-06-01")
-	if c.requestGzip {
-		httpReq.Header.Set("Content-Encoding", "gzip")
-	}
-	// Session affinity for cache-aware routing.
-	if usage, ok := UsageContextFromContext(ctx); ok && strings.TrimSpace(usage.SessionID) != "" {
-		sid := strings.TrimSpace(usage.SessionID)
-		httpReq.Header.Set("session_id", sid)
-	}
+	c.setRequestHeaders(httpReq)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -278,18 +268,8 @@ func (c *Client) streamOnce(ctx context.Context, reqBody []byte, handler StreamH
 		return nil, "", false, err
 	}
 
-	httpReq.Header.Set("Content-Type", "application/json")
+	c.setRequestHeaders(httpReq)
 	httpReq.Header.Set("Accept", "text/event-stream")
-	httpReq.Header.Set("x-api-key", c.apiKey)
-	httpReq.Header.Set("anthropic-version", "2023-06-01")
-	if c.requestGzip {
-		httpReq.Header.Set("Content-Encoding", "gzip")
-	}
-	// Session affinity for cache-aware routing.
-	if usage, ok := UsageContextFromContext(ctx); ok && strings.TrimSpace(usage.SessionID) != "" {
-		sid := strings.TrimSpace(usage.SessionID)
-		httpReq.Header.Set("session_id", sid)
-	}
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -304,6 +284,22 @@ func (c *Client) streamOnce(ctx context.Context, reqBody []byte, handler StreamH
 
 	apiResp, streamed, err := parseMessageStream(resp.Body, handler)
 	return apiResp, "", streamed, err
+}
+
+func (c *Client) setRequestHeaders(req *http.Request) {
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", c.apiKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
+	if c.requestGzip {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
+	if id, ok := req.Context().Value(gatewayCallIDKey{}).(string); ok {
+		req.Header.Set(protocol.ProviderCallIDHeader, id)
+	}
+	// Session affinity for cache-aware routing.
+	if usage, ok := UsageContextFromContext(req.Context()); ok && strings.TrimSpace(usage.SessionID) != "" {
+		req.Header.Set("session_id", strings.TrimSpace(usage.SessionID))
+	}
 }
 
 func newDefaultTransport() *http.Transport {

@@ -321,3 +321,27 @@ HTTP 客户端以 `Accept: text/event-stream` 请求事件，并用最后处理�
 本地用两个独立的 `godex serve` 进程、临时数据目录和假 Provider 验证。相同 turn ID 同时出现在 Web HTTP 路由和配对后的 Wear HTTP 详情。中心重启期间 owner 节点完成该轮，Relay 重连后 HTTP 客户端从原游标续读到完成事件，Wear 读取同一份交付。实测两个租户账号隔离、受限节点凭据访问中心自身会话返回 401、owner 节点离线返回 503。扫描中心临时状态和日志文件，未发现试验消息或回复正文。此轮客户端场景使用 HTTP 请求模拟 Web 与 Wear。
 
 `TestSessionRelayReplaysAfterReconnect` 另覆盖 CenterBridge 两跳续读、同租户另一用户在 host 被拒绝、错误 owner node、无效和过期游标、无游标旧入口及断线后的订阅释放。`TestSessionRefAndReplaySurviveReload` 覆盖通过持久化引用恢复及回放，`TestReplayEventsTurnIDFilter` 验证实时事件过滤。Chromium 的 `clean SSE close` 用例模拟流结束，验证聊天自动重连、重建当前轮的流式文本并重新读取快照。
+
+## N02a 独立 Provider 直连试点
+
+Provider 节点配置本地上游 profile 和密钥。用现有的 `POST /api/usage/models` 发布公开模型别名，再通过 `POST /api/usage/keys` 签发限定该别名的 `gdx_` 凭据。两个接口使用 Provider 节点的管理员凭据。会话节点通过环境变量读取签发的模型网关凭据，并显式选择以下模型配置。
+
+```yaml
+api:
+  default_model: node_gateway.chat
+  providers:
+    node_gateway:
+      type: godex_gateway
+      base_url: https://provider.example.com
+      api_key_env: GODEX_REMOTE_MODEL_KEY
+      models:
+        chat:
+          model: published-chat-alias
+          max_tokens: 4096
+```
+
+`base_url` 指向 Provider 节点，调用使用现有的 `/v1/messages`。Web 设置也可选择 GoDex Provider gateway，模型发现只返回凭据获准访问的已启用别名。网络访问使用 HTTPS，本机试验可使用回环 IP 的 HTTP。Provider 按真实模型网关凭据、模型白名单和预算授权。会话节点与 Provider 日志通过同一个调用 ID 关联，Provider 记录网关凭据的 ID。调用上下文取消会沿 HTTP 传到 Provider。会话节点把远端错误作为该次尝试的终态，回退时由操作者切回原本地模型配置。缓存采用 Provider 自身的行为，回传实测缓存用量。
+
+独立启动中心、会话 owner 和 Provider 三个 GoDex 进程。中心沿 N01 Relay 向 owner 提交 turn，owner 直连 Provider，再由 Provider 调用本地假上游。中心在模型完成前收到增量。两端用量分别为输入 22、输出 3 和缓存读取 8 token。取消传到假上游，模拟错误和 Provider 离线均终止该轮。三条已送达尝试的 ID 在两端一致。检查中心与 owner 的临时文件和日志，未发现上游密钥。
+
+`TestProviderGatewayPlacementStreamsAndEnforcesScope` 复验白名单、用量、缓存降级、取消和上游错误摘要。记账与凭据配置共用单个 SQLite 连接，写入在进程内排队。`TestGatewayCallerDoesNotRepeatOrMoveAnAttempt` 覆盖重定向、截断和离线，`TestGatewayProfileKeepsItsCredentialsAndEndpointScoped` 验证配置隔离。资源腿当前采用直连，后续验收覆盖 registry/relay 动态放置与用户、租户身份联动。

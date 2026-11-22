@@ -14,6 +14,8 @@ func NewCallerForProfile(profile config.ModelProfileConfig) Caller {
 		timeout = 600 * time.Second
 	}
 	switch strings.ToLower(strings.TrimSpace(profile.Provider)) {
+	case config.ProviderGoDexGateway:
+		return newGatewayCaller(profile, timeout)
 	case config.ProviderOpenAICompatible:
 		client := NewOpenAIClient(profile.BaseURL, profile.APIKey, timeout)
 		client.SetRequestGzip(profile.RequestGzip)

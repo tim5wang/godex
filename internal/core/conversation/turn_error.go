@@ -208,6 +208,10 @@ const genericTurnFailureMessage = "That turn failed and couldn't be completed. T
 // request (Phase 4.2 overflow recovery); the runner routes them to
 // OnContextOverflow instead of treating them as terminal.
 func IsContextLengthError(err error) bool {
+	var gatewayErr *gatewayCallError
+	if errors.As(err, &gatewayErr) {
+		return false
+	}
 	var statusErr *apiStatusError
 	if !errors.As(err, &statusErr) {
 		return false

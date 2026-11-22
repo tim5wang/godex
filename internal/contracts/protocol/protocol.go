@@ -179,6 +179,9 @@ const CacheRetentionShort = "short"
 // providers apply a model-aware policy (legacy 24h, modern agent default 30m).
 const CacheRetentionLong = "24h"
 
+// ProviderCallIDHeader correlates one remote model attempt across GoDex nodes.
+const ProviderCallIDHeader = "X-Godex-Provider-Call-ID"
+
 type Request struct {
 	Model                string       `json:"model"`
 	MaxTokens            int          `json:"max_tokens"`

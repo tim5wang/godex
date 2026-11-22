@@ -1179,6 +1179,32 @@ func TestManagerSupportsProviderModelStrategyConfig(t *testing.T) {
 	}
 }
 
+func TestGatewayProfileKeepsItsCredentialsAndEndpointScoped(t *testing.T) {
+	const remote = "remote.model"
+	cfg := &Config{
+		APIKey: "local-secret", BaseURL: "https://local.example", DefaultProfileID: "local.model",
+		ModelProfiles: map[string]ModelProfileConfig{
+			"local.model": {Provider: ProviderAnthropicCompatible},
+			remote:        {Provider: ProviderGoDexGateway},
+		},
+	}
+	profile, _ := cfg.ModelProfileByID(remote)
+	if profile.APIKey != "" || profile.BaseURL != "" {
+		t.Fatal("remote profile inherited the local credential or endpoint")
+	}
+	profile.APIKey, profile.BaseURL = "gdx_fixture", "https://remote.example"
+	cfg.ModelProfiles[remote] = profile
+	cfg.APIKey, cfg.BaseURL, cfg.DefaultProfileID = profile.APIKey, profile.BaseURL, remote
+	local, _ := cfg.ModelProfileByID("local.model")
+	if local.APIKey != "" || local.BaseURL != "" {
+		t.Fatal("local profile inherited the gateway credential or endpoint")
+	}
+	defaultProfile, _ := cfg.ModelProfileByID("default")
+	if defaultProfile != profile {
+		t.Fatalf("default alias selected a different profile: %q", defaultProfile.ID)
+	}
+}
+
 func TestStrategyModelProfilesKeepsCustomPrimaryBeforeStrategyCandidates(t *testing.T) {
 	cfg := &Config{
 		APIKey:            "sk-default",

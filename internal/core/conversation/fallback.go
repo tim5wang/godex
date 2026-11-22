@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 
@@ -137,6 +138,10 @@ func requestForProfile(req protocol.Request, profile config.ModelProfileConfig) 
 
 func isRetryableFallbackError(err error) bool {
 	if err == nil {
+		return false
+	}
+	var gatewayErr *gatewayCallError
+	if errors.As(err, &gatewayErr) {
 		return false
 	}
 	text := strings.ToLower(err.Error())

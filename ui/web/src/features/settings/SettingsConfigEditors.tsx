@@ -161,6 +161,7 @@ export function LLMProvidersEditor({
                       value={provider.type || "anthropic_compatible"}
                       options={[
                         { value: "anthropic_compatible", label: "Anthropic compatible" },
+                        { value: "godex_gateway", label: "GoDex Provider gateway" },
                         { value: "openai_compatible", label: "OpenAI compatible" },
                         { value: "openai_responses", label: "OpenAI Responses" },
                         { value: "openai_codex", label: "OpenAI Codex OAuth" },

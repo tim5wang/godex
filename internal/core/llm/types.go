@@ -11,6 +11,7 @@ const (
 	ProviderOpenAICompatible    = "openai_compatible"
 	ProviderOpenAICodex         = "openai_codex"
 	ProviderOpenAIResponses     = "openai_responses"
+	ProviderGoDexGateway        = "godex_gateway"
 	// ProviderLaya is a native Jev/Laya structured decision endpoint
 	// (laya server.py /predict, Jev-compatible request/response shape). It is
 	// used by workflow decision nodes through decision.NewJevCaller.

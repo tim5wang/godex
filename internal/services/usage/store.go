@@ -43,6 +43,9 @@ func NewSQLiteStore(stateDir string) (*SQLiteStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open usage sqlite store: %w", err)
 	}
+	// Stream completion and model/key administration can write concurrently.
+	// Queue writes through one connection to avoid local SQLITE_BUSY failures.
+	db.SetMaxOpenConns(1)
 	masterKey, err := loadOrCreateMasterKey(stateDir)
 	if err != nil {
 		_ = db.Close()

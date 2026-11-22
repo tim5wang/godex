@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -163,8 +164,13 @@ func registerGatewayRoutes(
 	// GET /v1/models - List available models (OpenAI-compatible format)
 	// Requires gdx_ API key authentication
 	mux.Handle("GET /v1/models", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if !strings.HasPrefix(strings.ToLower(auth), "bearer gdx_") || usageService == nil {
+		secret := bearerValue(r)
+		if !strings.HasPrefix(secret, usage.KeyPrefix) || usageService == nil {
+			writeError(w, http.StatusUnauthorized, fmt.Errorf("Invalid API Key."))
+			return
+		}
+		key, err := usageService.AuthenticateKey(secret)
+		if err != nil {
 			writeError(w, http.StatusUnauthorized, fmt.Errorf("Invalid API Key."))
 			return
 		}
@@ -174,8 +180,11 @@ func registerGatewayRoutes(
 			return
 		}
 		// Convert to OpenAI models list format
-		var openAIModels []map[string]interface{}
+		openAIModels := make([]map[string]interface{}, 0, len(models))
 		for _, m := range models {
+			if !m.Enabled || (len(key.AllowedModels) > 0 && !slices.Contains(key.AllowedModels, m.PublicModel)) {
+				continue
+			}
 			openAIModels = append(openAIModels, map[string]interface{}{
 				"id":       m.PublicModel,
 				"object":   "model",

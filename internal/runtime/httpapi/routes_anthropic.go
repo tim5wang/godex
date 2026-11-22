@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/core/conversation"
@@ -22,6 +23,19 @@ func dispatchAnthropicMessages(
 	key *usage.ProxyAPIKey,
 ) {
 	start := time.Now()
+	callID := r.Header.Get(protocol.ProviderCallIDHeader)
+	if callID != "" {
+		id, err := uuid.Parse(callID)
+		if err != nil {
+			writeAnthropicError(w, http.StatusBadRequest, "invalid_request", "Invalid Provider call ID.")
+			return
+		}
+		if strings.HasPrefix(key.ID, "system:") || len(key.AllowedModels) == 0 {
+			writeAnthropicError(w, http.StatusForbidden, "model_key_required", "A Provider call requires a model key with an explicit allowlist.")
+			return
+		}
+		logger.Infof("provider gateway request: call_id=%s attempt=1 actor=%q", id, key.ID)
+	}
 
 	var req anthropicMessageRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -80,6 +94,10 @@ func dispatchAnthropicMessages(
 		writeAnthropicError(w, http.StatusNotFound, "profile_not_found", "Target model profile not found.")
 		return
 	}
+	if callID != "" && profile.Provider == config.ProviderGoDexGateway {
+		writeAnthropicError(w, http.StatusBadRequest, "invalid_placement", "A Provider gateway must select a local upstream profile.")
+		return
+	}
 
 	// Override model name if configured
 	providerModel := profile.Model
@@ -131,8 +149,9 @@ func dispatchAnthropicMessages(
 	caller := conversation.NewCallerForProfile(profile)
 	resp, err := caller.Call(r.Context(), providerReq)
 	if err != nil {
-		recordUsageGatewayError(usageService, start, key.ID, req.Model, modelMapping, "provider_error", err.Error())
-		writeAnthropicError(w, http.StatusBadGateway, "provider_error", err.Error())
+		message := providerGatewayFailure(r, err)
+		recordUsageGatewayError(usageService, start, key.ID, req.Model, modelMapping, "provider_error", message)
+		writeAnthropicError(w, http.StatusBadGateway, "provider_error", message)
 		return
 	}
 
@@ -145,6 +164,17 @@ func dispatchAnthropicMessages(
 	// Convert and write response
 	anthropicResp := protocolToAnthropicResponse(resp, req.Model)
 	writeJSON(w, http.StatusOK, anthropicResp)
+}
+
+func providerGatewayFailure(r *http.Request, err error) string {
+	if r.Header.Get(protocol.ProviderCallIDHeader) == "" {
+		return err.Error()
+	}
+	// Upstream errors may contain provider credentials or pieces of the input.
+	if r.Context().Err() != nil {
+		return r.Context().Err().Error()
+	}
+	return "Upstream Provider model call failed."
 }
 
 // handleAnthropicGatewayMessages handles POST /v1/messages for the usage gateway.
@@ -820,14 +850,16 @@ func streamAnthropicGatewayMessages(
 		})
 	}
 
+	var failureMessage string
 	if streamErr != nil {
+		failureMessage = providerGatewayFailure(r, streamErr)
 		// Emit an SSE error event so strict consumers (Anthropic SDK, Pi) can
 		// surface a meaningful message instead of an empty assistant turn.
 		flushSSE("error", map[string]interface{}{
 			"type": "error",
 			"error": map[string]interface{}{
 				"type":    "api_error",
-				"message": streamErr.Error(),
+				"message": failureMessage,
 			},
 		})
 	} else {
@@ -883,7 +915,7 @@ func streamAnthropicGatewayMessages(
 			logger.Warnf("usage gateway: failed to record streamed Anthropic call %s: %v", call.ID, err)
 		}
 	} else {
-		recordUsageGatewayError(usageService, start, key.ID, req.Model, modelMapping, "provider_error", streamErr.Error())
+		recordUsageGatewayError(usageService, start, key.ID, req.Model, modelMapping, "provider_error", failureMessage)
 	}
 }
 

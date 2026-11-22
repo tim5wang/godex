@@ -33,6 +33,18 @@ export interface WorkContext {
   updated_at: string;
 }
 
+export interface DesktopDraftReceipt {
+  context: WorkContext;
+  link?: WorkSessionLink;
+}
+
+export interface DesktopDraft {
+  id: string;
+  session_id: string;
+  input: { title: string; background: string; goal: string; bind_session: boolean };
+  result?: DesktopDraftReceipt;
+}
+
 export interface WorkResource {
   id: string;
   title: string;
@@ -415,6 +427,14 @@ export function applyWorkArchitecturePreview(token: string | null, desktopId: st
     { method: "POST", body: JSON.stringify({ preview_id: previewId, idempotency_key: `web-${operation}-${previewId}` }) },
     token,
   );
+}
+
+export function getDesktopDraft(token: string | null, draftId: string) {
+  return request<DesktopDraft>(`/v1/work-context-drafts/${encodeURIComponent(draftId)}`, { method: "GET", cache: "no-store" }, token);
+}
+
+export function confirmDesktopDraft(token: string | null, draftId: string) {
+  return request<DesktopDraftReceipt>(`/v1/work-context-drafts/${encodeURIComponent(draftId)}/confirm`, { method: "POST" }, token);
 }
 
 export function listWorkResources(token: string | null) {

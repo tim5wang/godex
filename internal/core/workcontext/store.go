@@ -1,6 +1,7 @@
 package workcontext
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -25,7 +26,7 @@ import (
 // funcs run AFTER the literal is built, so a number used in both is silently overwritten
 // by the init() one — which is exactly how a new migration can be defined, type-check,
 // and never run. Numbers 7-12 are owned by those init() funcs; new tables start at 13.
-const schemaVersion = 14
+const schemaVersion = 15
 
 // statusArkid is the terminal read-only status.
 const statusArchived = "archived"
@@ -78,6 +79,10 @@ type Store struct {
 	db              *sql.DB
 	recallMu        sync.Mutex
 	recallSnapshots map[string]recallSnapshot
+}
+
+type rowQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 // Open opens (creating if needed) the SQLite database at path with WAL,
@@ -559,6 +564,15 @@ var migrations = map[int][]string{
 			(tenant_id, context_id, owner_id, commit_key) WHERE commit_key <> ''`,
 		`CREATE UNIQUE INDEX wc_architecture_withdraw_key ON wc_architecture_changes
 			(tenant_id, context_id, owner_id, withdraw_key) WHERE withdraw_key <> ''`,
+	},
+	15: {
+		`CREATE TABLE wc_desktop_drafts (
+			id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+			node_id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+			input_json TEXT NOT NULL, created_at TEXT NOT NULL,
+			result_json TEXT NOT NULL DEFAULT '',
+			UNIQUE(tenant_id, owner_id, node_id, session_id, turn_id)
+		)`,
 	},
 }
 

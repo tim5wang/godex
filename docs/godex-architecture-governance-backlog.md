@@ -112,7 +112,7 @@
 
 ### B05 扩展治理动作 · L
 
-- [ ] **B05a** 在 `backend/work_context_tool.go`、`routes_work_contexts.go` 接上创建桌面草稿、核准创建和绑定。对未绑定 session 提供可发现但权限受限的引导入口。
+- [x] **B05a** 未关联的工作桌面模板会话提供按需草稿动作。用户从 Web 回执或 HTTP 确认后，在 SQLite 同一事务创建桌面、按草稿决定是否关联原会话并保存重放回执。覆盖跨所有者、只读设备、错误节点、绑定并发变更和重启。
 - [ ] **B05b** 在 `internal/plugins/taskboard` 和 `backend/taskboard_executor.go` 按动作暴露读卡、预览委派和启动。用同一策略约束 actor 与 card/desktop，卡片人工验收职责继续由人持有。
 - [ ] **B05c** 在 `core/templates`、`session_template.go`、既有模板 HTTP handler 中支持 Agent 创建/修改模板草稿和申请生效。校验 schema revision、模型、Skill、工具与 ACP 内核。模板不授予额外工具权限，生效前比较变更。
 - [ ] **B05d** 建立用户入口与 Agent 授权动作的清单。按资源分批从现有 Web route、slash commands 和 tools 出发，标明每项已支持、待接入、仅人类可做的权限理由及验证入口。优先覆盖桌面、看板、模板、附件交付、MCP/Skill 与会话设置。新增动作时同步更新清单、schema 和访问矩阵。

@@ -76,7 +76,19 @@ func (s *Store) Create(ctx context.Context, scope Scope, input ContextInput) (Co
 	if err := checkScopeWritable(scope); err != nil {
 		return Context{}, err
 	}
-	now := nowRFC3339()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Context{}, err
+	}
+	defer tx.Rollback()
+	item, err := createContextTx(ctx, tx, tenantID, ownerID, input, nowRFC3339())
+	if err != nil {
+		return Context{}, err
+	}
+	return item, tx.Commit()
+}
+
+func createContextTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID string, input ContextInput, now string) (Context, error) {
 	cp := Checkpoint{Revision: 0, CreatedAt: now}
 	item := Context{
 		ID:         newID(),
@@ -89,11 +101,6 @@ func (s *Store) Create(ctx context.Context, scope Scope, input ContextInput) (Co
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Context{}, err
-	}
-	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO wc_contexts(tenant_id, id, owner_id, title, background, goal, status, version, checkpoint_json, created_at, updated_at)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -105,9 +112,6 @@ func (s *Store) Create(ctx context.Context, scope Scope, input ContextInput) (Co
 		return Context{}, err
 	}
 	if err := recordEventTx(ctx, tx, tenantID, item.ID, "context_created", "创建工作桌面", "store", "created:"+item.ID, now); err != nil {
-		return Context{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return Context{}, err
 	}
 	return item, nil

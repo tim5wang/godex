@@ -279,23 +279,27 @@ func (s *Store) LinkSession(ctx context.Context, scope Scope, contextID string, 
 		}
 	}
 	item := SessionLink{ID: newID(), SessionID: sessionID, Topic: link.Topic, Role: role, CreatedAt: now}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO wc_context_sessions(tenant_id, id, context_id, session_id, topic, created_at, role)
-		VALUES(?, ?, ?, ?, ?, ?, ?)`,
-		tenantID, item.ID, contextID, item.SessionID, item.Topic, item.CreatedAt, item.Role); err != nil {
-		return SessionLink{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO wc_session_bindings(session_id,tenant_id,owner_id,context_id) VALUES(?,?,?,?) ON CONFLICT(session_id) DO NOTHING`, sessionID, tenantID, ownerID, contextID); err != nil {
-		return SessionLink{}, err
-	}
-	if err := recordEventTx(ctx, tx, tenantID, contextID, "session_linked",
-		"关联会话："+item.Topic, "session://"+sessionID, "session:"+item.ID+":"+now, now); err != nil {
+	if err := insertSessionLinkTx(ctx, tx, tenantID, ownerID, contextID, item); err != nil {
 		return SessionLink{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return SessionLink{}, err
 	}
 	return item, nil
+}
+
+func insertSessionLinkTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID, contextID string, item SessionLink) error {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO wc_context_sessions(tenant_id, id, context_id, session_id, topic, created_at, role)
+		VALUES(?, ?, ?, ?, ?, ?, ?)`,
+		tenantID, item.ID, contextID, item.SessionID, item.Topic, item.CreatedAt, item.Role); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO wc_session_bindings(session_id,tenant_id,owner_id,context_id) VALUES(?,?,?,?) ON CONFLICT(session_id) DO NOTHING`, item.SessionID, tenantID, ownerID, contextID); err != nil {
+		return err
+	}
+	return recordEventTx(ctx, tx, tenantID, contextID, "session_linked",
+		"关联会话："+item.Topic, "session://"+item.SessionID, "session:"+item.ID+":"+item.CreatedAt, item.CreatedAt)
 }
 
 // UnlinkSession removes a session association from a context.

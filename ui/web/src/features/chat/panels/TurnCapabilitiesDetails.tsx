@@ -5,6 +5,7 @@ import { revokeSessionTurnCapabilities } from "../../../lib/apiAgent";
 import type { Snapshot, TurnCapabilities } from "../../../lib/types";
 import { applyTurnCapabilities } from "../turnCapabilities";
 import { ArchitectureDeliveryButton } from "./ArchitectureDeliveryButton";
+import { DesktopDraftDeliveryButton } from "./DesktopDraftDeliveryButton";
 
 export function TurnCapabilitiesDetails({
   sessionId,
@@ -110,6 +111,9 @@ export function TaskCapabilitiesDetails({
                   ) : null}
                   {receipt.delivery?.kind === "architecture_preview" ? (
                     <ArchitectureDeliveryButton token={token} delivery={receipt.delivery} />
+                  ) : null}
+                  {receipt.delivery?.kind === "desktop_create_draft" ? (
+                    <DesktopDraftDeliveryButton token={token} delivery={receipt.delivery} />
                   ) : null}
                 </li>
               ))}

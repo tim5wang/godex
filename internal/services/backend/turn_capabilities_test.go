@@ -581,7 +581,7 @@ func taskSchemaNames(req protocol.Request) []string {
 	var names []string
 	for _, schema := range req.Tools {
 		switch schema.Name {
-		case taskCapabilitiesControl, readDesktopArchitecture, previewDesktopArchitecture:
+		case taskCapabilitiesControl, readDesktopArchitecture, previewDesktopArchitecture, proposeDesktopAction:
 			names = append(names, schema.Name)
 		}
 	}

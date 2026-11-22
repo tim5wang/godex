@@ -59,6 +59,8 @@ Web 从同一草稿面板确认发布或撤回。发布要求桌面仍处于草�
 
 桌面 Web 编辑器在打开时锁定基准修订，保存时通过 `PUT /v1/work-contexts/{id}/architecture` 提交完整节点列表和 `if_revision`。PUT 与预览提交共用授权入口和版本写入事务，旧修订返回 HTTP 409，编辑器保留草稿。旧客户端可在迁移期间省略 `if_revision`，这类写入在 `architecture.replace` 审计中标记为 `unconditional`。客户端迁移后设置 `runtime.require_architecture_revision: true`，无条件 PUT 将返回 HTTP 428。
 
+用「工作桌面助手」模板开启尚未关联桌面的 Web 或终端会话后，Agent 可通过任务能力发现创建桌面草稿的动作。每轮可保存一份草稿，由用户在 Web 回执中确认，并按草稿内容决定是否关联原会话。确认在同一事务创建桌面、记录关联与保存回执。若确认前原会话已有桌面，关联请求冲突并保留草稿。HTTP 提供 `GET /v1/work-context-drafts/{id}` 与 `POST /v1/work-context-drafts/{id}/confirm`，按当前节点和所有者核对草稿。
+
 ### Agent Step 项目读取试点
 
 在内建 GoDex Kernel 的 Agent 模板上设置 `step_task_actions`，可选 `read_file`、`find`、`grep`、`ls`。业务密钥绑定该模板，并配置独立的本地 `project_dir`。该目录必须与 GoDex 运行数据及会话存储分离。模板编辑页提供「Step 按需动作」选项。

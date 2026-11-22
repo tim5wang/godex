@@ -153,3 +153,48 @@ test("turn inspector shows live capability receipts and revokes the selected tur
   // The status update changes only turn metadata. An assistant delta stays in the feed.
   await expect(page.getByText("Draft is still streaming.", { exact: true })).toHaveCount(1);
 });
+
+test("reviews a desktop draft before confirming creation and linking", async ({ page }) => {
+  await mockBackend(page);
+  await page.addInitScript(() => localStorage.setItem("godex:web:locale", "en"));
+  const sessionId = "playwright-session";
+  const time = "2026-11-22T06:00:00Z";
+  const action = "create_desktop_draft";
+  await page.route(`**/api/sessions/${sessionId}`, (route) => route.fulfill({ json: {
+    session_id: sessionId, locator: { channel: "web", key: sessionId }, messages: [], timeline: [],
+    updated_at: time, running: false, turns: [{
+      id: "desktop-setup", status: "completed", summary: "Prepare a desktop", started_at: time, updated_at: time,
+      capabilities: {
+        resource: `session://${sessionId}`, policy_version: "desktop-setup/v1", authorization: "unbound_desktop_session",
+        call_limit: 1, calls_started: 1, state: "released", selected: [action],
+        receipts: [{ action, status: "completed", ref: "draft-123",
+          delivery: { kind: "desktop_create_draft", resource_id: sessionId, id: "draft-123" } }],
+      },
+    }],
+  } }));
+  await page.route("**/api/v1/work-context-drafts/draft-123", (route) => route.fulfill({ json: {
+    id: "draft-123", session_id: sessionId,
+    input: { title: "Orders desktop", goal: "Track order delivery", background: "", bind_session: true },
+  } }));
+  let confirmed = 0;
+  await page.route("**/api/v1/work-context-drafts/draft-123/confirm", (route) => {
+    expect(route.request().method()).toBe("POST");
+    confirmed++;
+    return route.fulfill({ json: { context: { id: "orders", title: "Orders desktop" }, link: { session_id: sessionId } } });
+  });
+
+  await page.goto(`/chat/web/${sessionId}`);
+  await page.getByRole("button", { name: "Status", exact: true }).click();
+  await page.getByRole("tab", { name: "Turns", exact: true }).click();
+  await page.getByText("Task capabilities", { exact: true }).click();
+  await page.getByRole("button", { name: "Review desktop draft", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Desktop draft" });
+  await expect(dialog.getByText("Track order delivery", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Confirming creates the desktop and links this conversation.")).toBeVisible();
+  expect(confirmed).toBe(0);
+  const confirm = dialog.getByRole("button", { name: "Confirm desktop creation", exact: true });
+  await confirm.click();
+  await expect(dialog.getByText("Desktop created and linked to this conversation.")).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  expect(confirmed).toBe(1);
+});

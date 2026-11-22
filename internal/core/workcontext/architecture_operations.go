@@ -181,11 +181,7 @@ func (s *Store) ArchitectureActionAllowed(ctx context.Context, actor identity.Ac
 	return identity.AuthorizeOperation(actor, action, resource, "", 0, now).Allowed
 }
 
-type architectureRoleQuery interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-func loadArchitectureRole(ctx context.Context, db architectureRoleQuery, resource identity.Resource, actor *identity.Actor, activeOnly bool) error {
+func loadArchitectureRole(ctx context.Context, db rowQueryer, resource identity.Resource, actor *identity.Actor, activeOnly bool) error {
 	return db.QueryRowContext(ctx, `
 		SELECT l.role FROM wc_session_bindings b
 		JOIN wc_context_sessions l ON b.tenant_id=l.tenant_id AND b.context_id=l.context_id AND b.session_id=l.session_id

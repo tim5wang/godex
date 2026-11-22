@@ -41,7 +41,7 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 				switch {
 				case errors.Is(err, workcontext.ErrNotFound), errors.Is(err, taskboard.ErrCardNotFound):
 					status = http.StatusNotFound
-				case errors.Is(err, workcontext.ErrArchitectureDenied):
+				case errors.Is(err, workcontext.ErrArchitectureDenied), errors.Is(err, workcontext.ErrDesktopDraftDenied):
 					status = http.StatusForbidden
 				case errors.Is(err, workcontext.ErrArchitectureRevisionRequired):
 					status = http.StatusPreconditionRequired
@@ -60,6 +60,7 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 	id := func(r *http.Request) string { return strings.TrimSpace(r.PathValue("id")) }
 	invalidJSON := func(err error) error { return fmt.Errorf("%w: %v", workcontext.ErrInvalid, err) }
 	registerWorkArchitectureRoutes(handle, service, invalidJSON)
+	registerDesktopDraftRoutes(handle, service)
 	handle("GET /v1/work-contexts", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		return s.List(r.Context(), scope)
 	})

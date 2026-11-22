@@ -65,6 +65,9 @@ func (s *Service) runTurnWithCapabilities(ctx context.Context, session *sessionS
 	}
 	scope := s.desktopTaskCapabilities(ctx, session, options.TurnID, options.RuntimeContext, previous)
 	if scope == nil {
+		scope = s.unboundDesktopTaskCapabilities(ctx, session, options.TurnID, options.RuntimeContext.Source)
+	}
+	if scope == nil {
 		if previous != nil {
 			session.markTurnCapabilitiesUnavailable(options.TurnID)
 		}

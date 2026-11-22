@@ -22,6 +22,7 @@ func registerGatewayRoutes(
 	protected func(http.Handler) http.Handler,
 	nkLookup nodeProxyTokenLookup,
 ) {
+	registerProviderRelayMessages(mux, manager, usageService)
 	mux.Handle("POST /v1/chat/completions", gunzipBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Check if this is a usage gateway request (proxy key auth)
 		auth := strings.TrimSpace(r.Header.Get("Authorization"))

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/identity"
 	"github.com/tim5wang/godex/internal/platform/logger"
 )
@@ -171,6 +172,10 @@ var relayForwardedHeaders = []string{
 	WatchScopesHeader,
 }
 
+var providerForwardedHeaders = []string{
+	"Content-Type", "Content-Encoding", "Accept", "X-Api-Key", protocol.ProviderCallIDHeader,
+}
+
 // defaultForwardTimeout bounds non-streaming forwarded requests when the
 // handler has no explicit Timeout. Without it a node that silently stops
 // answering (half-open relay, wedged process) would hang the proxy forever;
@@ -254,7 +259,24 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	p.serveAuthorized(w, r, nodeID, "/"+after, decision, false)
+}
 
+// ProviderHandler uses the same metered transport with a model-only route,
+// an explicitly authenticated actor and a separate header allowlist.
+func (p *ProxyHandler) ProviderHandler(authorize func(*http.Request, string) (identity.Decision, int)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nodeID := r.PathValue("id")
+		decision, status := authorize(r, nodeID)
+		if status != 0 {
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
+		p.serveAuthorized(w, r, nodeID, protocol.RelayedProviderMessagesPath, decision, true)
+	})
+}
+
+func (p *ProxyHandler) serveAuthorized(w http.ResponseWriter, r *http.Request, nodeID, path string, decision identity.Decision, provider bool) {
 	// Quota (design §7): the tenant's daily byte allowance is checked here, at the
 	// single point every forwarded request passes. AFTER NodeAccess on purpose, so a
 	// request that is not authorised at all is reported as forbidden rather than as
@@ -271,9 +293,9 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Local direct: the center also runs as its own node. Serve the request
 	// in-process with the path the local httpapi expects (relay prefix
 	// stripped), keeping body/query/headers untouched.
-	if p.localHandler != nil && nodeID == p.localNodeID {
+	if !provider && p.localHandler != nil && nodeID == p.localNodeID {
 		clone := r.Clone(r.Context())
-		clone.URL.Path = "/" + after
+		clone.URL.Path = path
 		clone.RequestURI = ""
 		// Metered like a forward, even though no relay hop happens: it is still a
 		// tenant's traffic through the center's proxy surface, and omitting it
@@ -302,7 +324,7 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	req := ForwardRequest{
 		Method: r.Method,
-		Path:   "/" + after,
+		Path:   path,
 		Query:  r.URL.RawQuery,
 		Body:   body,
 	}
@@ -314,7 +336,12 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// node it paired with would arrive at the target node with no authority at
 	// all and be rejected — the multi-node remote control would fail at runtime
 	// even though every individual piece looked correct.
-	for _, h := range relayForwardedHeaders {
+	forwarded := relayForwardedHeaders
+	if provider {
+		forwarded = providerForwardedHeaders
+		req.Query = ""
+	}
+	for _, h := range forwarded {
 		if v := r.Header.Get(h); v != "" {
 			req.Headers[h] = v
 		}

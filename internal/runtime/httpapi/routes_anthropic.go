@@ -34,7 +34,8 @@ func dispatchAnthropicMessages(
 			writeAnthropicError(w, http.StatusForbidden, "model_key_required", "A Provider call requires a model key with an explicit allowlist.")
 			return
 		}
-		logger.Infof("provider gateway request: call_id=%s attempt=1 actor=%q", id, key.ID)
+		principal, _ := PrincipalFromContext(r.Context())
+		logger.Infof("provider gateway request: call_id=%s attempt=1 actor=%q tenant=%q key_id=%q", id, principal.UserID, principal.TenantID, key.ID)
 	}
 
 	var req anthropicMessageRequest

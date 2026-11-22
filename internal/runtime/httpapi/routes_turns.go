@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tim5wang/godex/internal/core/config"
+	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/services/backend"
 	"github.com/tim5wang/godex/internal/services/commands"
@@ -46,7 +47,11 @@ func registerTurnRoutes(
 		}
 		ref := backend.SessionRef{SessionID: r.PathValue("id")}
 		principal, _ := PrincipalFromContext(r.Context())
-		result, err := service.SubmitTurn(r.Context(), ref, envelope, backend.TurnOptions{
+		ctx := r.Context()
+		if principal.AuthMethod == AuthMethodRelayTrust {
+			ctx = conversation.WithGatewayRelayAuth(ctx, manager.Current().Control.CenterURL, bearerValue(r))
+		}
+		result, err := service.SubmitTurn(ctx, ref, envelope, backend.TurnOptions{
 			Entrypoint:          backend.TurnEntrypointHTTP,
 			QueueMode:           backend.QueueMode(req.QueueMode),
 			AllowTemplateDrafts: principal.IsHumanOperator(),

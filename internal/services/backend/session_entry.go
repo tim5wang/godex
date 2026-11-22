@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/platform/logger"
@@ -146,7 +147,7 @@ func (s *Service) SubmitTurn(ctx context.Context, ref SessionRef, envelope messa
 	envelope.Metadata["actor_user_id"] = actor.UserID
 	envelope.Metadata["actor_tenant_id"] = actor.TenantID
 	// Operator authority only travels with the immediately accepted turn.
-	runContext := context.Background()
+	runContext := conversation.CarryGatewayRelayAuth(ctx, context.Background())
 	if opts.AllowTemplateDrafts || opts.Entrypoint == TurnEntrypointTUI {
 		runContext = context.WithValue(runContext, templateDraftAuthorityKey{}, true)
 	}

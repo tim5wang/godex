@@ -87,6 +87,9 @@ type Client struct {
 	// requestGzip gzip-compresses the request body (Content-Encoding: gzip)
 	// for providers known to accept it (such as a godex usage gateway).
 	requestGzip bool
+	// Gateway metadata is set on the per-invocation client copy.
+	providerCallID     string
+	providerRelayToken string
 }
 
 // NewClient creates a shared conversation client.
@@ -293,8 +296,11 @@ func (c *Client) setRequestHeaders(req *http.Request) {
 	if c.requestGzip {
 		req.Header.Set("Content-Encoding", "gzip")
 	}
-	if id, ok := req.Context().Value(gatewayCallIDKey{}).(string); ok {
-		req.Header.Set(protocol.ProviderCallIDHeader, id)
+	if c.providerCallID != "" {
+		req.Header.Set(protocol.ProviderCallIDHeader, c.providerCallID)
+	}
+	if c.providerRelayToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.providerRelayToken)
 	}
 	// Session affinity for cache-aware routing.
 	if usage, ok := UsageContextFromContext(req.Context()); ok && strings.TrimSpace(usage.SessionID) != "" {

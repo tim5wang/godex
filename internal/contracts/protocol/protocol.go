@@ -182,6 +182,9 @@ const CacheRetentionLong = "24h"
 // ProviderCallIDHeader correlates one remote model attempt across GoDex nodes.
 const ProviderCallIDHeader = "X-Godex-Provider-Call-ID"
 
+// RelayedProviderMessagesPath is the Provider node's Relay-only model endpoint.
+const RelayedProviderMessagesPath = "/v1/relay/provider/messages"
+
 type Request struct {
 	Model                string       `json:"model"`
 	MaxTokens            int          `json:"max_tokens"`

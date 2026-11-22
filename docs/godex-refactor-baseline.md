@@ -344,4 +344,14 @@ api:
 
 独立启动中心、会话 owner 和 Provider 三个 GoDex 进程。中心沿 N01 Relay 向 owner 提交 turn，owner 直连 Provider，再由 Provider 调用本地假上游。中心在模型完成前收到增量。两端用量分别为输入 22、输出 3 和缓存读取 8 token。取消传到假上游，模拟错误和 Provider 离线均终止该轮。三条已送达尝试的 ID 在两端一致。检查中心与 owner 的临时文件和日志，未发现上游密钥。
 
-`TestProviderGatewayPlacementStreamsAndEnforcesScope` 复验白名单、用量、缓存降级、取消和上游错误摘要。记账与凭据配置共用单个 SQLite 连接，写入在进程内排队。`TestGatewayCallerDoesNotRepeatOrMoveAnAttempt` 覆盖重定向、截断和离线，`TestGatewayProfileKeepsItsCredentialsAndEndpointScoped` 验证配置隔离。资源腿当前采用直连，后续验收覆盖 registry/relay 动态放置与用户、租户身份联动。
+`TestProviderGatewayPlacementStreamsAndEnforcesScope` 复验白名单、用量、缓存降级、取消和上游错误摘要。记账与凭据配置共用单个 SQLite 连接，写入在进程内排队。`TestGatewayCallerDoesNotRepeatOrMoveAnAttempt` 覆盖重定向、截断和离线，`TestGatewayProfileKeepsItsCredentialsAndEndpointScoped` 验证配置隔离。
+
+## N02a Provider Relay 节点放置
+
+Provider 和会话节点加入同一个中心。Provider 发布 `provider_relay` 节点能力，沿用模型别名与受限 `gdx_` 凭据。将会话节点 `godex_gateway` profile 的 `base_url` 配置为 `https://center.example.com/api/control/nodes/<provider-id>/provider`，前缀须与会话节点的 `control.center_url` 一致。节点 ID 在每次调用时从中心 registry 解析。节点信任设置与流量额度沿用 Relay 现有策略。
+
+用户经中心进入会话节点并提交实时 HTTP turn。中心在转发模型请求前重新验证该用户的登录凭据、租户节点权限与 Provider 能力。跨租户的代读权限不授权模型调用。中心转发模型凭据、调用 ID 和认证后的用户与租户身份。Provider 验证本地 Relay 信任、模型白名单和预算。原登录凭据仅在会话节点的实时 turn 内存中使用，turn 完成或取消时关闭授权。队列、重启恢复和后台 Agent 的远端模型调用仍需专属授权。
+
+本机三进程验证中心同时通过 Relay 连接独立会话节点与 Provider。真实登录的租户用户在模型完成前收到流式增量，两端用量一致。取消和 Provider 中途断开都关闭假上游，未再派发该模型尝试。另验证另一租户、节点改归其他租户、退出登录、目标缺少能力和节点离线的拒绝结果。调用 ID 在三端日志可关联，Provider 记录的是中心认证的用户与租户。
+
+`TestProviderRelayRechecksActorAndTarget` 验证节点与凭据检查。`TestProviderRelayDropsCallerSecretsAndClosesOnDisconnect` 覆盖转发白名单、身份伪造及实际中继断开。`TestGatewayCallerBindsRelayCredentialToCenter` 验证目标中心绑定及 turn 结束后的授权关闭。回退时把 `base_url` 切回 Provider 直连地址，或切换回本地 profile。

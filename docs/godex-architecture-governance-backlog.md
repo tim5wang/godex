@@ -241,7 +241,7 @@
 ### N02 独立 Provider 和工具执行节点 · L
 
 - [x] **N02a 直连试点** 通过现有模型网关在独立 Provider 执行流式调用。验收用量回传、取消、错误、凭据分离和缓存能力降级。见 [N02a 配置与验收](./godex-refactor-baseline.md#n02a-独立-provider-直连试点)。
-- [ ] **N02a 节点放置** 将远端 Caller 接入 registry/relay 的资源发现和节点授权，贯通用户与租户身份，验证节点授权撤销及 Relay 中断后的调用状态。
+- [x] **N02a 节点放置** 在经中心 Relay 进入的已认证实时 HTTP turn 中，按 registry 节点 ID 放置 Provider 调用。每次调用重新检查用户会话、租户节点权限和节点能力。验证权限撤销、用户退出、中继中断与取消。见 [N02a Relay 配置与验收](./godex-refactor-baseline.md#n02a-provider-relay-节点放置)。
 - [ ] **N02b** 在 `toolruntime` 入口通过同一放置协议试用只读或幂等工具。现场用租约和引用重放验证断线，在远端执行前重新校验 workspace 与权限。可写扩展在独立新任务里过取消恢复和并发故障门禁。
 - 验收 N01 拓扑之外，增加独立 Provider/工具进程。每个角色日志明确 run id/attempt 与 actor，未授权节点不可调用，过期响应被丢弃或记录为人工待处理，断线前后避免副作用重复。测试各步可用时与不可用时的降级。回退切回本地 adapter，保留已完成回执。
 

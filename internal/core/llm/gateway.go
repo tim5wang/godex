@@ -22,3 +22,14 @@ func GoDexGatewayEndpoint(baseURL, key string) (string, error) {
 	}
 	return strings.TrimRight(endpoint.String(), "/"), nil
 }
+
+// GoDexProviderRelay reports whether the configured endpoint is the center's
+// dedicated Provider route and returns the center base it belongs to.
+func GoDexProviderRelay(endpoint string) (string, bool) {
+	base, route, found := strings.Cut(endpoint, "/api/control/nodes/")
+	node, foundNode := strings.CutSuffix(route, "/provider")
+	if !found || !foundNode || node == "" || node == "." || node == ".." || strings.ContainsAny(node, "/%\\") {
+		return "", false
+	}
+	return base, true
+}

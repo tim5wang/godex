@@ -84,9 +84,13 @@ func (s *Service) submitAsyncWithGate(runContext context.Context, session *sessi
 	}
 
 	finishCtx, cancel := context.WithCancelCause(runContext)
+	finishCtx, closeRelayGrant := conversation.BindGatewayRelayAuth(finishCtx)
 	session.setActiveTurn(turn.TurnID, cancel, result.UpdatedAt)
 	go func() {
 		defer func() {
+			if closeRelayGrant != nil {
+				closeRelayGrant()
+			}
 			session.clearActiveTurn(turn.TurnID)
 			release()
 			s.startQueuedTurns(session)

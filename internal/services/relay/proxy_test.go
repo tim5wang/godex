@@ -10,7 +10,80 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tim5wang/godex/internal/contracts/protocol"
+	"github.com/tim5wang/godex/internal/core/identity"
 )
+
+func TestProviderRelayDropsCallerSecretsAndClosesOnDisconnect(t *testing.T) {
+	const nodeID, credential = "node-provider", "ck_provider_test"
+	hub, wsURL := serveRelayHub(t, func(id, key string) bool { return id == nodeID && key == credential })
+	stopped := make(chan struct{})
+	provider := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != protocol.RelayedProviderMessagesPath || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "" {
+			t.Error("model route carried caller credentials or an unexpected target")
+		}
+		if !ValidateRelayTrust(r.Header.Get(RelayTrustHeader), nodeID, credential) || r.Header.Get("X-Api-Key") != "gdx_scoped" ||
+			r.Header.Get("Content-Encoding") != "gzip" || r.Header.Get(protocol.ProviderCallIDHeader) != "fixture-attempt" {
+			t.Error("missing trusted model headers")
+		}
+		actor, ok := DecodeVouch(r.Header.Get(VouchIdentityHeader))
+		if !ok || actor != (VouchIdentity{TenantID: "tenant", UserID: "alice"}) {
+			t.Errorf("wrong authorized actor: %+v", actor)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: started\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(stopped)
+	})
+	client := NewAgent(AgentConfig{CenterURL: wsURL, NodeID: nodeID, Credential: credential, Handler: provider, ReconnectMin: time.Minute})
+	if err := client.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer client.Stop(context.Background())
+	waitOnline(t, hub, nodeID)
+	proxy := NewProxyHandler(hub, nil)
+	mux := http.NewServeMux()
+	mux.Handle("POST /control/nodes/{id}/provider/v1/messages", proxy.ProviderHandler(func(_ *http.Request, _ string) (identity.Decision, int) {
+		return identity.Decision{Allowed: true, UserID: "alice", TenantID: "tenant"}, 0
+	}))
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/control/nodes/"+nodeID+"/provider/v1/messages?unused=value", strings.NewReader("fixture"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer center-login")
+	req.Header.Set(VouchIdentityHeader, EncodeVouch("other-tenant", "other-user"))
+	req.Header.Set(RelayTrustHeader, "forged")
+	req.Header.Set("X-Api-Key", "gdx_scoped")
+	req.Header.Set("Content-Encoding", "gzip")
+	req.Header.Set(protocol.ProviderCallIDHeader, "fixture-attempt")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	reader := bufio.NewReader(resp.Body)
+	first, err := reader.ReadString('\n')
+	if err != nil || resp.StatusCode != http.StatusOK || first != "data: started\n" {
+		t.Fatalf("first frame=%q status=%d err=%v", first, resp.StatusCode, err)
+	}
+	hub.Disconnect(nodeID)
+	rest, err := io.ReadAll(reader)
+	if err != nil || string(rest) != "\n" {
+		t.Fatalf("stream after disconnect=%q err=%v", rest, err)
+	}
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		t.Fatal("disconnect did not cancel the model handler")
+	}
+}
 
 func TestProxyHandlerForwardsToNode(t *testing.T) {
 	hub, wsURL := serveRelayHub(t, func(nodeID, credential string) bool {

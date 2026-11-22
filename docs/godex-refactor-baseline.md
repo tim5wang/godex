@@ -94,7 +94,7 @@ python3 scripts/measure_local_startup.py "$dist_dir/godex-v1.6.0-mac-apple/godex
 
 `github.com/tim5wang/godex/react` 提供 Caller、工具注册、事件、取消和 JSON v1 快照。外部计算器在临时 Go module 中用公开路径测试成功，包括完成工具批次后取消并恢复。依赖闭包只有 Go 标准库、`react` 及 GoDex 的共享 loop、模型上下文和消息契约三个内部包。macOS arm64 剥离调试信息后的示例为 2,623,570 字节。现有 GoDex 客户端经适配使用同一个 loop，延续产品的事件与持久化契约。
 
-`make verify` 通过 Go 测试、静态检查、文档构建、Web 测试及路由体积门禁。发布包通过本机空状态启动、自身节点发现、代理元数据和文件列表冒烟。`make release` 的四个平台包通过校验。GoDex 采用 MIT 许可证。归档同时校验 `LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。声明从对应平台的实际 Go 依赖和 Vite 构建输出生成，包含可取得的原文；清单逐项标记原文缺失。缺项包括 `agent-local-voice-engine`、`min-tui` 及部分 Web 依赖。独立 `react` 包只使用 GoDex 及标准库，自身许可证和 Go 许可证均已提供。
+`make verify` 通过 Go 测试、静态检查、文档构建、Web 测试及路由体积门禁。发布包通过本机空状态启动、自身节点发现、代理元数据和文件列表冒烟。`make release` 的四个平台包通过校验。GoDex 采用 MIT 许可证。归档同时校验 `LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。声明从对应平台的实际 Go 依赖和 Vite 构建输出生成，并引用锁定版本的上游原文补齐 FlowGram、Remark、Victory 等 npm 包的缺项。剩余原文缺项为 `agent-local-voice-engine`、`min-tui`、`@ant-design/icons-svg`、`bezier-js` 和 `format`。独立 `react` 包只使用 GoDex 及标准库，自身许可证和 Go 许可证均已提供。
 
 | 平台 | GoDex 二进制字节 | 较 A03 增幅 |
 | --- | ---: | ---: |

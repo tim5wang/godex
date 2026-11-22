@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 
 const output = process.argv[2];
@@ -63,8 +64,42 @@ for (const [name, version, directory] of modules) {
 }
 
 const frontend = JSON.parse(readFileSync("internal/uiassets/embedded_dist/.vite/licenses.json", "utf8"));
+const webLicenseSources = {
+  "remark-math@6.0.0": ["remark-math.txt", "https://github.com/remarkjs/remark-math/blob/6.0.0/license"],
+  "rehype-katex@7.0.1": ["remark-math.txt", "https://github.com/remarkjs/remark-math/blob/rehype-katex%407.0.1/license"],
+  "is-mobile@5.0.0": ["is-mobile.txt", "https://github.com/juliangruber/is-mobile/blob/v5.0.0/README.md#license"],
+  "victory-vendor@37.3.6": ["victory.txt", "https://github.com/FormidableLabs/victory/blob/v37.3.6/LICENSE.txt"],
+};
+
+function victoryVendorNotices(version) {
+  const fromWeb = createRequire(new URL("../ui/web/package.json", import.meta.url));
+  const fromRecharts = createRequire(fromWeb.resolve("recharts/package.json"));
+  const manifest = fromRecharts.resolve("victory-vendor/package.json");
+  if (JSON.parse(readFileSync(manifest, "utf8")).version !== version) return "";
+  const vendorDir = path.join(path.dirname(manifest), "lib-vendor");
+  return readdirSync(vendorDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort()
+    .map((name) => `--- Bundled ${name} ---\n${noticeText(path.join(vendorDir, name))}`)
+    .join("\n\n");
+}
+
+function webNotice(name, version, text, identifier) {
+  if (text) return text;
+  const bundled = name.startsWith("@flowgram.ai/") && version === "1.0.15" && identifier === "MIT";
+  const source = bundled
+    ? ["flowgram.txt", "https://github.com/bytedance/flowgram.ai/blob/v1.0.15/LICENSE"]
+    : webLicenseSources[`${name}@${version}`];
+  if (!source) return "";
+  const [file, url] = source;
+  const upstream = readFileSync(new URL(`release-licenses/${file}`, import.meta.url), "utf8").trim();
+  const vendorText = name === "victory-vendor" ? victoryVendorNotices(version) : "";
+  return [`Source: ${url}`, upstream, vendorText].filter(Boolean).join("\n\n");
+}
+
 const webNotices = frontend.map(({ name, version, text, identifier }) =>
-  section(`${name}@${version}`, text, identifier),
+  section(`${name}@${version}`, webNotice(name, version, text, identifier), identifier),
 );
 const report = [
   "# GoDex third-party notices",

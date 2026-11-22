@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/identity"
 	"github.com/tim5wang/godex/internal/core/workcontext"
@@ -17,12 +18,26 @@ import (
 )
 
 const architectureAuditCategory = "architecture_operation"
+const deliveryArchitecturePreview = "architecture_preview"
 
 // RunWorkArchitecture runs an interactive operation as the principal already
 // authenticated by the transport. The backing node comes from the local host.
 func (s *Service) RunWorkArchitecture(ctx context.Context, principal identity.Principal, contextID string, command workcontext.ArchitectureCommand) (workcontext.ArchitectureResult, error) {
 	nodeID := s.workArchitectureNode()
 	return s.runWorkArchitecture(ctx, identity.Actor{Principal: principal, NodeID: nodeID}, nodeID, contextID, command)
+}
+
+// ReadWorkArchitecturePreview resolves a preview on the serving node for the authenticated viewer.
+func (s *Service) ReadWorkArchitecturePreview(ctx context.Context, principal identity.Principal, contextID, previewID string) (workcontext.ArchitectureResult, error) {
+	store, err := s.WorkContexts()
+	if err != nil {
+		return workcontext.ArchitectureResult{}, err
+	}
+	resource := identity.Resource{
+		NodeID: s.workArchitectureNode(), ID: strings.TrimSpace(contextID),
+		TenantID: principal.TenantID, OwnerID: principal.UserID,
+	}
+	return store.ReadArchitecturePreview(ctx, principal, resource, strings.TrimSpace(previewID), s.now())
 }
 
 func (s *Service) workArchitectureNode() string {
@@ -110,9 +125,32 @@ func (s *Service) callWorkArchitectureTool(ctx context.Context, sessionID, expec
 	raw, err := json.Marshal(result)
 	output := tools.ToolResult{Text: string(raw), Structured: result}
 	if expectedDesktopID != "" && result.PreviewID != "" {
-		output.Metadata = map[string]any{toolruntime.TaskCapabilityReceiptRef: result.PreviewID}
+		output.Metadata = map[string]any{
+			toolruntime.TaskCapabilityReceiptDelivery: architecturePreviewDelivery(contextID, result.PreviewID),
+		}
 	}
 	return output, err
+}
+
+func architecturePreviewDelivery(desktopID, previewID string) protocol.DeliveryRef {
+	return protocol.DeliveryRef{Kind: deliveryArchitecturePreview, ResourceID: desktopID, ID: previewID}
+}
+
+// qualifyLegacyDesktopReceipts only interprets IDs issued by the desktop preview policy.
+func qualifyLegacyDesktopReceipts(summary *toolruntime.TaskCapabilitySummary) {
+	if summary.PolicyVersion != "desktop-architecture/v1" || summary.Authorization != "desktop_session_role" {
+		return
+	}
+	id, ok := strings.CutPrefix(summary.Resource, "work_context://")
+	if !ok || id == "" {
+		return
+	}
+	for i := range summary.Receipts {
+		receipt := &summary.Receipts[i]
+		if receipt.Action == previewDesktopArchitecture && receipt.Status == "completed" && receipt.Ref != "" && receipt.Delivery == (protocol.DeliveryRef{}) {
+			receipt.Delivery = architecturePreviewDelivery(id, receipt.Ref)
+		}
+	}
 }
 
 func (s *sessionState) architectureTaskActionRevoked(turnID string, action identity.Action) bool {

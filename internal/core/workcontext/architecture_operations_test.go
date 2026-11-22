@@ -37,6 +37,11 @@ func TestArchitectureOperationsPersistReceiptsAndCompensate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	saved, err := store.ReadArchitecturePreview(ctx, actor.Principal, resource, preview.PreviewID, now.Add(time.Hour))
+	if err != nil || saved.PreviewID != preview.PreviewID || saved.BaseRevision != preview.BaseRevision ||
+		saved.ExpiresAt != preview.ExpiresAt || len(saved.Architecture.Nodes) != 1 || saved.Architecture.Nodes[0].Name != "new" {
+		t.Fatalf("saved proposal after restart and expiry = %+v, %v", saved, err)
+	}
 	run := func(command ArchitectureCommand) (ArchitectureResult, error) {
 		t.Helper()
 		result, _, err := store.RunArchitecture(ctx, actor, resource, command, now)

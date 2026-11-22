@@ -98,7 +98,8 @@
 - [x] 本地 durable subagent Job 可按角色策略延迟加载 `read_file`。宿主绑定会话、Job、执行尝试与工作区，并检查父 Agent 当前工具权限。读取前将额度和回执写入 Job，重开沿用已扣减额度并清空当前选中状态。Taskboard 现有直接激活保留。
 - [x] 桌面回合的 HTTP、Web 与 TUI 支持撤销单个动作。新请求收回该动作的 schema，同轮旧版架构工具也执行撤销规则。原 turn 的额度和回执保留，撤销状态在审批续跑和重开后继续生效。
 - [x] 本地 durable subagent Job 的 HTTP 与 Web 检视面板支持撤销已声明的 `read_file` 动作。只有会话所有者可撤销本会话的 Job 动作。回执写入保留撤销记录，沿同一 Job ID 恢复时继续拦截读取。
-- B03 后续扩展支持的动作种类，补齐统一交付引用、等待与计费，以及跨进程执行的授权验证。
+- [x] 架构预览接入首个结构化交付引用。动作回执可以打开原草稿，HTTP 重新校验当前权限。JSON、SQLite 重开和旧预览回执兼容均纳入回归。
+- B03 后续扩展动作和交付类型，补齐等待与计费，以及跨进程执行的授权验证。
 - 验收用 fake caller 分别运行简单任务、同轮组合两种能力、并发撤销、额度耗尽和重开恢复。第二任务不继承首个任务的临时能力，下一请求没有多余 schema。测试 `go test ./internal/toolruntime ./internal/tools ./internal/agent/... ./internal/services/backend -count=1`。回退禁用任务能力视图与投影，将旧 bundle 恢复为模型请求来源。 [对话级运行时编排](./conversation-runtime-orchestration.md)
 
 ### B04 自主发现桌面能力并交付架构草稿 · L

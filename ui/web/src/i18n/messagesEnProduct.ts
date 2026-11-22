@@ -1,3 +1,4 @@
+import { taskCapabilitiesEn } from "./messagesTaskCapabilities";
 import { recallDiagnosticsEn } from "./messagesRecallDiagnostics";
 import { enProductExtraMessages } from "./messagesEnProductExtra";
 
@@ -228,46 +229,7 @@ export const enProductMessages = {
       contextInspectorTokenCount: "{count} tokens",
       turnsTitle: "Turns",
       noTurns: "No turn records yet.",
-      capabilities: {
-        title: "Task capabilities",
-        calls: "{used} / {limit} calls used",
-        selected: "Selected",
-        active: "Loaded",
-        resource: "Resource",
-        authorization: "Authorization",
-        policy: "Policy version",
-        receipts: "Action receipts",
-        reference: "Reference",
-        revoke: "Revoke capabilities",
-        revokeConfirm: "Revoke this turn’s capabilities?",
-        revokeHint: "This blocks future scoped calls. The turn can still continue.",
-        revokedActions: "Revoked actions",
-        revokeAction: "Revoke {action}",
-        revokeActionConfirm: "Revoke {action} for this turn?",
-        revokeJobActionConfirm: "Revoke {action} for this job?",
-        revokeActionSubmit: "Revoke action",
-        actions: {
-          read_file: "Read file",
-          desktop_architecture_read: "Read architecture",
-          desktop_architecture_preview: "Preview architecture draft",
-        },
-        sources: { desktop_session_role: "Desktop session role", job_tool_policy: "Job tool policy" },
-        states: {
-          open: "Available",
-          waiting_approval: "Waiting for approval",
-          interrupted: "Interrupted",
-          unavailable: "Unavailable",
-          released: "Released",
-          revoked: "Revoked",
-        },
-        outcomes: {
-          started: "Started",
-          completed: "Completed",
-          failed: "Failed",
-          skipped: "Skipped",
-          unknown: "Outcome unknown",
-        },
-      },
+      capabilities: taskCapabilitiesEn,
       retryTurn: "Retry turn",
       retryRequested: "Retry started",
       resumeTurn: "Resume turn",

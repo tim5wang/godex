@@ -170,6 +170,13 @@ export interface WorkArchitecture {
   updated_at: string;
 }
 
+export interface WorkArchitecturePreview {
+  architecture: WorkArchitecture;
+  preview_id: string;
+  base_revision: number;
+  expires_at: string;
+}
+
 // WorkTodo is a first-class plan item: unlike the free-text checkpoint lists it
 // carries status, an owner and a due time, and is edited in place under a version.
 export type WorkTodoStatus = "todo" | "doing" | "done" | "blocked";
@@ -389,6 +396,14 @@ export function saveWorkArchitecture(token: string | null, id: string, architect
   return request<WorkArchitecture>(
     `/v1/work-contexts/${encodeURIComponent(id)}/architecture`,
     { method: "PUT", body: JSON.stringify({ nodes: architecture.nodes }) },
+    token,
+  );
+}
+
+export function getWorkArchitecturePreview(token: string | null, desktopId: string, previewId: string) {
+  return request<WorkArchitecturePreview>(
+    `/v1/work-contexts/${encodeURIComponent(desktopId)}/architecture/previews/${encodeURIComponent(previewId)}`,
+    { method: "GET", cache: "no-store" },
     token,
   );
 }

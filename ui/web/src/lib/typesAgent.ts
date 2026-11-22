@@ -221,6 +221,12 @@ export interface TurnRecord {
   capabilities?: TurnCapabilities;
 }
 
+export interface DeliveryRef {
+  kind: string;
+  resource_id: string;
+  id: string;
+}
+
 export interface TurnCapabilities {
   resource: string;
   policy_version: string;
@@ -232,7 +238,7 @@ export interface TurnCapabilities {
   active?: string[];
   revoked_actions?: string[];
   state: string;
-  receipts?: { action: string; status: string; ref?: string }[];
+  receipts?: { action: string; status: string; ref?: string; delivery?: DeliveryRef }[];
 }
 
 export interface ProtocolBlock {

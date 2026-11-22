@@ -18,7 +18,10 @@ test("turn inspector shows live capability receipts and revokes the selected tur
     selected: ["desktop_architecture_preview"],
     active: ["desktop_architecture_preview"],
     state: "open",
-    receipts: [{ action: "desktop_architecture_preview", status: "completed", ref: "preview-123" }],
+    receipts: [{
+      action: "desktop_architecture_preview", status: "completed", ref: "preview-123",
+      delivery: { kind: "architecture_preview", resource_id: "architecture", id: "preview-123" },
+    }],
   };
   await page.route(`**/api/sessions/${sessionId}`, (route) => route.fulfill({ json: {
     session_id: sessionId,
@@ -46,6 +49,16 @@ test("turn inspector shows live capability receipts and revokes the selected tur
     capabilities = { ...capabilities, state: "revoked", active: [] };
     return route.fulfill({ json: capabilities });
   });
+  let draftReads = 0;
+  await page.route("**/api/v1/work-contexts/architecture/architecture/previews/preview-123", (route) => {
+    expect(route.request().method()).toBe("GET");
+    draftReads++;
+    if (draftReads > 1) return route.fulfill({ status: 403, json: { error: "Preview access denied" } });
+    return route.fulfill({ json: {
+      architecture: { nodes: [{ id: "api", name: "Draft API", kind: "service", paths: ["api/"] }] },
+      preview_id: "preview-123", base_revision: 4, expires_at: "2026-11-22T06:30:00Z",
+    } });
+  });
   let releaseStream!: () => void;
   const streamReady = new Promise<void>((resolve) => { releaseStream = resolve; });
   await page.route(`**/api/sessions/${sessionId}/events?*`, async (route) => {
@@ -69,6 +82,14 @@ test("turn inspector shows live capability receipts and revokes the selected tur
   await section.getByText("Task capabilities", { exact: true }).click();
   await expect(section.getByText("Preview architecture draft").first()).toBeVisible();
   await expect(section.getByText("preview-123", { exact: true })).toBeVisible();
+  const openDraft = section.getByRole("button", { name: "Open architecture draft" });
+  await openDraft.click();
+  const dialog = page.getByRole("dialog", { name: "Architecture draft" });
+  await expect(dialog.getByText("Base revision", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("4", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Draft API", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toHaveCount(0);
 
   capabilities = { ...capabilities, calls_started: 2, active: [] };
   releaseStream();
@@ -87,6 +108,11 @@ test("turn inspector shows live capability receipts and revokes the selected tur
   await page.locator(".ant-popconfirm").getByRole("button", { name: "Revoke capabilities", exact: true }).click();
   await expect(section.locator("summary")).toContainText("2 / 4 calls used · Revoked");
   await expect(section.getByText("preview-123", { exact: true })).toBeVisible();
+  await openDraft.click();
+  await expect(dialog.getByText(/Preview access denied/)).toBeVisible();
+  await expect(dialog.getByText("Draft API", { exact: true })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  expect(draftReads).toBe(2);
   await expect(section.getByRole("button", { name: "Revoke capabilities", exact: true })).toHaveCount(0);
   expect(revoked).toBe(1);
   // The status update changes only turn metadata. An assistant delta stays in the feed.

@@ -35,6 +35,8 @@ type TaskCapabilityReceipt struct {
 	Action string `json:"action"`
 	Status string `json:"status"`
 	Ref    string `json:"ref,omitempty"`
+
+	Delivery protocol.DeliveryRef `json:"delivery,omitzero"`
 }
 
 func (s TaskCapabilitySummary) Clone() TaskCapabilitySummary {
@@ -224,11 +226,11 @@ func (h *ToolHandler) prepareTaskResult(ctx context.Context, scope *TaskCapabili
 
 func (s *TaskCapabilities) executeAction(ctx context.Context, receipt int, execute func(context.Context) (ToolResult, error)) (ToolResult, error) {
 	if err := s.checkpointReceipts(); err != nil {
-		s.finishReceipt(receipt, "skipped", "")
+		s.finishReceipt(receipt, "skipped", ToolResult{})
 		return ToolResult{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		s.finishReceipt(receipt, "skipped", "")
+		s.finishReceipt(receipt, "skipped", ToolResult{})
 		return ToolResult{}, errors.Join(err, s.checkpointReceipts())
 	}
 	result, err := execute(ctx)
@@ -239,13 +241,15 @@ func (s *TaskCapabilities) executeAction(ctx context.Context, receipt int, execu
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		status = "unknown"
 	}
-	ref, _ := result.Metadata[TaskCapabilityReceiptRef].(string)
-	s.finishReceipt(receipt, status, ref)
+	s.finishReceipt(receipt, status, result)
 	return result, errors.Join(err, s.checkpointReceipts())
 }
 
 // TaskCapabilityReceiptRef is metadata supplied by the registered action.
 const TaskCapabilityReceiptRef = "task_capability_receipt_ref"
+
+// TaskCapabilityReceiptDelivery carries a typed DeliveryRef from the registered action.
+const TaskCapabilityReceiptDelivery = "task_capability_receipt_delivery"
 
 func (s *TaskCapabilities) checkpointReceipts() error {
 	if s.checkpoint != nil {
@@ -256,11 +260,19 @@ func (s *TaskCapabilities) checkpointReceipts() error {
 	return nil
 }
 
-func (s *TaskCapabilities) finishReceipt(index int, status, ref string) {
+func (s *TaskCapabilities) finishReceipt(index int, status string, result ToolResult) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.summary.Receipts[index].Status = status
-	s.summary.Receipts[index].Ref = ref
+	receipt := &s.summary.Receipts[index]
+	receipt.Status = status
+	receipt.Ref, _ = result.Metadata[TaskCapabilityReceiptRef].(string)
+	if delivery, ok := result.Metadata[TaskCapabilityReceiptDelivery].(protocol.DeliveryRef); ok && status == "completed" &&
+		delivery.Kind != "" && delivery.ResourceID != "" && delivery.ID != "" {
+		receipt.Delivery = delivery
+		if receipt.Ref == "" {
+			receipt.Ref = delivery.ID
+		}
+	}
 }
 
 func (s *TaskCapabilities) Snapshot() TaskCapabilitySummary {

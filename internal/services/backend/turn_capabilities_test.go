@@ -12,6 +12,7 @@ import (
 	"github.com/tim5wang/godex/internal/agent"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/config"
+	"github.com/tim5wang/godex/internal/core/identity"
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/core/workcontext"
@@ -40,6 +41,17 @@ func TestDesktopCapabilitiesContinueAfterApprovalAndRestart(t *testing.T) {
 		reopened := newTestService(cfg, caller)
 		if _, err := reopened.OpenSessionRef(ctx, SessionRef{OwnerNodeID: service.workArchitectureNode(), SessionID: sessionID}); err != nil {
 			t.Fatal(err)
+		}
+		receipt := turn.Capabilities.Receipts[0]
+		desktopID := strings.TrimPrefix(turn.Capabilities.Resource, "work_context://")
+		if receipt.Delivery != architecturePreviewDelivery(desktopID, receipt.Ref) {
+			t.Fatalf("preview delivery = %+v", receipt)
+		}
+		owner, _ := memory.OwnerFromContext(ctx)
+		principal := identity.Principal{TenantID: owner.TenantID, UserID: owner.UserID, Kind: identity.KindUser}
+		draft, err := reopened.ReadWorkArchitecturePreview(ctx, principal, receipt.Delivery.ResourceID, receipt.Delivery.ID)
+		if err != nil || len(draft.Architecture.Nodes) != 1 || draft.Architecture.Nodes[0].Name != "API" {
+			t.Fatalf("preview after restart = %+v, %v", draft, err)
 		}
 		resolution, err := reopened.ApprovePermission(ctx, sessionID, turn.PendingRequestID, tools.PermissionGrantSession)
 		if err != nil || resolution.ResumeTurnID != turn.ID || resolution.ResumeStatus != "completed" {
@@ -259,7 +271,7 @@ func pauseDesktopCapabilityTurn(t *testing.T, cfg *config.Config) (context.Conte
 		{Content: []protocol.Block{protocol.ToolUseBlock("require-approval", "tool_exchange", map[string]any{"enable_bundles": []string{"work_architecture"}})}},
 	}}
 	service := newTestService(cfg, caller)
-	ctx, _, sessionID := taskCapabilityDesktop(t, service)
+	ctx, desktop, sessionID := taskCapabilityDesktop(t, service)
 	turn := submitCapabilityTestTurn(t, ctx, service, sessionID, "Prepare an architecture draft and evaluate other options.")
 	snapshot := waitForBackendSnapshot(t, service, sessionID, func(s Snapshot) bool { return !s.Running })
 	record := turnRecordByID(snapshot.Turns, turn.TurnID)
@@ -268,10 +280,29 @@ func pauseDesktopCapabilityTurn(t *testing.T, cfg *config.Config) (context.Conte
 		t.Fatal(err)
 	}
 	if record.PendingRequestID == "" || record.Capabilities == nil || record.Capabilities.State != "waiting_approval" ||
-		draft.PreviewID == "" || !slices.Equal(record.Capabilities.Receipts, []toolruntime.TaskCapabilityReceipt{{Action: previewDesktopArchitecture, Status: "completed", Ref: draft.PreviewID}}) {
+		draft.PreviewID == "" || !slices.Equal(record.Capabilities.Receipts, []toolruntime.TaskCapabilityReceipt{{
+		Action: previewDesktopArchitecture, Status: "completed", Ref: draft.PreviewID, Delivery: architecturePreviewDelivery(desktop.ID, draft.PreviewID),
+	}}) {
 		t.Fatalf("pending turn = %+v, preview = %+v", record, draft)
 	}
 	return ctx, service, sessionID, &record
+}
+
+func TestLegacyDesktopReceiptQualifiesOnlyCompletedPreviews(t *testing.T) {
+	record := TurnRecord{Capabilities: &toolruntime.TaskCapabilitySummary{
+		Resource: "work_context://desktop", PolicyVersion: "desktop-architecture/v1", Authorization: "desktop_session_role",
+		Receipts: []toolruntime.TaskCapabilityReceipt{
+			{Action: previewDesktopArchitecture, Status: "completed", Ref: "saved"},
+			{Action: previewDesktopArchitecture, Status: "unknown", Ref: "unknown"},
+			{Action: readDesktopArchitecture, Status: "completed", Ref: "read"},
+		},
+	}}
+	cloned := cloneTurnRecord(record)
+	if cloned.Capabilities.Receipts[0].Delivery != architecturePreviewDelivery("desktop", "saved") ||
+		cloned.Capabilities.Receipts[1].Delivery.ID != "" || cloned.Capabilities.Receipts[2].Delivery.ID != "" ||
+		record.Capabilities.Receipts[0].Delivery.ID != "" {
+		t.Fatalf("normalized receipts = %+v, original = %+v", cloned.Capabilities.Receipts, record.Capabilities.Receipts)
+	}
 }
 
 func TestDesktopTurnComposesAndReleasesTaskCapabilities(t *testing.T) {

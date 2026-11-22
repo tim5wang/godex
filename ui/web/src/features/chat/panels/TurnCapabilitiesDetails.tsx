@@ -4,6 +4,7 @@ import { useI18n } from "../../../i18n";
 import { revokeSessionTurnCapabilities } from "../../../lib/apiAgent";
 import type { Snapshot, TurnCapabilities } from "../../../lib/types";
 import { applyTurnCapabilities } from "../turnCapabilities";
+import { ArchitectureDeliveryButton } from "./ArchitectureDeliveryButton";
 
 export function TurnCapabilitiesDetails({
   sessionId,
@@ -30,6 +31,7 @@ export function TurnCapabilitiesDetails({
   return (
     <TaskCapabilitiesDetails
       capabilities={capabilities}
+      token={token}
       onRevokeAction={canRevoke ? (action) => revoking.mutateAsync(action) : undefined}
       onRevokeAll={canRevoke ? () => revoking.mutateAsync(undefined) : undefined}
       pending={revoking.isPending}
@@ -40,12 +42,14 @@ export function TurnCapabilitiesDetails({
 
 export function TaskCapabilitiesDetails({
   capabilities,
+  token,
   onRevokeAction,
   onRevokeAll,
   pending,
   error,
 }: {
   capabilities: TurnCapabilities;
+  token: string | null;
   onRevokeAction?: (action: string) => Promise<unknown>;
   onRevokeAll?: () => Promise<unknown>;
   pending: boolean;
@@ -97,6 +101,9 @@ export function TaskCapabilitiesDetails({
                       <Typography.Text type="secondary">{t("chat.capabilities.reference")}{" "}</Typography.Text>
                       <Typography.Text code copyable>{receipt.ref}</Typography.Text>
                     </div>
+                  ) : null}
+                  {receipt.delivery?.kind === "architecture_preview" ? (
+                    <ArchitectureDeliveryButton token={token} delivery={receipt.delivery} />
                   ) : null}
                 </li>
               ))}

@@ -546,6 +546,7 @@ func cloneTurnRecord(record TurnRecord) TurnRecord {
 	cloned.MemoryVerification = cloneMemoryVerificationGrant(record.MemoryVerification)
 	if record.Capabilities != nil {
 		summary := record.Capabilities.Clone()
+		qualifyLegacyDesktopReceipts(&summary)
 		cloned.Capabilities = &summary
 	}
 	if record.CompletedAt != nil {

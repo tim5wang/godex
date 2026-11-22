@@ -239,6 +239,33 @@ func readArchitectureChange(ctx context.Context, tx *sql.Tx, resource identity.R
 	return change, notFound(err)
 }
 
+// ReadArchitecturePreview returns the saved proposal for an authorized desktop owner.
+// ExpiresAt records the publication deadline for the proposal.
+func (s *Store) ReadArchitecturePreview(ctx context.Context, principal identity.Principal, resource identity.Resource, previewID string, now time.Time) (ArchitectureResult, error) {
+	if resource.ID == "" || previewID == "" || len(previewID) > 128 {
+		return ArchitectureResult{}, fmt.Errorf("%w: desktop and preview IDs are required", ErrInvalid)
+	}
+	actor := identity.Actor{Principal: principal, NodeID: resource.NodeID}
+	if decision := identity.AuthorizeOperation(actor, identity.ArchitecturePreview, resource, "", 0, now); !decision.Allowed {
+		return ArchitectureResult{}, architectureDenial(decision)
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return ArchitectureResult{}, err
+	}
+	defer tx.Rollback()
+	if _, err := getContextTx(ctx, tx, resource.TenantID, resource.OwnerID, resource.ID); err != nil {
+		return ArchitectureResult{}, err
+	}
+	change, err := readArchitectureChange(ctx, tx, resource, previewID)
+	if err != nil {
+		return ArchitectureResult{}, err
+	}
+	result := ArchitectureResult{PreviewID: previewID, BaseRevision: change.baseRevision, ExpiresAt: change.expiresAt}
+	err = json.Unmarshal([]byte(change.proposal), &result.Architecture)
+	return result, err
+}
+
 func applyArchitectureChange(ctx context.Context, tx *sql.Tx, resource identity.Resource, command ArchitectureCommand, current Architecture, change architectureChange, audit ArchitectureAudit, now time.Time) (ArchitectureResult, error) {
 	revision := audit.BaseRevision
 	undo := command.Action == identity.ArchitectureWithdraw

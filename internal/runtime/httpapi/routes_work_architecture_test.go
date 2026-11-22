@@ -55,11 +55,28 @@ func TestWorkArchitectureHTTPOperations(t *testing.T) {
 		t.Fatalf("preview = %+v, %v", preview, err)
 	}
 	commit := workcontext.ArchitectureCommand{PreviewID: preview.PreviewID, IdempotencyKey: "publish"}
+	previewPath := "/previews/" + preview.PreviewID
+	saved := call(http.MethodGet, previewPath, nil, http.StatusOK)
+	var proposal workcontext.ArchitectureResult
+	if err := json.Unmarshal(saved.Body.Bytes(), &proposal); err != nil || proposal.PreviewID != preview.PreviewID ||
+		len(proposal.Architecture.Nodes) != 1 || proposal.Architecture.Nodes[0].Name != "API" {
+		t.Fatalf("saved preview = %+v, %v", proposal, err)
+	}
+	originalPath := path
+	other, err := store.Create(t.Context(), scope, workcontext.ContextInput{Title: "Another desktop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path = "/v1/work-contexts/" + other.ID + "/architecture"
+	call(http.MethodGet, previewPath, nil, http.StatusNotFound)
+	path = originalPath
 	principal.UserID = "bob"
+	call(http.MethodGet, previewPath, nil, http.StatusNotFound)
 	call(http.MethodPost, "/commit", commit, http.StatusNotFound)
 	principal = owner
 	principal.Kind = identity.KindWatch
 	call(http.MethodGet, "", nil, http.StatusOK)
+	call(http.MethodGet, previewPath, nil, http.StatusForbidden)
 	call(http.MethodPost, "/commit", commit, http.StatusForbidden)
 	principal = owner
 	call(http.MethodPost, "/commit", commit, http.StatusOK)

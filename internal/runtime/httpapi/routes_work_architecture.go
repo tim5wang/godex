@@ -29,6 +29,10 @@ func registerWorkArchitectureRoutes(handle func(string, workContextRoute), servi
 		}
 		return result.Architecture, nil
 	})
+	handle("GET /v1/work-contexts/{id}/architecture/previews/{previewID}", func(r *http.Request, _ *workcontext.Store, _ workcontext.Scope) (any, error) {
+		principal, _ := PrincipalFromContext(r.Context())
+		return service.ReadWorkArchitecturePreview(r.Context(), principal, contextID(r), r.PathValue("previewID"))
+	})
 	// PUT, not PATCH: an architecture is one document (see workcontext.Architecture), so
 	// the whole tree is replaced and validated as a unit.
 	handle("PUT /v1/work-contexts/{id}/architecture", func(r *http.Request, store *workcontext.Store, scope workcontext.Scope) (any, error) {

@@ -51,6 +51,8 @@ Web 从聊天的「状态 → 轮次」展开「任务能力」可查看额度�
 
 进行中、等待审批或中断的桌面回合支持撤销单个动作。Web 在对应轮次选择动作，终端使用 `/capabilities revoke <turn-id> <action>`，HTTP 在 `POST /sessions/{id}/turns/{turnID}/capabilities/revoke` 加上 `?action=<action>`。省略动作会撤销整个范围。被撤销的动作会从发现和 schema 列表移除，尚未获准执行的调用失效，同轮的旧版 `work_architecture` 入口也拒绝该动作。其他获准动作仍可执行，原额度与回执保留。撤销随原 turn 保存，重启和审批续跑后仍生效。
 
+已完成的架构预览回执携带结构化交付引用 `delivery`，包含 `kind`、`resource_id` 和 `id`。Web 可在回执内打开原草稿。HTTP 使用 `GET /v1/work-contexts/{id}/architecture/previews/{previewID}` 在当前节点重新校验桌面归属与预览权限，再返回已保存的草稿、基准修订和提交有效期。提交有效期过后，获得预览授权的所有者仍能查看留存草稿。旧版桌面预览回执会用原预览 ID 生成同一种引用。
+
 ### Agent Step 项目读取试点
 
 在内建 GoDex Kernel 的 Agent 模板上设置 `step_task_actions`，可选 `read_file`、`find`、`grep`、`ls`。业务密钥绑定该模板，并配置独立的本地 `project_dir`。该目录必须与 GoDex 运行数据及会话存储分离。模板编辑页提供「Step 按需动作」选项。

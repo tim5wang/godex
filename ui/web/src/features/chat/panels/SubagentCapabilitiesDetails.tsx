@@ -27,6 +27,7 @@ export function SubagentCapabilitiesDetails({ job, sessionId, token }: {
   return (
     <TaskCapabilitiesDetails
       capabilities={job.task_capabilities}
+      token={token}
       onRevokeAction={sessionId ? (action) => revoking.mutateAsync(action) : undefined}
       pending={revoking.isPending}
       error={revoking.error?.message}

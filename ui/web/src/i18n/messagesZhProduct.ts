@@ -1,3 +1,4 @@
+import { taskCapabilitiesZh } from "./messagesTaskCapabilities";
 import { recallDiagnosticsZh } from "./messagesRecallDiagnostics";
 import { zhProductExtraMessages } from "./messagesZhProductExtra";
 
@@ -228,46 +229,7 @@ export const zhProductMessages = {
       contextInspectorTokenCount: "{count} token",
       turnsTitle: "轮次",
       noTurns: "还没有轮次记录。",
-      capabilities: {
-        title: "任务能力",
-        calls: "已调用 {used} / {limit} 次",
-        selected: "选过的动作",
-        active: "已加载的动作",
-        resource: "资源",
-        authorization: "授权来源",
-        policy: "策略版本",
-        receipts: "动作回执",
-        reference: "引用",
-        revoke: "撤销任务能力",
-        revokeConfirm: "撤销此轮的临时能力？",
-        revokeHint: "此轮后续的临时能力调用将被拦截。对话可以继续。",
-        revokedActions: "已撤销的动作",
-        revokeAction: "撤销「{action}」",
-        revokeActionConfirm: "在当前轮次撤销「{action}」？",
-        revokeJobActionConfirm: "在此子任务撤销「{action}」？",
-        revokeActionSubmit: "撤销动作",
-        actions: {
-          read_file: "读取文件",
-          desktop_architecture_read: "读取架构",
-          desktop_architecture_preview: "预览架构草稿",
-        },
-        sources: { desktop_session_role: "桌面对话角色", job_tool_policy: "子任务工具策略" },
-        states: {
-          open: "可用",
-          waiting_approval: "等待审批",
-          interrupted: "已中断",
-          unavailable: "不可用",
-          released: "已释放",
-          revoked: "已撤销",
-        },
-        outcomes: {
-          started: "已开始",
-          completed: "已完成",
-          failed: "失败",
-          skipped: "已跳过",
-          unknown: "结果未知",
-        },
-      },
+      capabilities: taskCapabilitiesZh,
       retryTurn: "重试这个轮次",
       retryRequested: "已开始重试",
       resumeTurn: "继续这个轮次",

@@ -87,6 +87,7 @@ func (s *Service) loadSessionForNode(sessionID string, locator SessionLocator, r
 		session.reasoningEffort = normalizeSessionReasoningEffort(manifest.ReasoningEffort)
 		session.acpModel = strings.TrimSpace(manifest.AcpModel)
 		session.acpReasoningEffort = strings.TrimSpace(manifest.AcpReasoningEffort)
+		session.acpHarnessID = strings.TrimSpace(manifest.AcpHarnessID)
 		session.acpSessionID = strings.TrimSpace(manifest.AcpSessionID)
 		session.lastAcpSessionID = strings.TrimSpace(manifest.LastAcpSessionID)
 		session.parentSessionID = strings.TrimSpace(manifest.ParentSessionID)
@@ -205,11 +206,7 @@ func (s *Service) loadSessionForNode(sessionID string, locator SessionLocator, r
 	// starts with an empty session id, so the persisted one is primed here and
 	// the next liveSession reconnects via session/load or session/resume
 	// instead of creating a fresh session and losing the prior context.
-	if sid := strings.TrimSpace(session.acpSessionID); sid != "" {
-		if engine := strings.TrimSpace(a.TemplateEngine()); strings.HasPrefix(engine, "acp:") {
-			a.SetACPSessionResumeID(strings.TrimPrefix(engine, "acp:"), sid)
-		}
-	}
+	restoreACPHarnessSession(session)
 
 	// Surface a previously failed ACP resume: the manifest records the id the
 	// external engine rejected, so a user re-opening this session sees why the

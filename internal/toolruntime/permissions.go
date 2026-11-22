@@ -1276,6 +1276,12 @@ func permissionDecisionKey(req PermissionRequest) string {
 		strings.TrimSpace(req.ToolName),
 		strings.TrimSpace(req.Action),
 	}
+	// A whole-turn ACP request has no live waiter after its turn ends. Keep
+	// exact approvals bound to that turn; explicit session grants use a
+	// separate session-tool key.
+	if strings.HasPrefix(strings.TrimSpace(req.ToolName), "acp:") {
+		parts = append(parts, strings.TrimSpace(req.TurnID))
+	}
 	for _, path := range req.Paths {
 		parts = append(parts, strings.TrimSpace(path))
 	}

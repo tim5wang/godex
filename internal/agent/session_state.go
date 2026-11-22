@@ -334,8 +334,10 @@ func (a *Agent) RegisterConfiguredACPHarnesses() {
 // same external conversation (session/load or session/resume) instead of
 // creating a fresh session and losing the prior context.
 func (a *Agent) SetACPSessionResumeID(agentID, sessionID string) {
+	harnessID := "acp:" + agentID
 	a.mu.Lock()
-	h, ok := a.extraHarnesses["acp:"+agentID]
+	h, ok := a.extraHarnesses[harnessID]
+	hostSessionID := a.sessionID
 	a.mu.Unlock()
 	if !ok {
 		return
@@ -345,6 +347,9 @@ func (a *Agent) SetACPSessionResumeID(agentID, sessionID string) {
 		acpH.sessionID = strings.TrimSpace(sessionID)
 		acpH.lastSessionID = ""
 		acpH.sessMu.Unlock()
+		if router, ok := a.harnessRouter().(*harnessRouter); ok {
+			router.recordEngine(hostSessionID, harnessID)
+		}
 	}
 }
 

@@ -106,6 +106,9 @@ func (s *Service) enqueueTurn(session *sessionState, envelope message.Envelope, 
 	if session.isStopping() {
 		return nil, ErrRuntimeStopping
 	}
+	if _, err := resolveTurnHarness(session, envelope); err != nil {
+		return nil, err
+	}
 	now := s.now()
 	if envelope.Timestamp.IsZero() {
 		envelope.Timestamp = now
@@ -594,11 +597,19 @@ func (s *Service) runUserTurnLocked(ctx context.Context, session *sessionState, 
 }
 
 func (s *Service) startUserTurnLocked(session *sessionState, envelope message.Envelope, persistRunning bool) (preparedUserTurn, *SubmitResult, error) {
+	harness, err := resolveTurnHarness(session, envelope)
+	if err != nil {
+		return preparedUserTurn{}, nil, err
+	}
+	envelope.Metadata = cloneMapStringString(envelope.Metadata)
+	if envelope.Metadata == nil {
+		envelope.Metadata = make(map[string]string)
+	}
+	envelope.Metadata["harness"] = harness
 	sessionID := session.id
 	now := s.now()
 	s.reconcileExpiredPermissionResume(session, now)
 	turnID := session.nextTurnID(now)
-	var canvasFeedback string
 	envelope, canvasFeedback, err := takeFlowCanvasSnapshot(session, envelope)
 	if err != nil {
 		return preparedUserTurn{}, nil, err
@@ -734,30 +745,11 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 		session.events.Emit(event)
 	})
 
-	// Roadmap 6.4: a per-turn engine request rides on envelope metadata
-	// ("harness" key). Empty means the template-pinned engine falls back to
-	// the session's template engine (docs/agent-template-agent-implementation-
-	// design.md), which itself defaults to the godex engine. An explicit
-	// per-turn request always wins over the template default.
-	requestedHarness := strings.TrimSpace(envelope.Metadata["harness"])
-	if requestedHarness == "" {
-		requestedHarness = session.agent.TemplateEngine()
-	}
-	if requestedHarness != "" {
-		available := session.agent.RegisteredHarnessIDs()
-		found := false
-		for _, id := range available {
-			if id == requestedHarness {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, conversation.NewNonRetryableTurnError(fmt.Sprintf("harness %q is unavailable (available: %s)", requestedHarness, strings.Join(available, ", ")))
-		}
-	}
-
+	requestedHarness, harnessErr := resolveTurnHarness(session, envelope)
 	runErr := verificationErr
+	if runErr == nil {
+		runErr = harnessErr
+	}
 	if runErr == nil {
 		options := agent.RunOptions{
 			SessionID:        sessionID,
@@ -777,7 +769,7 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 			// the session config "reasoning_effort" option on the live session.
 			ReasoningEffort: strings.TrimSpace(session.acpReasoningEffort),
 			Checkpoint: func() {
-				s.checkpointRunningTurn(session, turnID)
+				s.checkpointRunningTurn(session, turnID, requestedHarness)
 			},
 			DrainInjections: func(ctx context.Context, limit int) (conversation.InjectionDrain, error) {
 				_ = ctx
@@ -839,11 +831,9 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 			},
 		}
 		runErr = s.runTurnWithCapabilities(ctx, session, options, capabilityMode)
+		s.syncACPSessionIDs(session, requestedHarness)
 	}
 	runErr = s.finishMemoryVerificationRun(ctx, verification, runErr)
-	// Persist the external ACP session id so a later host restart can resume
-	// the same external conversation (the harness keeps it in memory only).
-	s.syncACPSessionIDs(session, requestedHarness)
 	returnErr := runErr
 	submitStatus := "completed"
 	pendingApproval := false
@@ -940,37 +930,7 @@ func (s *Service) finishAgentTurnLocked(ctx context.Context, session *sessionSta
 	}, returnErr
 }
 
-// syncACPSessionIDs captures the external ACP session id (and the last id that
-// failed to resume, if any) from the ACP harness into the session state so
-// persistSession writes them into the manifest. requestedHarness is the engine
-// id the turn ran with ("acp:<agent>"), or "" to fall back to the
-// template-pinned engine. Calling it at checkpoint time (not only at turn end)
-// means a restart mid-turn still persists the live external session id.
-func (s *Service) syncACPSessionIDs(session *sessionState, requestedHarness string) {
-	if session == nil || session.agent == nil {
-		return
-	}
-	engine := strings.TrimSpace(requestedHarness)
-	if engine == "" {
-		engine = strings.TrimSpace(session.agent.TemplateEngine())
-	}
-	if !strings.HasPrefix(engine, "acp:") {
-		return
-	}
-	agentID := strings.TrimPrefix(engine, "acp:")
-	sid := session.agent.ACPHarnessSessionID(agentID)
-	lastSid := session.agent.ACPHarnessLastSessionID(agentID)
-	session.mu.Lock()
-	if sid != "" {
-		session.acpSessionID = sid
-	}
-	if lastSid != "" {
-		session.lastAcpSessionID = lastSid
-	}
-	session.mu.Unlock()
-}
-
-func (s *Service) checkpointRunningTurn(session *sessionState, turnID string) {
+func (s *Service) checkpointRunningTurn(session *sessionState, turnID, harnessID string) {
 	if session == nil {
 		return
 	}
@@ -978,7 +938,7 @@ func (s *Service) checkpointRunningTurn(session *sessionState, turnID string) {
 	session.updateTurnStatus(turnID, "running", "", "", now)
 	// Persist the external ACP session id early: if the process dies mid-turn,
 	// the restart still resumes the same external conversation.
-	s.syncACPSessionIDs(session, "")
+	s.syncACPSessionIDs(session, harnessID)
 	if err := s.persistSession(session, now); err != nil {
 		session.events.Emit(events.Event{
 			SessionID: session.id,

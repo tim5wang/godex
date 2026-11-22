@@ -804,7 +804,7 @@ type ACPReasoningEffortOption struct {
 // agent advertises (models + reasoning effort). It backs the chat model/
 // reasoning pickers for ACP template sessions.
 type ACPConfigOptions struct {
-	Models          []ACPModelOption          `json:"models"`
+	Models          []ACPModelOption           `json:"models"`
 	ReasoningEffort []ACPReasoningEffortOption `json:"reasoning_efforts"`
 }
 
@@ -1322,6 +1322,10 @@ func OpenACPSession(ctx context.Context, agent config.ACPAgentConfig, workspace,
 		s.killProcess(cancelProc)
 		return nil, fmt.Errorf("acp initialize: %w", err)
 	}
+	if initResp.ProtocolVersion != acp.ProtocolVersionNumber {
+		s.killProcess(cancelProc)
+		return nil, fmt.Errorf("acp initialize: unsupported protocol version %d (expected %d)", initResp.ProtocolVersion, acp.ProtocolVersionNumber)
+	}
 	// Advertised prompt capabilities gate which content blocks we may send:
 	// image/audio require an explicit capability, text/embedded context do not.
 	s.supportsImage = initResp.AgentCapabilities.PromptCapabilities.Image
@@ -1481,11 +1485,15 @@ func (s *ACPSession) PromptBlocks(ctx context.Context, blocks []acp.ContentBlock
 	}()
 
 	promptResp, err := conn.Prompt(promptCtx, acp.PromptRequest{SessionId: sessionID, Prompt: blocks})
+	promptErr := promptCtx.Err()
 	// Stop the idle watchdog before waiting for it to wind down (it only exits
 	// when promptCtx is cancelled; the deferred cancel runs at return, which
 	// would deadlock the wait below).
 	cancelPrompt()
 	<-watchdogDone
+	if promptErr != nil {
+		return acpRunResult{}, fmt.Errorf("acp session/prompt: %w", promptErr)
+	}
 	if err != nil {
 		// Surface any stderr the agent produced while failing so the caller
 		// can diagnose crashes / init errors without extra plumbing.

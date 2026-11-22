@@ -103,6 +103,7 @@ type SessionManifest struct {
 	ReasoningEffort        string              `json:"reasoning_effort,omitempty"`
 	AcpModel               string              `json:"acp_model,omitempty"`
 	AcpReasoningEffort     string              `json:"acp_reasoning_effort,omitempty"`
+	AcpHarnessID           string              `json:"acp_harness_id,omitempty"`
 	AcpSessionID           string              `json:"acp_session_id,omitempty"`
 	LastAcpSessionID       string              `json:"last_acp_session_id,omitempty"`
 	ParentSessionID        string              `json:"parent_session_id,omitempty"`
@@ -448,6 +449,7 @@ type sessionState struct {
 	reasoningEffort        string
 	acpModel               string
 	acpReasoningEffort     string
+	acpHarnessID           string
 	acpSessionID           string
 	lastAcpSessionID       string
 	parentSessionID        string

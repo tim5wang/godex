@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -103,14 +104,11 @@ func (h *ACPHarness) RunTurn(ctx context.Context, input HarnessTurnInput) (Harne
 		// engine, so a fresh conversation was created. Surface this explicitly
 		// instead of silently losing the prior context (the old id is kept in
 		// the harness and persisted by the backend for diagnostics).
-		h.emitResumeFailedEvent(input, h.lastSessionID, sess.SessionID())
+		h.emitResumeFailedEvent(input, h.LastSessionID(), sess.SessionID())
 	}
 	// M2: forward the whole user message as ACP content blocks — text always,
 	// image attachments only when the engine advertised promptCapabilities.image.
 	blocks := tools.ACPContentBlocksForMessage(*userMsg, sess.SupportsImage())
-	if freshSession && h.cfg.ForwardHistoryTurns > 0 {
-		blocks = append(historyBlocks(input.Messages, sess.SupportsImage(), h.cfg.ForwardHistoryTurns), blocks...)
-	}
 	if len(blocks) == 0 {
 		// The message carried content this engine cannot consume (e.g. an
 		// image-only turn against an agent without prompt image support).
@@ -118,9 +116,20 @@ func (h *ACPHarness) RunTurn(ctx context.Context, input HarnessTurnInput) (Harne
 		h.emitErrorEvent(input, err)
 		return HarnessTurnResult{}, err
 	}
+	if freshSession && h.cfg.ForwardHistoryTurns > 0 {
+		blocks = append(historyBlocks(input.Messages, sess.SupportsImage(), h.cfg.ForwardHistoryTurns), blocks...)
+	}
+	if input.Checkpoint != nil {
+		input.Checkpoint()
+	}
 	// M4: answer the engine's permission requests through GoDex policy instead
 	// of the default error (which aborts the engine's gated tool call).
-	sess.SetPermissionHandler(h.permissionResolver(input))
+	permissionCtx, cancelPermissions := context.WithCancel(ctx)
+	sess.SetPermissionHandler(h.permissionResolver(permissionCtx, input))
+	defer func() {
+		cancelPermissions()
+		sess.SetPermissionHandler(nil)
+	}()
 	result, err := sess.PromptBlocks(ctx, blocks, func(update tools.ACPUpdate) {
 		// 阶段 C streaming handle + P2 #4: emit text deltas, thinking chunks
 		// and tool-call events as they arrive so downstream sinks stream
@@ -128,6 +137,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, input HarnessTurnInput) (Harne
 		h.emitUpdateEvents(input, []tools.ACPUpdate{update})
 	})
 	if err != nil {
+		cancelPermissions()
 		// The underlying agent process may have died (e.g. a network drop).
 		// Drop the live session so the next turn reconnects; the recorded
 		// session id is kept so the external conversation is resumed (via the
@@ -136,6 +146,11 @@ func (h *ACPHarness) RunTurn(ctx context.Context, input HarnessTurnInput) (Harne
 		case <-sess.Done():
 			h.dropSession()
 		default:
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				// A canceled RPC stops waiting locally. Close the process so
+				// late updates cannot be consumed by the next prompt.
+				h.dropSession()
+			}
 		}
 		h.emitErrorEvent(input, err)
 		return HarnessTurnResult{}, err
@@ -327,8 +342,15 @@ func (h *ACPHarness) emitErrorEvent(input HarnessTurnInput, err error) {
 // applies the harness's PermissionPolicy when set, or a default deny (M4
 // 权限桥: an external engine's gated operations never run without an explicit
 // GoDex-side decision, and every request is auditable via the event stream).
-func (h *ACPHarness) permissionResolver(input HarnessTurnInput) tools.ACPPermissionHandler {
-	return func(ctx context.Context, req tools.ACPPermissionRequest) (tools.ACPPermissionResponse, error) {
+func (h *ACPHarness) permissionResolver(turnCtx context.Context, input HarnessTurnInput) tools.ACPPermissionHandler {
+	return func(requestCtx context.Context, req tools.ACPPermissionRequest) (tools.ACPPermissionResponse, error) {
+		if err := turnCtx.Err(); err != nil {
+			return tools.ACPPermissionResponse{}, err
+		}
+		ctx, cancel := context.WithCancel(turnCtx)
+		defer cancel()
+		stop := context.AfterFunc(requestCtx, cancel)
+		defer stop()
 		if h.PermissionPolicy != nil {
 			resp, err := h.PermissionPolicy(ctx, req)
 			h.emitPermissionEvent(input, req, err == nil)
@@ -360,10 +382,14 @@ func (h *ACPHarness) permissionResolver(input HarnessTurnInput) tools.ACPPermiss
 		for result.Decision == tools.PermissionPending {
 			select {
 			case <-ctx.Done():
+				h.permissionManager.CancelPending(input.SessionID, result.RequestID)
 				return tools.ACPPermissionResponse{}, ctx.Err()
 			case <-time.After(50 * time.Millisecond):
 				result = h.permissionManager.Evaluate(normalized)
 			}
+		}
+		if err := ctx.Err(); err != nil {
+			return tools.ACPPermissionResponse{}, err
 		}
 		resp, err := tools.ACPPermissionResponseForDecision(req, result.Decision, tools.PermissionGrantScope(result.Scope))
 		h.emitPermissionEvent(input, req, err == nil)

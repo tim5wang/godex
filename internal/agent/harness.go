@@ -306,10 +306,7 @@ func (r *harnessRouter) RunTurn(ctx context.Context, input HarnessTurnInput) (Ha
 	if adapter == nil {
 		return HarnessTurnResult{}, conversation.NewNonRetryableTurnError("harness " + choice + " is unavailable")
 	}
-	r.sessionMu.Lock()
-	prior := r.last[input.SessionID]
-	r.last[input.SessionID] = choice
-	r.sessionMu.Unlock()
+	prior := r.recordEngine(input.SessionID, choice)
 	if prior != "" && prior != choice {
 		if old := r.adapter(prior); old != nil {
 			_ = old.ResetSession(ctx, input.SessionID)
@@ -317,6 +314,14 @@ func (r *harnessRouter) RunTurn(ctx context.Context, input HarnessTurnInput) (Ha
 		_ = adapter.ResetSession(ctx, input.SessionID)
 	}
 	return adapter.RunTurn(ctx, input)
+}
+
+func (r *harnessRouter) recordEngine(sessionID, harnessID string) string {
+	r.sessionMu.Lock()
+	defer r.sessionMu.Unlock()
+	prior := r.last[sessionID]
+	r.last[sessionID] = harnessID
+	return prior
 }
 
 func (r *harnessRouter) ResetSession(ctx context.Context, sessionID string) error {

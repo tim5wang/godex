@@ -76,6 +76,7 @@ func (s *Service) persistSession(session *sessionState, updatedAt time.Time) err
 	reasoningEffort := normalizeSessionReasoningEffort(session.reasoningEffort)
 	acpModel := strings.TrimSpace(session.acpModel)
 	acpReasoningEffort := strings.TrimSpace(session.acpReasoningEffort)
+	acpHarnessID := strings.TrimSpace(session.acpHarnessID)
 	acpSessionID := strings.TrimSpace(session.acpSessionID)
 	lastAcpSessionID := strings.TrimSpace(session.lastAcpSessionID)
 	parentSessionID := strings.TrimSpace(session.parentSessionID)
@@ -96,6 +97,7 @@ func (s *Service) persistSession(session *sessionState, updatedAt time.Time) err
 		ReasoningEffort:        reasoningEffort,
 		AcpModel:               acpModel,
 		AcpReasoningEffort:     acpReasoningEffort,
+		AcpHarnessID:           acpHarnessID,
 		AcpSessionID:           acpSessionID,
 		LastAcpSessionID:       lastAcpSessionID,
 		ParentSessionID:        parentSessionID,

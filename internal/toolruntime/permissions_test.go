@@ -48,6 +48,23 @@ func TestPermissionRequestFromCallExtractsSecurityContext(t *testing.T) {
 	}
 }
 
+func TestACPPermissionOnceIsBoundToTheRequestingTurn(t *testing.T) {
+	manager := NewPermissionManager()
+	request := PermissionRequest{SessionID: "session", TurnID: "first", ToolName: "acp:worker", Action: "edit"}
+	pending := manager.RequestApproval(request, "edit requested")
+	if _, err := manager.ApprovePending(request.SessionID, pending.RequestID, PermissionGrantOnce); err != nil {
+		t.Fatal(err)
+	}
+	other := request
+	other.TurnID = "second"
+	if got := manager.Evaluate(other); got.Decision != PermissionAbstain {
+		t.Fatalf("another turn inherited the approval: %+v", got)
+	}
+	if got := manager.Evaluate(request); got.Decision != PermissionAllow {
+		t.Fatalf("original turn lost the approval: %+v", got)
+	}
+}
+
 func TestPermissionManagerSessionDecisionOverridesRule(t *testing.T) {
 	manager := NewPermissionManager(NewAutomationMutationRule())
 	req := PermissionRequest{

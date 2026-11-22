@@ -119,7 +119,8 @@
 
 ### B06 Harness 能力与恢复合同 · M
 
-- [ ] 在 `internal/agent/harness.go`、`acp_harness.go`、`session_template.go` 及 backend turn 入口，固定 engine 选择、旧 fallback、engine session ID 和能力握手。保留独立 Codex 原生 connector，若桌面要关联它，用显式来源引用。用内建和 fake ACP 实现覆盖恢复、取消、审批及产物差异。
+- [x] 回合预检并保存已解析的内核。不可用的模板内核保留旧 fallback，未知的显式选择在接受回合前返回可用项。ACP 初始化校验协商版本，发送 prompt 前将会话 ID 与内核 ID 一起持久化，旧记录仍从模板内核恢复。Codex 原生 connector 使用独立入口。
+- [x] fake ACP 和双存储回归验证重新连接、取消、一次性审批的回合隔离、清理重启后失去等待者的请求，以及握手失败与图像能力。GoDex 的任务能力回执与 ACP 文本和工具事件各自沿用对应投影。
 - 验收旧 session 能恢复，未知请求和不支持的能力在开始前可解释，已撤销的权限在恢复路径不生效。 `go test ./internal/agent ./internal/services/backend ./internal/acp/server -count=1`。回退使用原 resolver，保留既有 engine ID。
 
 ## 4. M2 交付、并行与数字员工

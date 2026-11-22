@@ -13,6 +13,7 @@ import (
 
 	"github.com/tim5wang/godex/internal/agent"
 	"github.com/tim5wang/godex/internal/core/config"
+	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/llmcapture"
 	"github.com/tim5wang/godex/internal/core/skill"
 	"github.com/tim5wang/godex/internal/domain/events"
@@ -798,6 +799,10 @@ func statusForSessionError(err error) int {
 		return http.StatusBadRequest
 	}
 	if errors.Is(err, backend.ErrInvalidWorkspaceDir) || errors.Is(err, backend.ErrInvalidReplayCursor) {
+		return http.StatusBadRequest
+	}
+	var invalidTurn *conversation.NonRetryableTurnError
+	if errors.As(err, &invalidTurn) {
 		return http.StatusBadRequest
 	}
 	if errors.Is(err, skill.ErrSkillConflict) {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -40,7 +41,11 @@ func TestACPFakeServer(t *testing.T) {
 		var result any
 		switch req.Method {
 		case "initialize":
-			result = map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}}
+			version := 1
+			if os.Getenv("GODEX_ACP_FAKE_PROTOCOL_MISMATCH") == "1" {
+				version = 999
+			}
+			result = map[string]any{"protocolVersion": version, "agentCapabilities": map[string]any{}}
 			if os.Getenv("GODEX_ACP_FAKE_IMAGE") == "1" {
 				// Advertise prompt image support so the harness may forward
 				// image content blocks (M2).
@@ -782,6 +787,87 @@ func TestACPHarnessPermissionInteractiveWaitsForApproval(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("interactive permission did not resume")
+	}
+}
+
+func TestACPHarnessCancelDiscardsPendingApprovalAndLiveProcess(t *testing.T) {
+	cfg := acpHarnessConfig(t)
+	cfg.Env["GODEX_ACP_FAKE_PERMISSION"] = "1"
+	cfg.PermissionMode = "interactive"
+	h := NewACPHarness("fake-acp", cfg)
+	h.permissionManager = tools.NewPermissionManager()
+	t.Cleanup(func() { _ = h.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	checkpoint := make(chan string, 1)
+	go func() {
+		_, err := h.RunTurn(ctx, HarnessTurnInput{
+			SessionID: "s1", TurnID: "t1", WorkspaceDir: t.TempDir(),
+			Checkpoint: func() {
+				h.sessMu.Lock()
+				defer h.sessMu.Unlock()
+				checkpoint <- h.sessionID
+			},
+			Messages: func() []protocol.Message {
+				return []protocol.Message{protocol.NewTextMessage(protocol.RoleUser, "request a tool")}
+			},
+		})
+		done <- err
+	}()
+	select {
+	case id := <-checkpoint:
+		if id == "" {
+			t.Fatal("prompt started before an external session ID could be persisted")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("external session was not checkpointed")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var pending []tools.PendingPermission
+	for len(pending) == 0 && time.Now().Before(deadline) {
+		pending = h.permissionManager.ListPending("s1")
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("expected one pending approval, got %+v", pending)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled prompt returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("external turn did not stop")
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for len(h.permissionManager.ListPending("s1")) > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := h.permissionManager.ApprovePending("s1", pending[0].ID, tools.PermissionGrantOnce); err == nil {
+		t.Fatal("a canceled turn's pending approval was still accepted")
+	}
+	h.sessMu.Lock()
+	defer h.sessMu.Unlock()
+	if h.sess != nil || h.sessionID != "acp-fake-1" {
+		t.Fatal("cancellation must drop the process and retain the resume ID")
+	}
+}
+
+func TestACPHarnessRejectsUnsupportedHandshakeVersion(t *testing.T) {
+	cfg := acpHarnessConfig(t)
+	cfg.Env["GODEX_ACP_FAKE_PROTOCOL_MISMATCH"] = "1"
+	h := NewACPHarness("fake-acp", cfg)
+	t.Cleanup(func() { _ = h.Close() })
+	_, err := h.RunTurn(t.Context(), HarnessTurnInput{
+		WorkspaceDir: t.TempDir(),
+		Messages: func() []protocol.Message {
+			return []protocol.Message{protocol.NewTextMessage(protocol.RoleUser, "check the protocol")}
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "unsupported protocol version 999") {
+		t.Fatalf("unexpected handshake result: %v", err)
 	}
 }
 

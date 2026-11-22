@@ -1030,7 +1030,7 @@ func (l *Ledger) startExecutionLocked(cardID, executionID, sessionID, actor stri
 		if card.HasRunningExecution() {
 			return ErrRunningExecution
 		}
-		card.Executions = append(card.Executions, Execution{
+		execution := Execution{
 			ID:        executionID,
 			SessionID: sessionID,
 			Status:    ExecutionRunning,
@@ -1038,7 +1038,14 @@ func (l *Ledger) startExecutionLocked(cardID, executionID, sessionID, actor stri
 			Host:      host,
 			// A freshly started execution has not produced a phase yet.
 			UpdatedAt: l.now(),
-		})
+		}
+		if last := len(card.Executions) - 1; last >= 0 && host != nil && host.TurnID != "" {
+			previous := card.Executions[last]
+			if previous.Status == ExecutionFailed && previous.ErrorType == ErrTypeDispatch {
+				execution.RetryOf = previous.ID
+			}
+		}
+		card.Executions = append(card.Executions, execution)
 		card.Holder = sessionID
 		// Executing a card is claiming it: reflect that in the board status so
 		// the ledger's disk state matches the "has a running execution" memory.
@@ -1146,9 +1153,11 @@ func (l *Ledger) FinishExecutionWithObs(cardID, executionID, status, summary str
 	default:
 		return Card{}, fmt.Errorf("taskboard: invalid execution status %q", status)
 	}
-	return l.mutateCard(cardID, version, "taskboard", func(card *Card) error {
+	previous := *card
+	finished, err := l.mutateCard(cardID, version, "taskboard", func(card *Card) error {
 		for i := range card.Executions {
 			if card.Executions[i].ID == executionID && card.Executions[i].Status == ExecutionRunning {
+				card.Executions = slices.Clone(card.Executions)
 				card.Executions[i].Status = status
 				card.Executions[i].Summary = strings.TrimSpace(summary)
 				card.Executions[i].EndedAt = l.now()
@@ -1162,6 +1171,10 @@ func (l *Ledger) FinishExecutionWithObs(cardID, executionID, status, summary str
 		}
 		return fmt.Errorf("taskboard: running execution %s not found on card %s", executionID, cardID)
 	})
+	if err != nil {
+		*card = previous
+	}
+	return finished, err
 }
 
 // UpdateExecutionObservation writes a live observation snapshot (stage / error

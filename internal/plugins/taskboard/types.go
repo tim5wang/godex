@@ -54,6 +54,7 @@ const (
 	ErrTypeTool        = "tool"
 	ErrTypeCancelled   = "cancelled"
 	ErrTypeInterrupted = "interrupted"
+	ErrTypeDispatch    = "dispatch_not_accepted"
 	ErrTypeUnknown     = "unknown"
 )
 
@@ -143,6 +144,8 @@ type Execution struct {
 	Host *HostRef `json:"host,omitempty"`
 	// DeliveryID refers to the saved delivery of Host.TurnID in Host.SessionID.
 	DeliveryID string `json:"delivery_id,omitempty"`
+	// RetryOf references the preceding execution when the worker never accepted it.
+	RetryOf string `json:"retry_of,omitempty"`
 	// JobSessionID is the isolated execution session's own id (recorded
 	// asynchronously once the durable subagent materializes it). The run's
 	// messages, tool calls and timeline live here — this is the primary

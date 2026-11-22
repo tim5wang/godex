@@ -259,6 +259,116 @@ func TestDesktopTaskboardReconcileRepairsPersistedDelivery(t *testing.T) {
 	}
 }
 
+func TestDesktopTaskboardReconcileClosesUnacceptedDispatch(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		storage string
+	}{
+		{name: "json", storage: "json"},
+		{name: "sqlite", storage: "sqlite"},
+		{name: "newer checkpoint", storage: "json"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := newTestConfig(t)
+			cfg.Storage.SessionBackend = test.storage
+			cfg.Storage.SQLitePath = filepath.Join(cfg.StateDir, "session-store.sqlite")
+			service := newTestService(cfg, &stubCaller{})
+			ctx, desktop, _ := taskCapabilityDesktop(t, service)
+			scope := workcontext.Scope{TenantID: "tenant", OwnerID: "owner"}
+			task, err := service.DelegateWork(ctx, scope, desktop.ID, WorkDelegationInput{
+				RequestID: "recover-reservation", Title: "Review evidence", Acceptance: []string{"Report the findings"}, TemplateID: "minimal",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger := service.TaskboardLedger()
+			executor := NewTaskboardExecutor(service, ledger)
+			plan, err := executor.prepareDesktopDispatch(ctx, task.Card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker, err := service.OpenSession(ctx, SessionLocator{Channel: taskboardSessionChannel, Key: "card-" + task.Card.ID,
+				Metadata: map[string]string{sessionProjectDirMetadataKey: plan.WorkDir, "template": plan.TemplateID}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := plan.store.LinkSession(ctx, scope, desktop.ID, workcontext.SessionLink{SessionID: worker.SessionID, Role: "worker"}); err != nil {
+				t.Fatal(err)
+			}
+			session, err := service.requireSessionFor(ctx, worker.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release, err := session.acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			func() {
+				defer release()
+				// Stop after the worker baseline and the reservation have reached disk.
+				if err := service.ensureDispatchBaseline(ctx, session); err != nil {
+					t.Fatal(err)
+				}
+				host := &taskboard.HostRef{SessionID: worker.SessionID, TurnID: session.nextTurnID(service.now())}
+				reserved, _, err := ledger.StartExecutionAtVersion(task.Card.ID, "reserved", worker.SessionID, "taskboard", host, plan.Version)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if report, err := executor.Reconcile(ctx); err != nil || report.Finalized != 0 {
+					t.Fatalf("reconcile closed a reservation during submit: %+v, %v", report, err)
+				}
+				if test.name == "newer checkpoint" {
+					if err := service.persistSession(session, reserved.StartedAt.Add(time.Second)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}()
+			untouched := newTestService(cfg, &stubCaller{responses: []protocol.Response{
+				{Content: []protocol.Block{protocol.TextBlock("The retried dispatch delivered.")}},
+			}})
+			recoveredLedger := untouched.TaskboardLedger()
+			executor = NewTaskboardExecutor(untouched, recoveredLedger)
+			foreign := memory.WithOwner(ctx, memory.Owner{TenantID: "tenant", UserID: "other"})
+			if report, err := executor.Reconcile(foreign); err != nil || report.Finalized != 0 {
+				t.Fatalf("foreign reconcile closed a reservation: %+v, %v", report, err)
+			}
+			if test.name == "newer checkpoint" {
+				if report, err := executor.Reconcile(ctx); err != nil || report.Finalized != 0 {
+					t.Fatalf("reconcile assumed a missing turn was never accepted: %+v, %v", report, err)
+				}
+				return
+			}
+			if report, err := executor.Reconcile(ctx); err != nil || report.Finalized != 1 {
+				t.Fatalf("cold reconcile did not close the reservation: %+v, %v", report, err)
+			}
+			if report, err := executor.Reconcile(ctx); err != nil || report.Finalized != 0 {
+				t.Fatalf("repeated reconcile changed the reservation: %+v, %v", report, err)
+			}
+			if _, err := untouched.Snapshot(ctx, worker.SessionID); !errors.Is(err, ErrSessionNotFound) {
+				t.Fatalf("reconcile loaded or started the worker: %v", err)
+			}
+			card, err := recoveredLedger.GetCard(task.Card.ID)
+			if err != nil || len(card.Executions) != 1 || card.Executions[0].ErrorType != taskboard.ErrTypeDispatch ||
+				card.Executions[0].Status != taskboard.ExecutionFailed || card.Holder != "" || card.Status != taskboard.StatusInProgress {
+				t.Fatalf("reservation was not released correctly: %+v, %v", card, err)
+			}
+			freshPlan, err := executor.prepareDesktopDispatch(ctx, card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			execution, err := executor.executeDispatchPlan(ctx, card, freshPlan, "new-attempt", true)
+			if err != nil || execution.RetryOf != "reserved" || execution.SessionID != worker.SessionID || execution.Host == nil ||
+				execution.Host.TurnID == card.Executions[0].Host.TurnID {
+				t.Fatalf("new attempt did not preserve lineage: %+v, %v", execution, err)
+			}
+			snapshot := waitForBackendSnapshot(t, untouched, worker.SessionID, func(s Snapshot) bool { return !s.Running })
+			if len(snapshot.Turns) != 1 || snapshot.Turns[0].ID != execution.Host.TurnID || snapshot.Turns[0].Delivery == nil {
+				t.Fatalf("worker ran anything besides the fresh attempt: %+v", snapshot.Turns)
+			}
+		})
+	}
+}
+
 func TestDesktopTaskboardActionRechecksCardAndLead(t *testing.T) {
 	service := newTestService(newTestConfig(t), &stubCaller{})
 	ctx, desktop, leadID := taskCapabilityDesktop(t, service)

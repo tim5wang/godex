@@ -44,7 +44,7 @@ func (e *TaskboardExecutor) Observe(ctx context.Context, cardID, executionID str
 		return taskboard.ExecutionObservation{}, false, nil
 	}
 
-	snapshot, err := e.executionSnapshot(ctx, sessionID, ex)
+	snapshot, _, err := e.executionSnapshot(ctx, card, sessionID, ex, false)
 	if err != nil {
 		// Session unavailable on disk / not loadable: the run cannot be live,
 		// so report it as not running without fabricating a stage.
@@ -64,9 +64,8 @@ const reconcileStallThreshold = 30 * time.Minute
 
 // Reconcile walks every running execution across the ledger, observes its
 // session, and:
-//   - finalizes (failed/cancelled) an execution whose session already reached a
-//     terminal error — the classic "disk says running but the model errored out"
-//     zombie that left PJM with no insight;
+//   - finalizes a run after a terminal error or when the saved session shows
+//     the reserved turn was never accepted;
 //   - marks as stalled a run that is idle with no progress past the threshold
 //     (G3: distinguishes a genuinely stuck/looping run from a slow-but-alive
 //     task where an active turn is still making progress);
@@ -77,10 +76,7 @@ const reconcileStallThreshold = 30 * time.Minute
 //     zombies but leave the board ambiguous (G4, e.g. in_progress with holder
 //     residue but no running execution).
 //
-// Reconcile never invents a completion: it only finalizes on concrete evidence
-// (terminal error turn or an explicit cancel), so a genuinely running task is
-// never prematurely closed. Stagnation is reported, never killed — that stays
-// with a PJM/human (P0/P1 boundary).
+// Stagnation is reported for a PJM or human to investigate.
 func (e *TaskboardExecutor) Reconcile(ctx context.Context) (taskboard.ReconcileReport, error) {
 	started := e.service.now()
 	report := taskboard.ReconcileReport{StartedAt: started}
@@ -100,7 +96,7 @@ func (e *TaskboardExecutor) Reconcile(ctx context.Context) (taskboard.ReconcileR
 			if sessionID == "" {
 				continue
 			}
-			snapshot, err := e.executionSnapshot(ctx, sessionID, ex)
+			snapshot, unaccepted, err := e.executionSnapshot(ctx, card, sessionID, ex, running)
 			if err != nil {
 				// Not loadable = the persisted session is gone; leave it to a
 				// repair/cleanup step rather than auto-finalizing on a guess.
@@ -118,6 +114,11 @@ func (e *TaskboardExecutor) Reconcile(ctx context.Context) (taskboard.ReconcileR
 				continue
 			}
 			obs, live := observeFromSnapshot(snapshot)
+			if unaccepted {
+				obs.Stage = taskboard.StageInterrupted
+				obs.ErrorType = taskboard.ErrTypeDispatch
+				obs.LastError = "Worker turn was not accepted. Preview the card again to start a new execution."
+			}
 			result := taskboard.ReconcileResult{
 				CardID:      card.ID,
 				CardTitle:   card.Title,
@@ -128,8 +129,6 @@ func (e *TaskboardExecutor) Reconcile(ctx context.Context) (taskboard.ReconcileR
 				LastError:   obs.LastError,
 			}
 			if !live && obs.ErrorType != "" {
-				// The run is not executing a turn and the session recorded a
-				// terminal error — finalize it as failed with the insight.
 				status := taskboard.ExecutionFailed
 				if obs.ErrorType == taskboard.ErrTypeCancelled {
 					status = taskboard.ExecutionCancelled
@@ -150,7 +149,7 @@ func (e *TaskboardExecutor) Reconcile(ctx context.Context) (taskboard.ReconcileR
 			} else {
 				result.Action = taskboard.ActionNone
 			}
-			if result.Action != taskboard.ActionFinalized {
+			if result.Action != taskboard.ActionFinalized && !unaccepted {
 				if _, err := e.ledger.UpdateExecutionObservation(card.ID, ex.ID, obs); err == nil {
 					report.Observed++
 				}
@@ -222,16 +221,18 @@ func executionSessionID(ex taskboard.Execution) string {
 
 // executionSnapshot projects the session onto the reserved dispatch turn.
 // Recovery reads the durable snapshot without opening or resuming the session.
-func (e *TaskboardExecutor) executionSnapshot(ctx context.Context, sessionID string, ex taskboard.Execution) (Snapshot, error) {
+func (e *TaskboardExecutor) executionSnapshot(ctx context.Context, card taskboard.Card, sessionID string, ex taskboard.Execution, checkAdmission bool) (snapshot Snapshot, unaccepted bool, err error) {
 	if ex.Host == nil || ex.Host.TurnID == "" {
-		return e.service.Snapshot(ctx, sessionID)
+		snapshot, err := e.service.Snapshot(ctx, sessionID)
+		return snapshot, false, err
 	}
 	turnID := ex.Host.TurnID
-	var snapshot Snapshot
 	var turn TurnRecord
+	var running bool
 	session, err := e.service.requireSessionFor(ctx, sessionID)
 	if err == nil {
 		session.mu.RLock()
+		running = session.running
 		if session.active != nil && session.active.id == turnID {
 			snapshot.ActiveTurnID = turnID
 			snapshot.ActivePhase = session.active.phase
@@ -241,30 +242,75 @@ func (e *TaskboardExecutor) executionSnapshot(ctx context.Context, sessionID str
 	}
 	// A live completion can be visible just before its checkpoint is saved.
 	// Only a persisted completion may repair a missing ledger reference.
-	if err != nil || (turn.Status == "completed" && ex.DeliveryID == "") {
+	if err != nil || (turn.Status == "completed" && ex.DeliveryID == "") || (checkAdmission && !running && turn.ID == "") {
 		e.service.configMu.RLock()
 		stored, err := e.service.readSessionForOpen(sessionID)
 		e.service.configMu.RUnlock()
 		if err != nil {
-			return Snapshot{}, err
+			return Snapshot{}, false, err
 		}
 		if stored.Manifest == nil {
-			return Snapshot{}, newSessionNotFoundError(sessionID)
+			return Snapshot{}, false, newSessionNotFoundError(sessionID)
 		}
 		if owner, ok := memory.OwnerFromContext(ctx); ok {
 			if _, err := resolveSessionMemoryOwner(sessionID, stored.Manifest, []memory.Owner{owner}); err != nil {
-				return Snapshot{}, err
+				return Snapshot{}, false, err
 			}
 		}
 		turn = TurnRecord{}
 		if index := turnRecordIndex(stored.Turns, turnID); index >= 0 {
 			turn = stored.Turns[index]
 		}
+		if checkAdmission && !running && turn.ID == "" {
+			unaccepted = e.dispatchNotAccepted(ctx, card, ex, session, stored)
+		}
 	}
 	if turn.ID != "" {
 		snapshot.Turns = []TurnRecord{turn}
 	}
-	return snapshot, nil
+	return snapshot, unaccepted, nil
+}
+
+func (e *TaskboardExecutor) dispatchNotAccepted(ctx context.Context, card taskboard.Card, ex taskboard.Execution, session *sessionState, stored *sessionOpenSnapshot) bool {
+	// A newer checkpoint may have outlived the original turn. In that case, its
+	// absence from bounded history cannot prove the reservation was never accepted.
+	if ex.Host.SessionID != ex.SessionID || stored.Manifest.SessionID != ex.SessionID ||
+		stored.Manifest.UpdatedAt.IsZero() || !stored.Manifest.UpdatedAt.Before(ex.StartedAt) {
+		return false
+	}
+	for _, event := range stored.Timeline {
+		if event.TurnID == ex.Host.TurnID {
+			return false
+		}
+	}
+	store, err := e.service.WorkContexts()
+	if err != nil {
+		return false
+	}
+	scope, desktopID, err := store.DelegationBinding(ctx, card.ID)
+	if err != nil || card.CreatedBy != workActor(scope) {
+		return false
+	}
+	if owner, ok := memory.OwnerFromContext(ctx); ok && (owner.TenantID != scope.TenantID || owner.UserID != scope.OwnerID) {
+		return false
+	}
+	role, err := store.SessionRole(ctx, scope, desktopID, ex.SessionID)
+	if err != nil || role != "worker" {
+		return false
+	}
+	// The original submit holds the resident session gate across reservation and
+	// acceptance. Exclude any worker that is active or appeared during the read.
+	e.service.mu.Lock()
+	defer e.service.mu.Unlock()
+	if e.service.sessions[ex.SessionID] != session || e.service.loading[ex.SessionID] != nil || e.service.deleting[ex.SessionID] {
+		return false
+	}
+	if session != nil {
+		session.mu.RLock()
+		defer session.mu.RUnlock()
+		return !session.running
+	}
+	return true
 }
 
 // lastTurnUpdatedAt returns the most recent turn update time, or the zero time

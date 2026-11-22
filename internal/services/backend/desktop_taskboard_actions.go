@@ -173,6 +173,9 @@ func desktopDispatchResult(cardID string, execution taskboard.Execution) toolrun
 	if execution.DeliveryID != "" {
 		result["delivery_id"] = execution.DeliveryID
 	}
+	if execution.RetryOf != "" {
+		result["retry_of"] = execution.RetryOf
+	}
 	return toolruntime.ToolResult{
 		Structured: result,
 		Metadata: map[string]any{toolruntime.TaskCapabilityReceiptDelivery: protocol.DeliveryRef{

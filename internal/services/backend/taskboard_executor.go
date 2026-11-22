@@ -217,6 +217,9 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 	}
 	execution := taskboard.Execution{ID: executionID, SessionID: sessionID, Status: taskboard.ExecutionRunning, Host: hostRef}
 	if previewed {
+		if err := e.service.ensureDispatchBaseline(ctx, session); err != nil {
+			return taskboard.Execution{}, fmt.Errorf("taskboard: persist worker session before dispatch: %w", err)
+		}
 		// Reserve the exact turn before committing the execution and before the
 		// worker can call the model. Queue items can be steered into other turns.
 		hostRef.TurnID = session.nextTurnID(e.service.now())
@@ -262,6 +265,18 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 		return taskboard.Execution{}, fmt.Errorf("taskboard: 投递执行任务到会话 %s 失败: %w", sessionID, err)
 	}
 	return execution, nil
+}
+
+// Ensure recovery can tell an untouched worker session from missing session
+// data. A reused worker already has a saved baseline.
+func (s *Service) ensureDispatchBaseline(ctx context.Context, session *sessionState) error {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	manifest, err := s.readSessionListManifest(ctx, session.id)
+	if err != nil || manifest != nil {
+		return err
+	}
+	return s.persistSession(session, s.now())
 }
 
 func (s *Service) linkTaskboardTurnDelivery(sessionID, turnID string, envelope message.Envelope, delivery *events.TurnDelivery) {

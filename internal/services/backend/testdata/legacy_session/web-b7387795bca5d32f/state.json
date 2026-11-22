@@ -1,0 +1,67 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Please inspect legacy-note.txt."
+        }
+      ],
+      "metadata": {
+        "source": "web",
+        "sender": "legacy-user",
+        "timestamp": "2025-01-02T03:04:05Z",
+        "transcript": "legacy web transcript",
+        "attachments": [
+          {
+            "id": "attachment-legacy-1",
+            "name": "legacy-note.txt",
+            "mime_type": "text/plain",
+            "path": "attachments/attachment-legacy-1.txt",
+            "url": "/sessions/web-b7387795bca5d32f/attachments/attachment-legacy-1",
+            "size_bytes": 17
+          }
+        ]
+      }
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "tool-legacy-1",
+          "name": "bash",
+          "input": {
+            "command": "cat legacy-note.txt"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "tool-legacy-1",
+          "content": "permission denied",
+          "is_error": true
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "I could not read the attachment."
+        }
+      ]
+    }
+  ],
+  "transcript_refs": [
+    "legacy-web-transcript.json"
+  ],
+  "history_version": 4,
+  "last_compacted_version": 0
+}

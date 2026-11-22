@@ -23,10 +23,14 @@ type importRule struct {
 }
 
 var forbiddenImportRules = []importRule{
-	{fromPrefix: modulePath + "/internal/domain/", toPrefix: modulePath + "/internal/core/"},
-	{fromPrefix: modulePath + "/internal/domain/", toPrefix: modulePath + "/internal/platform/"},
-	{fromPrefix: modulePath + "/internal/platform/", toPrefix: modulePath + "/internal/core/"},
-	{fromPrefix: modulePath + "/internal/core/", toPrefix: modulePath + "/internal/tools"},
+	{fromPrefix: modulePath + "/internal/domain", toPrefix: modulePath + "/internal/core"},
+	{fromPrefix: modulePath + "/internal/domain", toPrefix: modulePath + "/internal/platform"},
+	{fromPrefix: modulePath + "/internal/platform", toPrefix: modulePath + "/internal/core"},
+	{fromPrefix: modulePath + "/internal/core", toPrefix: modulePath + "/internal/tools"},
+	{fromPrefix: modulePath + "/internal/sessionstore", toPrefix: modulePath + "/internal/agent"},
+	{fromPrefix: modulePath + "/internal/sessionstore", toPrefix: modulePath + "/internal/services/backend"},
+	{fromPrefix: modulePath + "/internal/sessionstore", toPrefix: modulePath + "/internal/runtime"},
+	{fromPrefix: modulePath + "/internal/runtime/httpapi", toPrefix: modulePath + "/internal/sessionstore"},
 }
 
 // Migration exceptions must be exact package edges. The list is intentionally
@@ -70,12 +74,20 @@ func TestInternalImportBoundaries(t *testing.T) {
 }
 
 func forbiddenImport(from, to string) bool {
+	const contracts = modulePath + "/internal/contracts"
+	if withinPackage(from, contracts) && withinPackage(to, modulePath+"/internal") && !withinPackage(to, contracts) {
+		return true
+	}
 	for _, rule := range forbiddenImportRules {
-		if strings.HasPrefix(from, rule.fromPrefix) && strings.HasPrefix(to, rule.toPrefix) {
+		if withinPackage(from, rule.fromPrefix) && withinPackage(to, rule.toPrefix) {
 			return true
 		}
 	}
 	return false
+}
+
+func withinPackage(path, root string) bool {
+	return path == root || strings.HasPrefix(path, root+"/")
 }
 
 func listInternalPackages(t *testing.T) []listedPackage {

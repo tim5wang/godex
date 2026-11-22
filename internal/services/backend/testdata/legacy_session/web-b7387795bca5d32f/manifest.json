@@ -1,0 +1,15 @@
+{
+  "session_id": "web-b7387795bca5d32f",
+  "locator": {
+    "channel": "web",
+    "key": "legacy-fixture",
+    "metadata": {
+      "project_dir": "/tmp/godex-legacy-fixture"
+    }
+  },
+  "title": "Legacy attachment review",
+  "created_at": "2025-01-02T03:04:05Z",
+  "updated_at": "2025-01-02T03:04:08Z",
+  "last_activity_at": "2025-01-02T03:04:08Z",
+  "state_digest": "0d016746c4a19436829abf861a619f64438bb5466430af36d14676322ef6b67e"
+}

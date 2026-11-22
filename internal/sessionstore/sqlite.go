@@ -31,6 +31,9 @@ func NewSQLiteStore(path string) (*SQLiteStore, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A turn and its journal can persist concurrently. Share one connection
+	// so writes through this local store queue instead of contending for SQLite.
+	db.SetMaxOpenConns(1)
 	store := &SQLiteStore{path: path, db: db}
 	if err := store.init(context.Background()); err != nil {
 		_ = db.Close()

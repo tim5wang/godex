@@ -49,8 +49,9 @@
 
 ### A02 会话兼容回放与依赖检查 · M
 
-- [ ] 在 `backend`、`sessionstore`、`httpapi` 的现有测试留一套可跟踪 JSON 与 SQLite fixture。覆盖老 manifest、fork、活跃 turn 重放、待审批恢复、cancel、工具回执、附件和相同事件的去重。记录测试引用 ID 和后台完成时序。
-- [ ] 在 `internal/architecture/imports_test.go` 扩展可机器验证的依赖规则。优先新增中立契约和已迁移服务的约束。按具体 import path 标注有清理任务的存量例外。禁止新 feature 绕过会话和授权操作端口。
+- [x] 固定旧格式会话 `web-b7387795bca5d32f`、回合 `turn-legacy-1` 的持久化样本。JSON 和 SQLite 使用同一份样本验证恢复、工具失败回执、附件引用与重复事件的去重，再运行相同的 fork、待审批重启、附件下载内容和取消场景。HTTP SSE 在模型阻塞时验证重放事件属于该回合，断开前等待任务完成。
+- [x] 扩展依赖检查，保护中立协议、会话存储及 HTTP 应用入口之间的依赖方向。用临时反向导入验证门禁会拒绝违规依赖。
+- 双后端取消测试发现同一 SQLite 存储的并发写入会返回 `SQLITE_BUSY`。将该存储限制为一个连接后，重复 20 次取消均正常返回并持久化终态。
 - 验收 `go test ./internal/architecture ./internal/sessionstore ./internal/services/backend ./internal/runtime/httpapi -count=1`。同 fixture 两个存储后端的 observable snapshot 语义一致。回退移除新门禁及 fixtures，以支持旧分支交接。
 
 ### A03 记录可复现的上下文、交付和发布基线 · M

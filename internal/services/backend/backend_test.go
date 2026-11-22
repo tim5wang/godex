@@ -535,9 +535,13 @@ func TestContextInspectorDegradesWithoutUserQueryOrHistoryDecision(t *testing.T)
 }
 
 func TestStoreAttachmentPersistsMessageMetadataAndRestoresIt(t *testing.T) {
-	cfg := newTestConfig(t)
+	forEachSessionBackend(t, testStoreAttachmentPersistsMessageMetadataAndRestoresIt)
+}
+
+func testStoreAttachmentPersistsMessageMetadataAndRestoresIt(t *testing.T, cfg *config.Config) {
 	caller := &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("done")}}}}
 	service := newTestService(cfg, caller)
+	assertTestSessionBackend(t, cfg, service)
 
 	opened, err := service.OpenSession(context.Background(), SessionLocator{Channel: "web", Key: "attachments"})
 	if err != nil {
@@ -587,8 +591,10 @@ func TestStoreAttachmentPersistsMessageMetadataAndRestoresIt(t *testing.T) {
 	}
 	if _, absolutePath, err := restored.ResolveAttachment(reopened.SessionID, attachment.ID); err != nil {
 		t.Fatalf("resolve attachment after restore: %v", err)
-	} else if _, statErr := os.Stat(absolutePath); statErr != nil {
-		t.Fatalf("stat stored attachment: %v", statErr)
+	} else if data, readErr := os.ReadFile(absolutePath); readErr != nil {
+		t.Fatalf("read stored attachment: %v", readErr)
+	} else if !bytes.Equal(data, []byte("hello")) {
+		t.Fatalf("stored attachment bytes = %q, want %q", data, "hello")
 	}
 }
 
@@ -959,12 +965,16 @@ func TestSnapshotTrimsReasoningContent(t *testing.T) {
 }
 
 func TestPendingPermissionsPersistAcrossServiceRestart(t *testing.T) {
-	cfg := newTestConfig(t)
+	forEachSessionBackend(t, testPendingPermissionsPersistAcrossServiceRestart)
+}
+
+func testPendingPermissionsPersistAcrossServiceRestart(t *testing.T, cfg *config.Config) {
 	caller := &stubCaller{responses: []protocol.Response{
 		{Content: []protocol.Block{protocol.ToolUseBlock("tool-1", "bash", map[string]interface{}{"command": "command -v sh"})}},
 		{Content: []protocol.Block{protocol.TextBlock("done")}},
 	}}
 	service := newTestService(cfg, caller)
+	assertTestSessionBackend(t, cfg, service)
 
 	opened, err := service.OpenSession(context.Background(), SessionLocator{Channel: "web", Key: "permissions-restart"})
 	if err != nil {
@@ -1349,8 +1359,12 @@ func TestClearCommandResetsPromptStateAndQueuedTurns(t *testing.T) {
 }
 
 func TestForkSessionCopiesTranscriptAndBranchMetadata(t *testing.T) {
-	cfg := newTestConfig(t)
+	forEachSessionBackend(t, testForkSessionCopiesTranscriptAndBranchMetadata)
+}
+
+func testForkSessionCopiesTranscriptAndBranchMetadata(t *testing.T, cfg *config.Config) {
 	service := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("done")}}}})
+	assertTestSessionBackend(t, cfg, service)
 
 	opened, err := service.OpenSession(context.Background(), SessionLocator{Channel: "web", Key: "fork-source"})
 	if err != nil {
@@ -1751,13 +1765,17 @@ func TestSetSessionModelProfilePersistsReasoningEffortOverride(t *testing.T) {
 }
 
 func TestCancelTurnStopsActiveAsyncTurn(t *testing.T) {
-	cfg := newTestConfig(t)
+	forEachSessionBackend(t, testCancelTurnStopsActiveAsyncTurn)
+}
+
+func testCancelTurnStopsActiveAsyncTurn(t *testing.T, cfg *config.Config) {
 	caller := &stubCaller{
 		responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("done")}}},
 		started:   make(chan struct{}, 1),
 		block:     make(chan struct{}),
 	}
 	service := newTestService(cfg, caller)
+	assertTestSessionBackend(t, cfg, service)
 
 	opened, err := service.OpenSession(context.Background(), SessionLocator{Channel: "web", Key: "cancel"})
 	if err != nil {
@@ -1808,6 +1826,17 @@ func TestCancelTurnStopsActiveAsyncTurn(t *testing.T) {
 	}
 	if !foundCanceled {
 		t.Fatalf("expected canceled turn in timeline, got %+v", snapshot.Timeline)
+	}
+	stored, ok, err := service.store.Load(t.Context(), opened.SessionID)
+	if err != nil || !ok {
+		t.Fatalf("load session after cancellation: found=%v, err=%v", ok, err)
+	}
+	var turns []TurnRecord
+	if err := json.Unmarshal(stored.Turns, &turns); err != nil {
+		t.Fatalf("decode persisted turns after cancellation: %v", err)
+	}
+	if got := turnRecordStatus(turns, result.TurnID); got != "canceled" {
+		t.Fatalf("persisted turn status = %q, want canceled", got)
 	}
 }
 
@@ -3589,6 +3618,9 @@ func newTestConfig(t *testing.T) *config.Config {
 		for _, service := range services {
 			_ = service.CancelIdleSessions(context.Background())
 			_ = service.CloseWorkContexts()
+			if closer, ok := service.store.(interface{ Close() error }); ok {
+				_ = closer.Close()
+			}
 		}
 	})
 	return cfg

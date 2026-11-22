@@ -27,6 +27,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/memory"
 	pkgregistry "github.com/tim5wang/godex/internal/core/packages"
 	"github.com/tim5wang/godex/internal/domain/automation"
+	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
 	rtchannels "github.com/tim5wang/godex/internal/runtime/channels"
 	"github.com/tim5wang/godex/internal/runtime/channels/weixin"
@@ -697,7 +698,19 @@ func TestResumeTurnEndpointContinuesInterruptedCheckpoint(t *testing.T) {
 }
 
 func TestEventsEndpointReplaysActiveTurn(t *testing.T) {
-	cfg := newTestConfig(t)
+	for _, storage := range []string{"json", "sqlite"} {
+		t.Run(storage, func(t *testing.T) {
+			cfg := newTestConfig(t)
+			cfg.Storage.SessionBackend = storage
+			if storage == "sqlite" {
+				cfg.Storage.SQLitePath = filepath.Join(cfg.StateDir, "session-store.sqlite")
+			}
+			testEventsEndpointReplaysActiveTurn(t, cfg)
+		})
+	}
+}
+
+func testEventsEndpointReplaysActiveTurn(t *testing.T, cfg *config.Config) {
 	manager := newTestManager(t, cfg)
 	caller := &stubCaller{
 		responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("done")}}},
@@ -705,16 +718,24 @@ func TestEventsEndpointReplaysActiveTurn(t *testing.T) {
 		block:     make(chan struct{}),
 	}
 	service := backend.NewService(cfg, agent.NewSharedDependenciesWithCaller(cfg, caller), commands.NewService(cfg))
+	diag := service.SessionStoreDiagnostics(t.Context())
+	if !diag.Healthy || diag.Backend != cfg.Storage.SessionBackend || diag.SQLitePath != cfg.Storage.SQLitePath {
+		t.Fatalf("expected active %s session store, got %+v", cfg.Storage.SessionBackend, diag)
+	}
 	server := httptest.NewServer(NewHandler(manager, service, nil, nil, nil, nil, nil))
 	defer server.Close()
 
 	opened := createSessionWithLocator(t, server.URL, map[string]string{"channel": "web", "key": "events-replay"})
 	messageResp := postJSON(t, server.URL+"/sessions/"+opened.SessionID+"/messages", map[string]string{"text": "replay me"})
+	defer messageResp.Body.Close()
 	if messageResp.StatusCode != http.StatusAccepted {
 		body, _ := io.ReadAll(messageResp.Body)
 		t.Fatalf("expected async message status 202, got %d: %s", messageResp.StatusCode, string(body))
 	}
-	messageResp.Body.Close()
+	var accepted backend.SubmitResult
+	if err := json.NewDecoder(messageResp.Body).Decode(&accepted); err != nil || accepted.TurnID == "" {
+		t.Fatalf("expected accepted turn id, got %+v, err=%v", accepted, err)
+	}
 	select {
 	case <-caller.started:
 	case <-time.After(time.Second):
@@ -730,8 +751,12 @@ func TestEventsEndpointReplaysActiveTurn(t *testing.T) {
 		t.Fatalf("expected events status 200, got %d", eventResp.StatusCode)
 	}
 	line := readFirstSSEDataLine(t, eventResp.Body)
-	if !strings.Contains(line, `"type":"user_message_accepted"`) {
-		t.Fatalf("expected replayed user_message_accepted event, got %s", line)
+	var event events.Event
+	if err := json.Unmarshal([]byte(line), &event); err != nil {
+		t.Fatalf("decode replayed event %q: %v", line, err)
+	}
+	if event.Type != events.EventUserMessageAccepted || event.SessionID != opened.SessionID || event.TurnID != accepted.TurnID {
+		t.Fatalf("expected accepted event for %s/%s, got %+v", opened.SessionID, accepted.TurnID, event)
 	}
 
 	close(caller.block)

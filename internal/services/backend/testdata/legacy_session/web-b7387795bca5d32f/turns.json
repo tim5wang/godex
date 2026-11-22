@@ -1,0 +1,32 @@
+[
+  {
+    "id": "turn-legacy-1",
+    "status": "completed",
+    "source": "web",
+    "sender": "legacy-user",
+    "summary": "Please inspect legacy-note.txt.",
+    "started_at": "2025-01-02T03:04:05Z",
+    "updated_at": "2025-01-02T03:04:08Z",
+    "completed_at": "2025-01-02T03:04:08Z",
+    "last_tool_name": "bash",
+    "prior_message_count": 0,
+    "envelope": {
+      "source": "web",
+      "session_id": "web-b7387795bca5d32f",
+      "sender": "legacy-user",
+      "text": "Please inspect legacy-note.txt.",
+      "content": "Please inspect legacy-note.txt.",
+      "timestamp": "2025-01-02T03:04:05Z",
+      "attachments": [
+        {
+          "id": "attachment-legacy-1",
+          "name": "legacy-note.txt",
+          "mime_type": "text/plain",
+          "path": "attachments/attachment-legacy-1.txt",
+          "url": "/sessions/web-b7387795bca5d32f/attachments/attachment-legacy-1",
+          "size_bytes": 17
+        }
+      ]
+    }
+  }
+]

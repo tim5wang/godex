@@ -1,0 +1,26 @@
+[
+  {
+    "session_id": "web-b7387795bca5d32f",
+    "turn_id": "turn-legacy-1",
+    "type": "user_message_accepted",
+    "timestamp": "2025-01-02T03:04:05Z",
+    "payload": {
+      "source": "web",
+      "sender": "legacy-user",
+      "text": "Please inspect legacy-note.txt."
+    }
+  },
+  {
+    "session_id": "web-b7387795bca5d32f",
+    "turn_id": "turn-legacy-1",
+    "type": "tool_call_started",
+    "timestamp": "2025-01-02T03:04:06Z",
+    "payload": {
+      "id": "tool-legacy-1",
+      "name": "bash",
+      "input": {
+        "command": "cat legacy-note.txt"
+      }
+    }
+  }
+]

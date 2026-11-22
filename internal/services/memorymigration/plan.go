@@ -1,6 +1,6 @@
 //go:build gmem_probe
 
-package main
+package memorymigration
 
 import (
 	"bytes"
@@ -25,14 +25,14 @@ import (
 
 const mappingVersion = 1
 
-type manifest struct {
+type Manifest struct {
 	WorkspaceID string          `json:"workspace_id"`
 	FrozenAt    time.Time       `json:"frozen_at"`
 	MemoryRoot  string          `json:"memory_root"`
-	Partitions  []partitionSpec `json:"partitions"`
+	Partitions  []PartitionSpec `json:"partitions"`
 }
 
-type partitionSpec struct {
+type PartitionSpec struct {
 	Kind      string `json:"kind"`
 	TenantID  string `json:"tenant_id,omitempty"`
 	OwnerID   string `json:"owner_id,omitempty"`
@@ -66,7 +66,7 @@ type partitionReport struct {
 }
 
 type migrationPartition struct {
-	Spec    partitionSpec
+	Spec    PartitionSpec
 	Report  partitionReport
 	Records []migrationRecord
 	Facts   map[string]workcontext.Fact
@@ -79,49 +79,49 @@ type migrationReport struct {
 	Partitions  []partitionReport `json:"partitions"`
 }
 
-type migrationPlan struct {
+type Plan struct {
 	Report     migrationReport
 	Partitions []migrationPartition
 }
 
-func buildPlan(ctx context.Context, root *os.Root, name string) (migrationPlan, error) {
+func BuildPlan(ctx context.Context, root *os.Root, name string) (Plan, error) {
 	if err := checkSource(root, name, false); err != nil {
-		return migrationPlan{}, err
+		return Plan{}, err
 	}
 	raw, err := root.ReadFile(name)
 	if err != nil {
-		return migrationPlan{}, err
+		return Plan{}, err
 	}
-	var input manifest
+	var input Manifest
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
-		return migrationPlan{}, fmt.Errorf("manifest: %w", err)
+		return Plan{}, fmt.Errorf("manifest: %w", err)
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return migrationPlan{}, errors.New("manifest must contain one JSON object")
+		return Plan{}, errors.New("manifest must contain one JSON object")
 	}
 	if strings.TrimSpace(input.WorkspaceID) == "" || input.FrozenAt.Unix() <= 0 || len(input.Partitions) == 0 {
-		return migrationPlan{}, errors.New("manifest requires workspace_id, frozen_at and partitions")
+		return Plan{}, errors.New("manifest requires workspace_id, frozen_at and partitions")
 	}
 	input.FrozenAt = input.FrozenAt.UTC()
-	plan := migrationPlan{Report: migrationReport{Version: mappingVersion, FrozenAt: input.FrozenAt}}
+	plan := Plan{Report: migrationReport{Version: mappingVersion, FrozenAt: input.FrozenAt}}
 	keys := make(map[string]bool)
 	sources := make(map[string]string)
 	for _, spec := range input.Partitions {
 		if err := ctx.Err(); err != nil {
-			return migrationPlan{}, err
+			return Plan{}, err
 		}
 		part, err := loadPartition(ctx, root, input, spec)
 		if err != nil {
-			return migrationPlan{}, err
+			return Plan{}, err
 		}
 		if keys[part.Report.Key] {
-			return migrationPlan{}, fmt.Errorf("duplicate partition %s", part.Report.Key)
+			return Plan{}, fmt.Errorf("duplicate partition %s", part.Report.Key)
 		}
 		keys[part.Report.Key] = true
 		if previous, ok := sources[part.Report.Source]; ok {
-			return migrationPlan{}, fmt.Errorf("source %q assigned to both %s and %s", part.Report.Source, previous, part.Report.Key)
+			return Plan{}, fmt.Errorf("source %q assigned to both %s and %s", part.Report.Source, previous, part.Report.Key)
 		}
 		sources[part.Report.Source] = part.Report.Key
 		plan.Partitions = append(plan.Partitions, part)
@@ -157,15 +157,15 @@ func buildPlan(ctx context.Context, root *os.Root, name string) (migrationPlan, 
 	}
 	digest, err := json.Marshal(plan)
 	if err != nil {
-		return migrationPlan{}, err
+		return Plan{}, err
 	}
 	plan.Report.MappingHash = hash(digest)
 	return plan, nil
 }
 
-func loadPartition(ctx context.Context, root *os.Root, input manifest, spec partitionSpec) (migrationPartition, error) {
+func loadPartition(ctx context.Context, root *os.Root, input Manifest, spec PartitionSpec) (migrationPartition, error) {
 	report := partitionReport{
-		Key: partitionKey(input.WorkspaceID, spec), Kind: spec.Kind, States: make(map[string]int), Excluded: spec.Excluded,
+		Key: PartitionKey(input.WorkspaceID, spec), Kind: spec.Kind, States: make(map[string]int), Excluded: spec.Excluded,
 	}
 	part := migrationPartition{Spec: spec, Report: report}
 	if spec.Kind == "desktop" {
@@ -340,7 +340,7 @@ func checkSource(root *os.Root, path string, directory bool) error {
 
 func validPartitionID(id string) bool { return id != "" && id == strings.TrimSpace(id) }
 
-func partitionKey(workspaceID string, spec partitionSpec) string {
+func PartitionKey(workspaceID string, spec PartitionSpec) string {
 	parts := [5]string{workspaceID, spec.Kind, spec.TenantID, spec.OwnerID, spec.ID}
 	raw, _ := json.Marshal(parts)
 	return hash(raw)

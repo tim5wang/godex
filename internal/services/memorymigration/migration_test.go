@@ -1,6 +1,6 @@
 //go:build gmem_probe
 
-package main
+package memorymigration
 
 import (
 	"bytes"
@@ -29,9 +29,9 @@ func TestMigrationFrozenSnapshotAndResume(t *testing.T) {
 	output := filepath.Join(base, "offline output")
 	memRoot := filepath.Join(source, "memory")
 	at := time.Now().UTC().Add(time.Minute).Truncate(time.Second)
-	input := manifest{
+	input := Manifest{
 		WorkspaceID: "fixture", FrozenAt: at, MemoryRoot: "memory",
-		Partitions: []partitionSpec{
+		Partitions: []PartitionSpec{
 			{Kind: "legacy"},
 			{Kind: "personal", TenantID: "tenant-a", OwnerID: "alice"},
 			{Kind: "personal", TenantID: "tenant-b", OwnerID: "alice", Excluded: true},
@@ -83,14 +83,14 @@ func TestMigrationFrozenSnapshotAndResume(t *testing.T) {
 	manifestPath := filepath.Join(source, "manifest.json")
 	writeJSON(t, manifestPath, input)
 	var dryRun bytes.Buffer
-	if err := run(ctx, []string{"-manifest", manifestPath}, &dryRun); err != nil {
+	if err := Run(ctx, []string{"-manifest", manifestPath}, &dryRun); err != nil {
 		t.Fatal(err)
 	}
 	var report migrationReport
 	if err := json.Unmarshal(dryRun.Bytes(), &report); err != nil {
 		t.Fatal(err)
 	}
-	personalKey := partitionKey(input.WorkspaceID, input.Partitions[1])
+	personalKey := PartitionKey(input.WorkspaceID, input.Partitions[1])
 	for _, part := range report.Partitions {
 		if len(part.Missing) != 0 || len(part.Conflicts) != 0 {
 			t.Fatalf("unexpected inventory problems: %+v", part)
@@ -109,14 +109,14 @@ func TestMigrationFrozenSnapshotAndResume(t *testing.T) {
 	}
 	args := []string{"-manifest", manifestPath, "-import-dir", output, "-expect-hash", report.MappingHash}
 	destination := filepath.Join(output, report.MappingHash)
-	if err := run(ctx, []string{"-manifest", manifestPath, "-import-dir", output, "-expect-hash", "wrong"}, &bytes.Buffer{}); err == nil {
+	if err := Run(ctx, []string{"-manifest", manifestPath, "-import-dir", output, "-expect-hash", "wrong"}, &bytes.Buffer{}); err == nil {
 		t.Fatal("import accepted an unverified mapping")
 	}
 	if _, err := os.Stat(output); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("hash mismatch created output: %v", err)
 	}
 
-	// Fail after the first partition is published, then resume that same run.
+	// Fail after the first partition is published, then resume that same Run.
 	var targets []string
 	for _, part := range report.Partitions {
 		if !part.Excluded {
@@ -127,7 +127,7 @@ func TestMigrationFrozenSnapshotAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, targets[1], []byte("unrelated file"))
-	if err := run(ctx, args, &bytes.Buffer{}); err == nil {
+	if err := Run(ctx, args, &bytes.Buffer{}); err == nil {
 		t.Fatal("import overwrote an unrelated file")
 	}
 	firstCommit := fileHash(t, targets[0])
@@ -136,7 +136,7 @@ func TestMigrationFrozenSnapshotAndResume(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := run(cancelled, args, &bytes.Buffer{}); !errors.Is(err, context.Canceled) {
+	if err := Run(cancelled, args, &bytes.Buffer{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled import: %v", err)
 	}
 	if _, err := os.Stat(targets[1]); !errors.Is(err, os.ErrNotExist) {
@@ -146,7 +146,7 @@ func TestMigrationFrozenSnapshotAndResume(t *testing.T) {
 	digests := make(map[string]string)
 	for i := range 3 {
 		var rerun bytes.Buffer
-		if err := run(ctx, args, &rerun); err != nil {
+		if err := Run(ctx, args, &rerun); err != nil {
 			t.Fatalf("import %d: %v", i, err)
 		}
 		if !bytes.Equal(rerun.Bytes(), dryRun.Bytes()) {
@@ -178,7 +178,7 @@ func TestMigrationFrozenSnapshotAndResume(t *testing.T) {
 		t.Fatalf("two origins with the same body: %+v, %v", result, err)
 	}
 	wantIDs := map[string]string{
-		migratedMemoryID(personalKey, first.ID): "source-a", migratedMemoryID(personalKey, second.ID): "source-b",
+		MemoryID(personalKey, first.ID): "source-a", MemoryID(personalKey, second.ID): "source-b",
 	}
 	for _, item := range result.Items {
 		got := item.Memory
@@ -194,7 +194,7 @@ func TestMigrationFrozenSnapshotAndResume(t *testing.T) {
 	}
 	assertNoRecall(t, recaller, store.ScopeUser, frozenAt, "expiredonly", "deletedonly", "pendingonly", "staleoriginonly", "desktoponly", "sessiononly", "sensitiveonly")
 
-	desktopDB := openPartition(t, destination, partitionKey(input.WorkspaceID, input.Partitions[4]))
+	desktopDB := openPartition(t, destination, PartitionKey(input.WorkspaceID, input.Partitions[4]))
 	desktopRecall := recall.New(desktopDB.Ports(), recall.Config{}, nil)
 	result, err = desktopRecall.Recall(ctx, recall.RecallRequest{Query: "desktoponly", Scope: store.ScopeProject, AsOf: &frozenAt})
 	if err != nil || len(result.Items) != 1 {
@@ -231,7 +231,7 @@ func TestMigrationMissingConflictsAndChangedHash(t *testing.T) {
 	}
 	at := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
 	path := filepath.Join(source, "manifest.json")
-	input := manifest{WorkspaceID: "fixture", FrozenAt: at, MemoryRoot: ".", Partitions: []partitionSpec{{Kind: "legacy"}}}
+	input := Manifest{WorkspaceID: "fixture", FrozenAt: at, MemoryRoot: ".", Partitions: []PartitionSpec{{Kind: "legacy"}}}
 	writeJSON(t, path, input)
 	writeFile(t, filepath.Join(source, "MEMORY.md"), []byte("- [遗失](missing.md) - user - 不在快照\n- [界外](../outside.md) - user - 界外\n"))
 	root, err := os.OpenRoot(source)
@@ -239,7 +239,7 @@ func TestMigrationMissingConflictsAndChangedHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	plan, err := buildPlan(ctx, root, "manifest.json")
+	plan, err := BuildPlan(ctx, root, "manifest.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestMigrationMissingConflictsAndChangedHash(t *testing.T) {
 		t.Fatalf("missing/conflict inventory: %+v", part)
 	}
 	output := filepath.Join(base, "offline")
-	if err := importPlan(ctx, source, output, plan); err == nil {
+	if err := Import(ctx, source, output, plan); err == nil {
 		t.Fatal("import accepted unresolved mapping")
 	}
 	if _, err := os.Stat(output); !errors.Is(err, os.ErrNotExist) {
@@ -256,7 +256,7 @@ func TestMigrationMissingConflictsAndChangedHash(t *testing.T) {
 	}
 
 	writeFile(t, filepath.Join(source, "missing.md"), []byte("# 遗失\n\n已找回\n"))
-	updated, err := buildPlan(ctx, root, "manifest.json")
+	updated, err := BuildPlan(ctx, root, "manifest.json")
 	if err != nil || updated.Report.MappingHash == plan.Report.MappingHash {
 		t.Fatalf("changed snapshot reused mapping hash: %v", err)
 	}
@@ -340,7 +340,7 @@ func TestImportPartitionFailureDoesNotPublishPartialDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := openPartition(t, dir, part.Report.Key)
-	got, err := db.Store().GetMemory(ctx, migratedMemoryID(part.Report.Key, "first"))
+	got, err := db.Store().GetMemory(ctx, MemoryID(part.Report.Key, "first"))
 	if err != nil || got.Version != 1 {
 		t.Fatalf("retry did not produce exactly one version: %+v, %v", got, err)
 	}

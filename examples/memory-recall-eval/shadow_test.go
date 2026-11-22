@@ -1,0 +1,143 @@
+//go:build gmem_probe
+
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/tim5wang/gmem/recall"
+	"github.com/tim5wang/gmem/sqlite"
+	"github.com/tim5wang/gmem/store"
+	"github.com/tim5wang/godex/internal/core/memory"
+	"github.com/tim5wang/godex/internal/core/scope"
+	"github.com/tim5wang/godex/internal/services/memorymigration"
+)
+
+func TestShadowEvaluationPreservesEvidenceAndIsolation(t *testing.T) {
+	entities, err := os.ReadFile("testdata/entity-corpus.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name    string
+		raw     []byte
+		engines []string
+	}{
+		{"frozen", corpusJSON, []string{"desktop", "personal", "session"}},
+		{"aliases", entities, []string{"desktop"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, err := evaluateReport("shadow-test", test.raw, true, true, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := r.Shadow
+			if !s.SnapshotUnchanged || !s.LegacyStateUnchanged || s.IsolationChecks != 2 || s.QueriesWithModelCalls != 0 {
+				t.Fatalf("shadow state: %+v", s)
+			}
+			for _, engine := range test.engines {
+				m := r.Metrics[engine+"/gmem/all"]
+				l := r.Metrics[engine+"/all"]
+				if m.Queries == 0 || m.Queries != l.Queries || m.Forbidden != 0 || s.EvidenceErrors[engine] != 0 {
+					t.Fatalf("%s unsafe or incomplete comparison: metrics=%+v shadow=%+v", engine, m, s)
+				}
+				if s.DatabaseBytes[engine+"/gmem"] == 0 || s.DatabaseBytes[engine+"/legacy"] == 0 {
+					t.Fatalf("%s missing database measure", engine)
+				}
+				for i, row := range r.Results[engine+"/gmem"] {
+					legacy := r.Results[engine][i]
+					if pairedQuery(legacy) != pairedQuery(row) || len(row.Evidence) != len(row.Retrieved) {
+						t.Fatalf("%s query or evidence mismatch: %+v", engine, row)
+					}
+				}
+			}
+			if test.name == "frozen" && r.CorpusSHA != g01CorpusSHA {
+				t.Fatal("frozen G01 corpus changed")
+			}
+		})
+	}
+}
+
+func TestShadowReadsRevisionsFromSeparateSnapshots(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	source := filepath.Join(base, "source")
+	session := memory.NewScopedManager(filepath.Join(source, "memory"), scope.Session("revision"))
+	saved, err := session.Remember(memory.SaveInput{
+		Title: "revision", Summary: "revision", Type: memory.TypeUser, Source: "fixture://r1", Content: "lexicalbeforefixture",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	spec := memorymigration.PartitionSpec{Kind: "session", ID: "revision", TenantID: "tenant", OwnerID: "owner"}
+	at := time.Now().UTC().Truncate(time.Second)
+	input := memorymigration.Manifest{WorkspaceID: shadowWorkspace, FrozenAt: at, MemoryRoot: "memory", Partitions: []memorymigration.PartitionSpec{spec}}
+	capture := func() string {
+		t.Helper()
+		if err := writeFixtureJSON(filepath.Join(source, "manifest.json"), input); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := memorymigration.BuildPlan(ctx, root, "manifest.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(base, "shadow")
+		if err := memorymigration.Import(ctx, source, target, plan); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(target, plan.Report.MappingHash)
+	}
+	first := capture()
+	expires := at.Add(2 * time.Second)
+	if _, err := session.Update(memory.UpdateInput{
+		Match: memory.ForgetInput{File: saved.File}, Title: saved.Title, Summary: saved.Summary, Type: saved.Type,
+		Source: "fixture://r2", Content: "lexicalafterfixture", ExpiresAt: &expires,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	input.FrozenAt = at.Add(time.Second)
+	second := capture()
+	if first == second {
+		t.Fatal("updated source reused the previous mapping")
+	}
+	for _, test := range []struct {
+		dir, query string
+		at         time.Time
+		want       int
+	}{
+		{first, "lexicalbeforefixture", at, 1},
+		{first, "lexicalafterfixture", at, 0},
+		{second, "lexicalbeforefixture", input.FrozenAt, 0},
+		{second, "lexicalafterfixture", input.FrozenAt, 1},
+		{second, "lexicalafterfixture", expires, 0},
+	} {
+		err := readShadowPartition(ctx, test.dir, spec, func(db *sqlite.DB, key string) error {
+			r := recall.New(db.Ports(), recall.Config{}, nil)
+			items, err := recallSnapshot(ctx, r, store.ScopeAgent, test.at, test.query)
+			if err != nil {
+				return err
+			}
+			if len(items) != test.want {
+				t.Fatalf("snapshot query %q at %v got %d, want %d", test.query, test.at, len(items), test.want)
+			}
+			for _, item := range items {
+				if item.Memory.ID != memorymigration.MemoryID(key, saved.ID) {
+					t.Fatalf("source revision changed memory identity: %v", item.Memory.ID)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}

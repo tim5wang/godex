@@ -49,6 +49,7 @@ type corpus struct {
 	Queries   []query
 }
 type result struct {
+	Evidence  []shadowEvidence      `json:"evidence,omitempty"`
 	Plan      *retrieval.RecallPlan `json:"recall_plan,omitempty"`
 	Signals   []any                 `json:"signals,omitempty"`
 	Query     string                `json:"query"`
@@ -75,6 +76,37 @@ type report struct {
 	Records   int                 `json:"records"`
 	Metrics   map[string]metrics  `json:"metrics"`
 	Results   map[string][]result `json:"results"`
+	Shadow    *shadowReport       `json:"gmem_shadow,omitempty"`
+}
+
+type evaluationFixture struct {
+	Dir       string
+	Desktop   *workcontext.Store
+	Scope     workcontext.Scope
+	Primary   workcontext.Context
+	Other     workcontext.Context
+	Personal  *memory.Manager
+	FactIDs   map[string]string
+	MemoryIDs map[string]string
+	Forbidden map[string]bool
+}
+
+type shadowEvidence struct {
+	ID            string `json:"id"`
+	Source        string `json:"source"`
+	SourceVersion int    `json:"source_version,omitempty"`
+	State         string `json:"state"`
+	Valid         bool   `json:"valid"`
+}
+
+type shadowReport struct {
+	DatabaseBytes         map[string]int64 `json:"database_bytes"`
+	EvidenceErrors        map[string]int   `json:"evidence_errors"`
+	QualityPassed         map[string]bool  `json:"quality_passed"`
+	QueriesWithModelCalls int              `json:"queries_with_model_calls"`
+	IsolationChecks       int              `json:"isolation_checks"`
+	SnapshotUnchanged     bool             `json:"snapshot_unchanged"`
+	LegacyStateUnchanged  bool             `json:"legacy_state_unchanged"`
 }
 
 func main() {
@@ -83,6 +115,7 @@ func main() {
 	noCatalog := flag.Bool("without-catalog", false, "ablate the scoped catalog while keeping the same eligible facts and ranking kernel")
 	literal := flag.Bool("literal-query", false, "ablate task-aware planning and search only the latest message")
 	corpusPath := flag.String("corpus", "", "optional labeled JSON corpus; defaults to embedded fixture")
+	shadow := flag.Bool("gmem-shadow", false, "compare with the isolated G02 gmem projection (requires gmem_probe tag)")
 	flag.Parse()
 	rawCorpus := corpusJSON
 	var err error
@@ -93,7 +126,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	r, err := evaluateOptions(*label, rawCorpus, !*noCatalog, !*literal)
+	r, err := evaluateReport(*label, rawCorpus, !*noCatalog, !*literal, *shadow)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -119,6 +152,10 @@ func evaluateWithCatalog(label string, rawCorpus []byte, withCatalog bool) (repo
 }
 
 func evaluateOptions(label string, rawCorpus []byte, withCatalog, withPlan bool) (report, error) {
+	return evaluateReport(label, rawCorpus, withCatalog, withPlan, false)
+}
+
+func evaluateReport(label string, rawCorpus []byte, withCatalog, withPlan, shadow bool) (report, error) {
 	var data corpus
 	err := json.Unmarshal(rawCorpus, &data)
 	if err != nil {
@@ -147,7 +184,9 @@ func evaluateOptions(label string, rawCorpus []byte, withCatalog, withPlan bool)
 	if err != nil {
 		return report{}, err
 	}
-	m := memory.NewManager(filepath.Join(dir, "personal"))
+	m := memory.PersonalManager(filepath.Join(dir, "source", "memory"), memory.Owner{
+		TenantID: scope.TenantID, UserID: scope.OwnerID,
+	})
 	sourceFacts := map[string]workcontext.Fact{}
 	desktopIDs := map[string]string{}
 	personalIDs := map[string]string{}
@@ -254,6 +293,15 @@ func evaluateOptions(label string, rawCorpus []byte, withCatalog, withPlan bool)
 		}
 		for _, split := range []string{"development", "holdout", "all"} {
 			out.Metrics[engine+"/"+split] = summarize(out.Results[engine], split, forbidden)
+		}
+	}
+	if shadow {
+		fixture := evaluationFixture{
+			Dir: dir, Desktop: store, Scope: scope, Primary: c, Other: other, Personal: m,
+			FactIDs: desktopIDs, MemoryIDs: personalIDs, Forbidden: forbidden,
+		}
+		if err := evaluateShadow(ctx, fixture, &out); err != nil {
+			return out, err
 		}
 	}
 	return out, nil

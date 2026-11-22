@@ -1,6 +1,6 @@
 //go:build gmem_probe
 
-package main
+package memorymigration
 
 import (
 	"context"
@@ -21,7 +21,7 @@ import (
 
 const receiptID = "godex-g02-import"
 
-func importPlan(ctx context.Context, source, output string, plan migrationPlan) error {
+func Import(ctx context.Context, source, output string, plan Plan) error {
 	for _, part := range plan.Partitions {
 		if len(part.Report.Missing) > 0 || len(part.Report.Conflicts) > 0 {
 			return fmt.Errorf("partition %s has missing or conflicting source records", part.Report.Key)
@@ -174,7 +174,7 @@ func writePartition(ctx context.Context, file string, at time.Time, part migrati
 			if err != nil {
 				return err
 			}
-			id := migratedMemoryID(part.Report.Key, record.ID)
+			id := MemoryID(part.Report.Key, record.ID)
 			payloadHash := hash(payload)
 			episode := store.Episode{
 				ID: "source:" + id + ":" + payloadHash, Scope: part.Report.Scope,
@@ -210,6 +210,6 @@ func writePartition(ctx context.Context, file string, at time.Time, part migrati
 	return errors.Join(err, db.Close())
 }
 
-func migratedMemoryID(partition, sourceID string) string {
+func MemoryID(partition, sourceID string) string {
 	return "godex:" + hash([]byte(partition+":"+sourceID))
 }

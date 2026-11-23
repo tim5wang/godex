@@ -8,10 +8,12 @@ import (
 )
 
 // FactAuthority is called under the source database's cutover fence. An
-// implementation must commit the fact and its receipt together.
+// implementation must commit all changes and their receipts together. The
+// callback derives changes from the authoritative snapshot without mutating it.
+// Change returns the committed facts in the order supplied by the callback.
 type FactAuthority interface {
 	Facts(context.Context, FactCutover, []Fact) ([]Fact, error)
-	Change(context.Context, FactCutover, []Fact, string, int, func(Fact) (Fact, error)) (Fact, error)
+	Change(context.Context, FactCutover, []Fact, func(map[string]Fact) ([]Fact, error)) ([]Fact, error)
 }
 
 type scopedFactAuthority struct {
@@ -49,14 +51,14 @@ func (s *Store) useTargetFacts(ctx context.Context, scope Scope, id, operation s
 	})
 }
 
-func (s *Store) changeTargetFact(ctx context.Context, scope Scope, id, operation, factID string, version int, change func(Fact) (Fact, error)) (Fact, error) {
-	var fact Fact
+func (s *Store) changeTargetFacts(ctx context.Context, scope Scope, id, operation string, change func(map[string]Fact) ([]Fact, error)) ([]Fact, error) {
+	var facts []Fact
 	err := s.useTargetFacts(ctx, scope, id, operation, true, func(target FactAuthority, c FactCutover, baseline []Fact) error {
 		var err error
-		fact, err = target.Change(ctx, c, baseline, factID, version, change)
+		facts, err = target.Change(ctx, c, baseline, change)
 		return err
 	})
-	return fact, err
+	return facts, err
 }
 
 func requireLegacyFacts(ctx context.Context, db rowQueryer, tenant, owner, id string) error {

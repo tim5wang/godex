@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +186,27 @@ func TestDesktopCutoverRehearsal(t *testing.T) {
 		}
 	}
 	fails("cancel")
+
+	err = legacy.UseFactCutover(ctx, owner, pilot, op, func(c workcontext.FactCutover, baseline []workcontext.Fact) error {
+		_, err := trial.Change(ctx, c, baseline, func(facts map[string]workcontext.Fact) ([]workcontext.Fact, error) {
+			first := facts[initial.ID]
+			first.Status = "superseded"
+			first.Version++
+			stale := workcontext.Fact{ID: "nonexistent", Version: 2}
+			return []workcontext.Fact{first, stale}, nil
+		})
+		if !errors.Is(err, workcontext.ErrConflict) {
+			t.Fatalf("second change should conflict: %v", err)
+		}
+		facts, err := trial.Facts(ctx, c, baseline)
+		if err == nil && !slices.Equal(facts, []workcontext.Fact{initial}) {
+			t.Fatalf("failed batch changed the authoritative facts: %+v", facts)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	changePath := filepath.Join(dir, "change.json")
 	writeChange := func(change factChange) {

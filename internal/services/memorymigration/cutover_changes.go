@@ -31,6 +31,7 @@ type factChange struct {
 
 type factChangeReceipt struct {
 	InputHash  string           `json:"input_hash"`
+	BatchID    string           `json:"batch_id,omitempty"`
 	IfVersion  int              `json:"if_version"`
 	Fact       workcontext.Fact `json:"fact"`
 	Projection int              `json:"gmem_version,omitempty"`
@@ -107,13 +108,21 @@ func (t cutoverTrial) change(ctx context.Context, ports store.Ports, c workconte
 		if err != nil {
 			return err
 		}
-		receipt, err = t.applyFactChange(ctx, ports, tx, journal, targets, facts[input.After.ID], input, inputHash)
-		return err
+		before := facts[input.After.ID]
+		if input.After.SupersedesID != before.SupersedesID ||
+			(input.After.Status == "confirmed" && input.After.SupersedesID != "") {
+			return fmt.Errorf("%w: use the desktop fact editor to coordinate a replacement", workcontext.ErrConflict)
+		}
+		receipt, err = t.applyFactChange(ctx, ports, tx, targets, before, input, inputHash, "")
+		if err != nil {
+			return err
+		}
+		return t.writeJournalEpisode(ctx, tx, cutoverJournal, append(journal, id), time.Now().UTC())
 	})
 	return receipt, err
 }
 
-func (t cutoverTrial) applyFactChange(ctx context.Context, ports store.Ports, tx store.Store, journal []string, targets map[string]targetFact, before workcontext.Fact, input factChange, inputHash string) (factChangeReceipt, error) {
+func (t cutoverTrial) applyFactChange(ctx context.Context, ports store.Ports, tx store.Store, targets map[string]targetFact, before workcontext.Fact, input factChange, inputHash, batchID string) (factChangeReceipt, error) {
 	id := "godex-g04-change:" + input.ID.String()
 	if input.IfVersion != before.Version {
 		return factChangeReceipt{}, workcontext.ErrConflict
@@ -123,7 +132,7 @@ func (t cutoverTrial) applyFactChange(ctx context.Context, ports store.Ports, tx
 	if err != nil {
 		return factChangeReceipt{}, err
 	}
-	receipt := factChangeReceipt{InputHash: inputHash, IfVersion: input.IfVersion, Fact: after}
+	receipt := factChangeReceipt{InputHash: inputHash, BatchID: batchID, IfVersion: input.IfVersion, Fact: after}
 	memoryID := MemoryID(t.key(), after.ID)
 	current := targets[memoryID]
 	// Candidates and withdrawn records remain in the journal. A previously
@@ -154,7 +163,7 @@ func (t cutoverTrial) applyFactChange(ctx context.Context, ports store.Ports, tx
 			return factChangeReceipt{}, errors.New("gmem cannot express this lifecycle transition")
 		}
 	}
-	return receipt, t.writeJournalEpisode(ctx, tx, cutoverJournal, append(journal, id), at)
+	return receipt, nil
 }
 
 func (t cutoverTrial) nextFact(after, before workcontext.Fact, at time.Time) (workcontext.Fact, error) {
@@ -164,7 +173,7 @@ func (t cutoverTrial) nextFact(after, before workcontext.Fact, at time.Time) (wo
 	if before.ID == "" && after.Status != "candidate" {
 		return workcontext.Fact{}, errors.New("new rehearsal facts start as candidates")
 	}
-	if after.SupersedesID != before.SupersedesID || after.MemoryCandidateID != before.MemoryCandidateID {
+	if (before.ID != "" && after.SupersedesID != before.SupersedesID) || after.MemoryCandidateID != before.MemoryCandidateID {
 		return workcontext.Fact{}, errors.New("cross-record associations require coordinated projection")
 	}
 	after.ContextID = t.desktop

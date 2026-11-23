@@ -33,7 +33,7 @@ type cutoverReport struct {
 
 func runCutover(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("cutover requires prepare, commit, change, export, rollback, status or cancel")
+		return errors.New("cutover requires prepare, commit, change, export, audit, rollback, status or cancel")
 	}
 	action := args[0]
 	flags := flag.NewFlagSet("godex-memory-migrate cutover "+action, flag.ContinueOnError)
@@ -66,7 +66,7 @@ func runCutover(ctx context.Context, args []string, out io.Writer) error {
 		if *dir == "" || *changePath == "" {
 			return errors.New("change requires -trial-dir and -change-file")
 		}
-	case "rollback", "export":
+	case "rollback", "export", "audit":
 		if *dir == "" {
 			return fmt.Errorf("%s requires -trial-dir", action)
 		}
@@ -91,7 +91,7 @@ func runCutover(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer s.Close()
 	t := cutoverTrial{store: s, scope: workcontext.Scope{TenantID: *tenant, OwnerID: *owner}, desktop: *desktop, operation: id.String()}
-	if action == "prepare" || action == "commit" || action == "change" || action == "rollback" || action == "export" {
+	if action != "status" && action != "cancel" {
 		*dir, err = filepath.Abs(*dir)
 		if err != nil {
 			return err
@@ -119,6 +119,8 @@ func (t cutoverTrial) run(ctx context.Context, action, expected, changePath stri
 		return t.runChange(ctx, changePath, out)
 	case "export":
 		return t.export(ctx, out)
+	case "audit":
+		return t.audit(ctx, out)
 	case "rollback":
 		result.FactCutover, err = t.rollback(ctx)
 	case "status":

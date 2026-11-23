@@ -80,15 +80,21 @@ func (s *Store) CreateFact(ctx context.Context, scope Scope, contextID string, i
 		return Fact{}, err
 	}
 	if phase == FactCutoverGmem {
-		if supersedesID != "" {
-			return Fact{}, fmt.Errorf("%w: supersession requires the legacy fact authority", ErrConflict)
-		}
 		if err := tx.Rollback(); err != nil {
 			return Fact{}, err
 		}
-		return s.changeTargetFact(ctx, scope, contextID, operation, item.ID, 0, func(Fact) (Fact, error) {
-			return item, nil
+		changes, err := s.changeTargetFacts(ctx, scope, contextID, operation, func(facts map[string]Fact) ([]Fact, error) {
+			if supersedesID != "" {
+				if err := validatePredecessor(facts[supersedesID], input); err != nil {
+					return nil, err
+				}
+			}
+			return []Fact{item}, nil
 		})
+		if err != nil {
+			return Fact{}, err
+		}
+		return changes[0], nil
 	}
 	if phase == FactCutoverFrozen {
 		return Fact{}, fmt.Errorf("%w: desktop facts are frozen", ErrConflict)
@@ -144,15 +150,13 @@ func (s *Store) ReviewFact(ctx context.Context, scope Scope, contextID, factID s
 		if err := tx.Rollback(); err != nil {
 			return Fact{}, err
 		}
-		return s.changeTargetFact(ctx, scope, contextID, operation, factID, review.IfVersion, func(item Fact) (Fact, error) {
-			if item.ID == "" {
-				return Fact{}, ErrNotFound
-			}
-			if status == "confirmed" && item.SupersedesID != "" {
-				return Fact{}, fmt.Errorf("%w: supersession requires the legacy fact authority", ErrConflict)
-			}
-			return reviewedFact(item, review, status, nowRFC3339())
+		changes, err := s.changeTargetFacts(ctx, scope, contextID, operation, func(facts map[string]Fact) ([]Fact, error) {
+			return reviewTargetFacts(facts, factID, review, status)
 		})
+		if err != nil {
+			return Fact{}, err
+		}
+		return changes[0], nil
 	}
 	if phase == FactCutoverFrozen {
 		return Fact{}, fmt.Errorf("%w: desktop facts are frozen", ErrConflict)
@@ -199,6 +203,30 @@ func (s *Store) ReviewFact(ctx context.Context, scope Scope, contextID, factID s
 		return Fact{}, err
 	}
 	return item, nil
+}
+
+func reviewTargetFacts(facts map[string]Fact, id string, review FactReview, status string) ([]Fact, error) {
+	item, ok := facts[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if item.Version != review.IfVersion {
+		return nil, ErrConflict
+	}
+	item, err := reviewedFact(item, review, status, nowRFC3339())
+	if err != nil {
+		return nil, err
+	}
+	if status != "confirmed" || item.SupersedesID == "" {
+		return []Fact{item}, nil
+	}
+	predecessor := facts[item.SupersedesID]
+	if err := validatePredecessor(predecessor, FactInput{Scope: item.Scope, Subject: item.Subject, Predicate: item.Predicate}); err != nil {
+		return nil, err
+	}
+	predecessor.Status = "superseded"
+	predecessor.Version++
+	return []Fact{item, predecessor}, nil
 }
 
 func reviewedFact(item Fact, review FactReview, status, now string) (Fact, error) {
@@ -467,29 +495,32 @@ func indexFactTx(ctx context.Context, tx *sql.Tx, tenantID string, item Fact) {
 }
 
 // validatedPredecessorTx loads the fact a new candidate supersedes and rejects
-// cross-owner/context references and scope/subject/predicate mismatches. It is
-// the single place the supersession contract is enforced.
+// cross-owner/context references and scope/subject/predicate mismatches.
 func validatedPredecessorTx(ctx context.Context, tx *sql.Tx, tenantID, contextID, predecessorID string, input FactInput) (Fact, error) {
 	predecessor, err := getFactTx(ctx, tx, tenantID, contextID, predecessorID)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return Fact{}, fmt.Errorf("%w: supersedes target not found in this context", ErrInvalid)
-		}
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		return Fact{}, err
 	}
+	return predecessor, validatePredecessor(predecessor, input)
+}
+
+func validatePredecessor(predecessor Fact, input FactInput) error {
+	if predecessor.ID == "" {
+		return fmt.Errorf("%w: supersedes target not found in this context", ErrInvalid)
+	}
 	if strings.TrimSpace(input.Scope) != strings.TrimSpace(predecessor.Scope) {
-		return Fact{}, fmt.Errorf("%w: supersedes scope must match the predecessor", ErrInvalid)
+		return fmt.Errorf("%w: supersedes scope must match the predecessor", ErrInvalid)
 	}
 	if strings.TrimSpace(input.Subject) != strings.TrimSpace(predecessor.Subject) {
-		return Fact{}, fmt.Errorf("%w: supersedes subject must match the predecessor", ErrInvalid)
+		return fmt.Errorf("%w: supersedes subject must match the predecessor", ErrInvalid)
 	}
 	if strings.TrimSpace(input.Predicate) != strings.TrimSpace(predecessor.Predicate) {
-		return Fact{}, fmt.Errorf("%w: supersedes predicate must match the predecessor", ErrInvalid)
+		return fmt.Errorf("%w: supersedes predicate must match the predecessor", ErrInvalid)
 	}
 	if predecessor.Status == "rejected" {
-		return Fact{}, fmt.Errorf("%w: cannot supersede a rejected fact", ErrInvalid)
+		return fmt.Errorf("%w: cannot supersede a rejected fact", ErrInvalid)
 	}
-	return predecessor, nil
+	return nil
 }
 
 // supersedeFactTx marks a predecessor fact as superseded.

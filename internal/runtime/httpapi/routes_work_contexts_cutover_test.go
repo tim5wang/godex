@@ -88,17 +88,21 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 	}
 	service, mux := open()
 	defer func() { _ = service.CloseWorkContexts() }()
+	request := func(actor identity.Principal, method, route string, raw []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, route, bytes.NewReader(raw))
+		req.Header.Set("X-Test-Tenant", actor.TenantID)
+		req.Header.Set("X-Test-Owner", actor.UserID)
+		out := httptest.NewRecorder()
+		mux.ServeHTTP(out, req)
+		return out
+	}
 	call := func(actor identity.Principal, method, route string, input any, status int, result any) {
 		t.Helper()
 		raw, err := json.Marshal(input)
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := httptest.NewRequest(method, route, bytes.NewReader(raw))
-		req.Header.Set("X-Test-Tenant", actor.TenantID)
-		req.Header.Set("X-Test-Owner", actor.UserID)
-		out := httptest.NewRecorder()
-		mux.ServeHTTP(out, req)
+		out := request(actor, method, route, raw)
 		if out.Code != status {
 			t.Fatalf("%s %s: got %d, want %d. %s", method, route, out.Code, status, out.Body)
 		}
@@ -155,9 +159,69 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 	if automatic, err := s.RecallCurrent(ctx, scope, pilot.ID, "cold-standby"); err != nil || len(automatic) != 1 || automatic[0].ID != fact.ID {
 		t.Fatalf("automatic recall: %+v, %v", automatic, err)
 	}
+	replacementInput := input
+	replacementInput.SupersedesID = fact.ID
+	replacementInput.Content += " revised"
+	mismatched := replacementInput
+	mismatched.Scope = `{"env":"other"}`
+	call(alice, "POST", base+"/facts", mismatched, 400, nil)
+	call(alice, "POST", "/v1/work-contexts/"+other.ID+"/facts", replacementInput, 400, nil)
+	var replacement workcontext.Fact
+	call(alice, "POST", base+"/facts", replacementInput, 200, &replacement)
+	if beforeReview, err := s.Fact(ctx, scope, pilot.ID, fact.ID); err != nil || beforeReview != fact {
+		t.Fatalf("candidate replaced its predecessor before confirmation: %+v, %v", beforeReview, err)
+	}
+	confirm := workcontext.FactReview{Status: "confirmed", IfVersion: replacement.Version}
+	confirmBody, err := json.Marshal(confirm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() { responses <- request(alice, "PATCH", base+"/facts/"+replacement.ID, confirmBody) }()
+	}
+	statuses := []int{}
+	var reviewed workcontext.Fact
+	for range 2 {
+		out := <-responses
+		statuses = append(statuses, out.Code)
+		if out.Code == 200 {
+			if err := json.Unmarshal(out.Body.Bytes(), &reviewed); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	slices.Sort(statuses)
+	if !slices.Equal(statuses, []int{200, 409}) {
+		t.Fatalf("same version replacement requests: %v", statuses)
+	}
+	replacement = reviewed
+	superseded, err := s.Fact(ctx, scope, pilot.ID, fact.ID)
+	if err != nil || superseded.Status != "superseded" || superseded.Version != fact.Version+1 {
+		t.Fatalf("replaced fact: %+v, %v", superseded, err)
+	}
+	call(alice, "GET", base+"/recall?q=cold-standby", nil, 200, &recalled)
+	if len(recalled) != 1 || recalled[0].ID != replacement.ID || recalled[0].Version != replacement.Version {
+		t.Fatalf("recall after replacement: %+v", recalled)
+	}
 	var snapshot memorymigration.DesktopSnapshot
-	if err := json.Unmarshal(migrate("export"), &snapshot); err != nil || !slices.Equal(snapshot.Facts, []workcontext.Fact{fact}) {
+	if err := json.Unmarshal(migrate("export"), &snapshot); err != nil || len(snapshot.Facts) != 2 ||
+		!slices.Contains(snapshot.Facts, superseded) || !slices.Contains(snapshot.Facts, replacement) {
 		t.Fatalf("export: %+v, %v", snapshot.Facts, err)
+	}
+	type auditChange struct {
+		ChangeID string           `json:"change_id"`
+		BatchID  string           `json:"batch_id"`
+		Fact     workcontext.Fact `json:"fact"`
+	}
+	var audit struct{ Changes []auditChange }
+	if err := json.Unmarshal(migrate("audit"), &audit); err != nil || len(audit.Changes) != 5 {
+		t.Fatalf("audit: %+v, %v", audit, err)
+	}
+	confirmed, retired := audit.Changes[3], audit.Changes[4]
+	if confirmed.BatchID == "" || confirmed.BatchID != retired.BatchID ||
+		confirmed.ChangeID == retired.ChangeID || confirmed.Fact != replacement || retired.Fact != superseded {
+		t.Fatalf("expected one audit batch for the replacement: %+v %+v", confirmed, retired)
 	}
 	if err := service.CloseWorkContexts(); err != nil {
 		t.Fatal(err)
@@ -182,5 +246,9 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 	if !slices.Equal(detail.Facts, snapshot.Facts) {
 		t.Fatalf("rollback detail: %+v", detail.Facts)
 	}
-	call(alice, "PATCH", base+"/facts/"+fact.ID, workcontext.FactReview{Status: "rejected", IfVersion: fact.Version}, 200, &fact)
+	call(alice, "PATCH", base+"/facts/"+replacement.ID, workcontext.FactReview{Status: "rejected", IfVersion: replacement.Version}, 200, &replacement)
+	var retained struct{ Changes []auditChange }
+	if err := json.Unmarshal(migrate("audit"), &retained); err != nil || !slices.Equal(retained.Changes, audit.Changes) {
+		t.Fatalf("audit after rollback and legacy write: %+v, %v", retained, err)
+	}
 }

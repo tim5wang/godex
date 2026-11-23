@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/tim5wang/gmem/store"
@@ -85,34 +86,43 @@ func (t cutoverTrial) export(ctx context.Context, out io.Writer) error {
 	return json.NewEncoder(out).Encode(snapshot)
 }
 
-func (t cutoverTrial) Change(ctx context.Context, c workcontext.FactCutover, baseline []workcontext.Fact, factID string, version int,
-	derive func(workcontext.Fact) (workcontext.Fact, error)) (workcontext.Fact, error) {
-	var result factChangeReceipt
+func (t cutoverTrial) Change(ctx context.Context, c workcontext.FactCutover, baseline []workcontext.Fact,
+	derive func(map[string]workcontext.Fact) ([]workcontext.Fact, error)) ([]workcontext.Fact, error) {
+	var result []workcontext.Fact
 	err := t.useTarget(ctx, c, func(ports store.Ports) error {
 		return ports.Store.Tx(ctx, func(ctx context.Context, tx store.Store) error {
 			journal, facts, targets, err := t.replayJournal(ctx, tx, c, baseline)
 			if err != nil {
 				return err
 			}
-			before := facts[factID]
-			if before.ID != "" && version != before.Version {
-				return workcontext.ErrConflict
-			}
-			after, err := derive(before)
-			if err != nil {
+			changes, err := derive(facts)
+			if err != nil || len(changes) == 0 {
 				return err
 			}
-			if after.ID != factID {
-				return workcontext.ErrInvalid
+			seen := make(map[string]bool, len(changes))
+			batchID := uuid.NewString()
+			for _, after := range changes {
+				if after.ID == "" || seen[after.ID] {
+					return workcontext.ErrInvalid
+				}
+				seen[after.ID] = true
+				input := factChange{ID: uuid.New(), IfVersion: after.Version - 1, After: after}
+				data, err := json.Marshal(input)
+				if err != nil {
+					return err
+				}
+				receipt, err := t.applyFactChange(ctx, ports, tx, targets, facts[after.ID], input, hash(data), batchID)
+				if err != nil {
+					return err
+				}
+				result = append(result, receipt.Fact)
+				journal = append(journal, "godex-g04-change:"+input.ID.String())
 			}
-			input := factChange{ID: uuid.New(), IfVersion: version, After: after}
-			data, err := json.Marshal(input)
-			if err != nil {
-				return err
-			}
-			result, err = t.applyFactChange(ctx, ports, tx, journal, targets, before, input, hash(data))
-			return err
+			return t.writeJournalEpisode(ctx, tx, cutoverJournal, journal, time.Now().UTC())
 		})
 	})
-	return result.Fact, err
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }

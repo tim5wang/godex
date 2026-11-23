@@ -73,33 +73,22 @@ react-check:
 dev-frontend:
 	cd ui/web && corepack pnpm dev
 
-## dev-fast: Quick rebuild + service restart (skip tsc type-check, uses web-dev)
-# NOTE: use `mv` (atomic rename) to publish the binary, never `cp`/in-place
-# write. On macOS a concurrent exec while the destination file is being
-# written is killed by the kernel (OS_REASON_CODESIGNING / SIGKILL, exit
-# 137), which surfaces as a mysteriously failing `service restart`.
-dev-fast: web-dev
-	go build -ldflags "$(LDFLAGS)" -o $(APP).new ./cmd/godex \
-		&& mv $(APP).new $(APP) \
-		&& (./$(APP) service restart $(PPROF_FLAG) 2>/dev/null || (./$(APP) service install && ./$(APP) service start $(PPROF_FLAG)))
-
-## dev: Full rebuild + service restart (with tsc type-check, legacy)
+## dev: Build the full Web UI, migrate local memory to gmem, and serve in the foreground
 # DEV_ADDR defaults to all interfaces so a watch on the same network can reach the
 # node without an adb reverse tunnel. Override to keep it loopback-only:
 #   make dev DEV_ADDR=127.0.0.1:8088
 DEV_ADDR ?= 0.0.0.0:8088
-## NOTE: the reload is install -> stop -> start, not `service restart`.
-# `service restart` only runs `launchctl kickstart -k`, which re-launches the
-# already-loaded job and therefore reuses the OLD plist — changing --addr would
-# silently not take effect. `install` rewrites the plist, but launchd caches the
-# loaded definition, so it also has to be booted out and bootstrapped again for
-# the new listen address to apply.
+DEV_BIN := .godex-build-cache/dev
 dev: web
-	go build -trimpath -ldflags "$(LDFLAGS)" -o $(APP).new ./cmd/godex \
-		&& mv $(APP).new $(APP) \
-		&& (./$(APP) service install --addr $(DEV_ADDR) \
-			&& (./$(APP) service stop 2>/dev/null || true) \
-			&& sleep 10 && ./$(APP) service start $(PPROF_FLAG))
+
+## dev-fast: Run the same gmem development service with a faster Web build
+dev-fast: web-dev
+
+dev dev-fast:
+	mkdir -p "$(DEV_BIN)"
+	go build -trimpath -tags=gmem_probe -ldflags "$(LDFLAGS)" -o "$(DEV_BIN)/" ./cmd/godex ./cmd/godex-memory-migrate
+	"$(DEV_BIN)/godex-memory-migrate" dev -addr "$(DEV_ADDR)"
+	GODEX_DEV_GMEM=1 "$(DEV_BIN)/godex" serve --addr "$(DEV_ADDR)" $(PPROF_FLAG)
 
 ## dev-voice: Start local voice-engine, rebuild/restart Godex, and supervise the engine until Ctrl-C
 VOICE_ENGINE_DIR ?= ../voice-engine

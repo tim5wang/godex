@@ -129,7 +129,7 @@ func (s *Store) CommitDesktopDraft(ctx context.Context, scope Scope, nodeID, id 
 	if draft.Result != nil {
 		return *draft.Result, nil
 	}
-	receipt, err := createDraftDesktopTx(ctx, tx, tenantID, ownerID, draft)
+	receipt, err := s.createDraftDesktopTx(ctx, tx, tenantID, ownerID, draft)
 	if err != nil {
 		return DesktopDraftReceipt{}, err
 	}
@@ -143,14 +143,14 @@ func (s *Store) CommitDesktopDraft(ctx context.Context, scope Scope, nodeID, id 
 	return receipt, tx.Commit()
 }
 
-func createDraftDesktopTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID string, draft DesktopDraft) (DesktopDraftReceipt, error) {
+func (s *Store) createDraftDesktopTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID string, draft DesktopDraft) (DesktopDraftReceipt, error) {
 	if draft.Input.BindSession {
 		if err := requireUnboundSession(ctx, tx, draft.SessionID); err != nil {
 			return DesktopDraftReceipt{}, err
 		}
 	}
 	now := nowRFC3339()
-	desktop, err := createContextTx(ctx, tx, tenantID, ownerID, draft.Input.ContextInput, now)
+	desktop, err := s.createContextTx(ctx, tx, tenantID, ownerID, draft.Input.ContextInput, now)
 	if err != nil {
 		return DesktopDraftReceipt{}, err
 	}

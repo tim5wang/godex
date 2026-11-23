@@ -163,6 +163,16 @@ func (m *Manager) persistDurable(entries []Entry, records []StoredMemory, remove
 	if target != nil {
 		return target.apply(entries, records)
 	}
+	if err := m.provisionDurableWrite(); err != nil {
+		return err
+	}
+	target, err = m.durableAuthority()
+	if err != nil {
+		return err
+	}
+	if target != nil {
+		return target.apply(entries, records)
+	}
 	return m.persistMarkdown(entries, records, removed)
 }
 

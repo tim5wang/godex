@@ -81,14 +81,14 @@ func (s *Store) Create(ctx context.Context, scope Scope, input ContextInput) (Co
 		return Context{}, err
 	}
 	defer tx.Rollback()
-	item, err := createContextTx(ctx, tx, tenantID, ownerID, input, nowRFC3339())
+	item, err := s.createContextTx(ctx, tx, tenantID, ownerID, input, nowRFC3339())
 	if err != nil {
 		return Context{}, err
 	}
 	return item, tx.Commit()
 }
 
-func createContextTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID string, input ContextInput, now string) (Context, error) {
+func (s *Store) createContextTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID string, input ContextInput, now string) (Context, error) {
 	cp := Checkpoint{Revision: 0, CreatedAt: now}
 	item := Context{
 		ID:         newID(),
@@ -112,6 +112,9 @@ func createContextTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID string, 
 		return Context{}, err
 	}
 	if err := recordEventTx(ctx, tx, tenantID, item.ID, "context_created", "创建工作桌面", "store", "created:"+item.ID, now); err != nil {
+		return Context{}, err
+	}
+	if err := s.initializeManagedFacts(ctx, tx, tenantID, ownerID, item.ID); err != nil {
 		return Context{}, err
 	}
 	return item, nil

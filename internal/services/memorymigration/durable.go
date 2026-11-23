@@ -26,6 +26,7 @@ func runDurableCutover(ctx context.Context, args []string, out io.Writer) error 
 	tenant := flags.String("tenant", "", "tenant owning the partition")
 	owner := flags.String("owner", "", "owner of the partition")
 	id := flags.String("operation", "", "unique cutover operation UUID")
+	root := flags.Bool("root", false, "instance-wide memory instead of an owner or session partition")
 	sessionID := flags.String("session", "", "exact session ID, for a session partition")
 	node := flags.String("owner-node", "", "persisted owner node of the session")
 	sessions := flags.String("sessions-dir", "", "absolute JSON session store directory")
@@ -34,7 +35,7 @@ func runDurableCutover(ctx context.Context, args []string, out io.Writer) error 
 		return err
 	}
 	operation, err := uuid.Parse(*id)
-	if err != nil || operation == uuid.Nil || !filepath.IsAbs(*base) || !validPartitionID(*owner) ||
+	if err != nil || operation == uuid.Nil || !filepath.IsAbs(*base) || (!*root && !validPartitionID(*owner)) ||
 		strings.TrimSpace(*tenant) != *tenant || flags.NArg() != 0 {
 		return errors.New("durable cutover requires an absolute memory directory, owner, and operation UUID")
 	}
@@ -47,6 +48,12 @@ func runDurableCutover(ctx context.Context, args []string, out io.Writer) error 
 	}
 	boundary := memory.Owner{TenantID: *tenant, UserID: *owner}
 	manager := memory.PersonalManager(*base, boundary)
+	if *root {
+		if *tenant != "" || *owner != "" || *sessionID != "" || *node != "" || *sessions != "" || *sessionDB != "" {
+			return errors.New("root memory does not accept an owner or session")
+		}
+		manager = memory.NewManager(*base)
+	}
 	if *sessionID != "" || *node != "" || *sessions != "" || *sessionDB != "" {
 		manager, err = durableSessionManager(ctx, *base, *sessions, *sessionDB, *sessionID, *node, boundary)
 		if err != nil {

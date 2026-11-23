@@ -19,7 +19,7 @@ func (m *Manager) lockMutation() (func(), error) {
 	mu := lock.(*sync.Mutex)
 	mu.Lock()
 	kind, _, _ := scope.Parse(m.scope)
-	if kind != scope.KindPersonal && kind != scope.KindSession {
+	if kind != scope.KindPersonal && kind != scope.KindSession && m.durablePartition != "root" {
 		return mu.Unlock, nil
 	}
 	fence, err := processlock.Acquire(filepath.Join(m.dir, ".durable-write.lock"))

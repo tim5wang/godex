@@ -384,18 +384,15 @@ func extractionFactInput(job ExtractionJob, o ExtractedObservation, sources map[
 }
 
 func (s *Store) PendingExtractionTargets(ctx context.Context, now time.Time) ([]DreamTarget, error) {
-	var pilot string
-	if s.factAuthority != nil {
-		pilot = s.factAuthority.operation
-	}
+	pilot, managed := s.factAuthorityFilter()
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT x.tenant_id,x.owner_id,x.context_id
 		FROM wc_memory_extractions x JOIN wc_contexts c ON c.tenant_id=x.tenant_id AND c.id=x.context_id
 		WHERE c.status<>'archived' AND
 		(x.attempt<3 AND (x.status='pending' OR (x.status IN ('running','failed') AND x.lease_until<=?))
 		 OR x.status='running' AND x.lease_until<=? AND EXISTS
-			(SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase='gmem' AND f.id=?))
-		AND NOT EXISTS (SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase<>'legacy' AND (f.phase<>'gmem' OR f.id<>?))
-		LIMIT 2`, dreamTime(now), dreamTime(now), pilot, pilot)
+			(SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase='gmem' AND (f.id=? OR ?)))
+		AND NOT EXISTS (SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase<>'legacy' AND (f.phase<>'gmem' OR NOT (f.id=? OR ?)))
+		LIMIT 2`, dreamTime(now), dreamTime(now), pilot, managed, pilot, managed)
 	if err != nil {
 		return nil, err
 	}

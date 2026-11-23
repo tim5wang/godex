@@ -149,6 +149,10 @@ func (t cutoverTrial) prepare(ctx context.Context) (cutoverReport, error) {
 	if err != nil {
 		return cutoverReport{}, err
 	}
+	return t.prepareProjection(ctx, c, facts)
+}
+
+func (t cutoverTrial) prepareProjection(ctx context.Context, c workcontext.FactCutover, facts []workcontext.Fact) (cutoverReport, error) {
 	source := filepath.Join(t.directory, "source")
 	if err := ensurePrivateDir(source); err != nil {
 		return cutoverReport{}, err

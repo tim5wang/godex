@@ -36,6 +36,10 @@ func (m *Manager) CutoverDurable(ctx context.Context, operation uuid.UUID) (Dura
 		return DurableCutoverReceipt{}, err
 	}
 	defer unlock()
+	return m.cutoverDurableLocked(ctx, operation)
+}
+
+func (m *Manager) cutoverDurableLocked(ctx context.Context, operation uuid.UUID) (DurableCutoverReceipt, error) {
 	marker, err := m.durableMarker()
 	if err != nil {
 		return DurableCutoverReceipt{}, err
@@ -76,6 +80,35 @@ func (m *Manager) CutoverDurable(ctx context.Context, operation uuid.UUID) (Dura
 		return DurableCutoverReceipt{}, err
 	}
 	return DurableCutoverReceipt{operation, digest, "gmem", len(records)}, nil
+}
+
+// EnsureDurable is idempotent for an already migrated partition.
+func (m *Manager) EnsureDurable(ctx context.Context) (DurableCutoverReceipt, error) {
+	if m.durablePartition == "" {
+		return DurableCutoverReceipt{}, errors.New("memory: cutover requires a bound partition")
+	}
+	unlock, err := m.lockMutation()
+	if err != nil {
+		return DurableCutoverReceipt{}, err
+	}
+	defer unlock()
+	marker, err := m.durableMarker()
+	if err != nil {
+		return DurableCutoverReceipt{}, err
+	}
+	op := marker.Operation
+	if op == uuid.Nil {
+		op = uuid.New()
+	}
+	return m.cutoverDurableLocked(ctx, op)
+}
+
+func (m *Manager) provisionDurableWrite() error {
+	if m.durablePartition == "" || os.Getenv("GODEX_DEV_GMEM") != "1" {
+		return nil
+	}
+	_, err := m.cutoverDurableLocked(context.Background(), uuid.New())
+	return err
 }
 
 func (a gmemDurable) seed(ctx context.Context, entries []Entry, records []StoredMemory) error {

@@ -408,6 +408,10 @@ go test -tags=gmem_probe ./internal/services/memorymigration ./internal/runtime/
 
 ### G05 个人与会话长期记忆运行时演练
 
+本地开发使用 `make dev`，快速 Web 构建使用 `make dev-fast`。两个目标都构建 gmem 版本，检查监听端口空闲，迁移有数据的本地记忆，然后在终端前台启动 GoDex。停止旧进程或按 Ctrl+C 结束上一次开发服务后再启动。新的桌面直接初始化 gmem，空的个人或会话记忆分区在第一次持久化写入时迁移。
+
+批量迁移复用每个桌面和长期记忆分区的回退机制。工作桌面的备份、投影及操作回执位于 `StateDir/gmem-dev`。已经切换的分区在下一次执行时复用回执。候选、抑制和审计文件仍保留。对实际数据启用时先保留停机快照，体验期间需要回退时用迁移命令反向投影，保留切换后的新增和修改。
+
 使用带 `gmem_probe` 的服务器及迁移工具，在隔离目录操作。个人分区按租户和用户解析。会话还要核对持久化清单的会话 ID 和 owner node。JSON 会话存储使用 `-sessions-dir`，SQLite 会话存储使用 `-sessions-db`。迁移工具只读会话身份。
 
 ```sh

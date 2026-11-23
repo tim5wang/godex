@@ -78,6 +78,7 @@ var unknownScopeValues = map[string]bool{"unknown": true, "unk": true, "n/a": tr
 type Store struct {
 	db              *sql.DB
 	factAuthority   *scopedFactAuthority
+	managedFacts    *ManagedFactAuthorities
 	recallMu        sync.Mutex
 	recallSnapshots map[string]recallSnapshot
 }
@@ -95,6 +96,15 @@ func Open(path string) (*Store, error) {
 // OpenWithFactAuthority installs the one desktop permitted to use the trial
 // backend. The database receipt still determines which backend is authoritative.
 func OpenWithFactAuthority(path string, scope Scope, desktop, operation string, target FactAuthority) (*Store, error) {
+	s, err := OpenWithManagedFacts(path, nil)
+	if err == nil && target != nil {
+		tenant, owner := scopeArgs(scope)
+		s.factAuthority = &scopedFactAuthority{tenant: tenant, owner: owner, desktop: desktop, operation: operation, target: target}
+	}
+	return s, err
+}
+
+func OpenWithManagedFacts(path string, managed *ManagedFactAuthorities) (*Store, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, fmt.Errorf("%w: empty database path", ErrInvalid)
 	}
@@ -122,11 +132,7 @@ func OpenWithFactAuthority(path string, scope Scope, desktop, operation string, 
 			return nil, fmt.Errorf("work context: pragma %q: %w", pragma, err)
 		}
 	}
-	s := &Store{db: db}
-	if target != nil {
-		tenant, owner := scopeArgs(scope)
-		s.factAuthority = &scopedFactAuthority{tenant: tenant, owner: owner, desktop: desktop, operation: operation, target: target}
-	}
+	s := &Store{db: db, managedFacts: managed}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err

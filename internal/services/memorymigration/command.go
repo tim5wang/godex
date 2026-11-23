@@ -14,6 +14,9 @@ import (
 )
 
 func Run(ctx context.Context, args []string, stdout io.Writer) error {
+	if len(args) > 0 && args[0] == "dev" {
+		return runDevMigration(ctx, args[1:], stdout)
+	}
 	if len(args) > 0 && args[0] == "cutover" {
 		return runCutover(ctx, args[1:], stdout)
 	}

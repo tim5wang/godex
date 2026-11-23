@@ -666,19 +666,22 @@ func (s *Store) ExpireFacts(ctx context.Context, now time.Time) error {
 		WHERE status IN ('confirmed','candidate','observed') AND valid_until<>'' AND julianday(valid_until)<=julianday(?)
 		AND NOT EXISTS(SELECT 1 FROM wc_fact_cutovers c WHERE c.tenant_id=wc_facts.tenant_id
 			AND c.context_id=wc_facts.context_id AND c.phase<>'legacy')`, now.UTC().Format(time.RFC3339Nano))
-	if err != nil || s.factAuthority == nil {
+	if err != nil || (s.factAuthority == nil && s.managedFacts == nil) {
 		return err
 	}
-	a := s.factAuthority
-	scope := Scope{TenantID: a.tenant, OwnerID: a.owner}
-	c, err := s.FactCutover(ctx, scope, a.desktop, a.operation)
-	if errors.Is(err, ErrNotFound) || err == nil && c.Phase != FactCutoverGmem {
-		return nil
-	}
+	targets, err := s.activeFactTargets(ctx, nil)
 	if err != nil {
 		return err
 	}
-	_, err = s.changeTargetFacts(ctx, scope, a.desktop, a.operation, func(facts map[string]Fact) ([]Fact, error) {
+	var failures []error
+	for _, target := range targets {
+		failures = append(failures, s.expireTargetFacts(ctx, target, now))
+	}
+	return errors.Join(failures...)
+}
+
+func (s *Store) expireTargetFacts(ctx context.Context, target factAuthorityTarget, now time.Time) error {
+	_, err := s.changeTargetFacts(ctx, target.scope, target.desktop, target.operation, func(facts map[string]Fact) ([]Fact, error) {
 		var changes []Fact
 		for _, f := range facts {
 			if f.Status != "confirmed" && f.Status != "observed" && f.Status != "candidate" {

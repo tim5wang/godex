@@ -211,6 +211,7 @@ func (m *Manager) durableRevision() (string, error) {
 // NewManager creates a new memory manager rooted at dir (unspecified scope).
 func NewManager(dir string) *Manager {
 	return &Manager{
+		durablePartition:    "root",
 		dir:                 dir,
 		contentCache:        make(map[string]memoryFileCacheEntry),
 		readFile:            os.ReadFile,
@@ -227,18 +228,13 @@ func NewManager(dir string) *Manager {
 // memory. All existing Manager methods operate on this root, so callers only
 // need to construct the right manager per scope.
 func NewScopedManager(baseDir string, s scope.Id) *Manager {
-	dir := baseDir
+	m := NewManager(baseDir)
+	m.scope = s
 	if kind, _, ok := scope.Parse(s); ok && kind != scope.KindOrg {
-		dir = filepath.Join(baseDir, scope.StorageKey(s))
+		m.dir = filepath.Join(baseDir, scope.StorageKey(s))
+		m.durablePartition = ""
 	}
-	return &Manager{
-		dir:                 dir,
-		scope:               s,
-		contentCache:        make(map[string]memoryFileCacheEntry),
-		readFile:            os.ReadFile,
-		statFile:            os.Stat,
-		candidateCountCache: -1,
-	}
+	return m
 }
 
 // Scope returns the scope this manager is bound to, or "" when unspecified.

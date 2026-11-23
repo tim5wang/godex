@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // FactAuthority is called under the source database's cutover fence. An
@@ -29,6 +31,70 @@ type CaptureChanges func(facts map[string]Fact, keys map[string]string, at time.
 type scopedFactAuthority struct {
 	tenant, owner, desktop, operation string
 	target                            FactAuthority
+}
+
+// ManagedFactAuthorities resolves committed partitions and provisions empty
+// stores for newly created desktops before their metadata becomes visible.
+type ManagedFactAuthorities struct {
+	Resolve    func(Scope, string, string) FactAuthority
+	Initialize func(context.Context, Scope, string, FactCutover) (string, error)
+}
+
+type factAuthorityTarget struct {
+	scope              Scope
+	desktop, operation string
+}
+
+func (s *Store) factAuthorityFilter() (string, bool) {
+	if s.factAuthority != nil {
+		return s.factAuthority.operation, false
+	}
+	return "", s.managedFacts != nil
+}
+
+func (s *Store) activeFactTargets(ctx context.Context, scope *Scope) ([]factAuthorityTarget, error) {
+	operation, all := s.factAuthorityFilter()
+	query := `SELECT m.tenant_id,m.owner_id,m.context_id,m.id FROM wc_fact_cutovers m
+		JOIN wc_contexts c ON c.tenant_id=m.tenant_id AND c.owner_id=m.owner_id AND c.id=m.context_id
+		WHERE m.phase='gmem' AND (m.id=? OR ?)`
+	args := []any{operation, all}
+	if scope != nil {
+		tenant, owner := scopeArgs(*scope)
+		query += ` AND m.tenant_id=? AND m.owner_id=?`
+		args = append(args, tenant, owner)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY m.id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var targets []factAuthorityTarget
+	for rows.Next() {
+		var target factAuthorityTarget
+		if err := rows.Scan(&target.scope.TenantID, &target.scope.OwnerID, &target.desktop, &target.operation); err != nil {
+			return nil, err
+		}
+		targets = append(targets, target)
+	}
+	return targets, rows.Err()
+}
+
+func (s *Store) initializeManagedFacts(ctx context.Context, tx *sql.Tx, tenant, owner, desktop string) error {
+	if s.managedFacts == nil || s.managedFacts.Initialize == nil {
+		return nil
+	}
+	digest, err := factSourceHash([]Fact{})
+	if err != nil {
+		return err
+	}
+	c := FactCutover{ID: uuid.NewString(), Phase: FactCutoverFrozen, FrozenAt: time.Now().UTC(), SourceHash: digest}
+	mapping, err := s.managedFacts.Initialize(ctx, Scope{TenantID: tenant, OwnerID: owner}, desktop, c)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO wc_fact_cutovers (id,tenant_id,owner_id,context_id,phase,frozen_at,source_hash,mapping_hash)
+		VALUES (?,?,?,?,?,?,?,?)`, c.ID, tenant, owner, desktop, FactCutoverGmem, formatStamp(c.FrozenAt), c.SourceHash, mapping)
+	return err
 }
 
 func activeFactCutover(ctx context.Context, db rowQueryer, tenant, owner, id string) (operation, phase string, err error) {
@@ -61,6 +127,9 @@ func (s *Store) useTargetFacts(ctx context.Context, scope Scope, id, operation s
 }
 
 func (s *Store) authorityFor(scope Scope, id, operation string) FactAuthority {
+	if s.managedFacts != nil {
+		return s.managedFacts.Resolve(scope, id, operation)
+	}
 	tenant, owner := scopeArgs(scope)
 	a := s.factAuthority
 	if a == nil || a.tenant != tenant || a.owner != owner || a.desktop != id || a.operation != operation {

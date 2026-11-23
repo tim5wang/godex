@@ -41,6 +41,8 @@ func newGmemDurable(dir string, marker durableMarker) gmemDurable {
 	s := store.ScopeUser
 	if strings.HasPrefix(marker.Partition, "session:") {
 		s = store.ScopeAgent
+	} else if marker.Partition == "root" {
+		s = store.ScopeGlobal
 	}
 	return gmemDurable{
 		path:      filepath.Join(dir, ".gmem-"+marker.Operation.String()+".sqlite"),

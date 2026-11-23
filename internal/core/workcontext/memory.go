@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -164,19 +163,25 @@ func (s *Store) MemoryRevision(ctx context.Context, scope Scope) string {
 		return "unavailable"
 	}
 	base := fmt.Sprintf("%d:%d:%d:%d:%s", count, total, versions, metadata, operations)
-	a := s.factAuthority
-	if a == nil || a.tenant != tenant || a.owner != owner || !slices.Contains(strings.Split(operations, ","), a.operation) {
+	if operations == "" {
 		return base
 	}
-	facts, err := s.targetFacts(ctx, scope, a.desktop, a.operation)
+	targets, err := s.activeFactTargets(ctx, &scope)
 	if err != nil {
 		return base + ":unavailable"
 	}
-	digest, err := factSourceHash(facts)
-	if err != nil {
-		return "unavailable"
+	for _, a := range targets {
+		facts, err := s.targetFacts(ctx, scope, a.desktop, a.operation)
+		if err != nil {
+			return base + ":unavailable"
+		}
+		digest, err := factSourceHash(facts)
+		if err != nil {
+			return "unavailable"
+		}
+		base += ":" + digest
 	}
-	return base + ":" + digest
+	return base
 }
 
 func (s *Store) Fact(ctx context.Context, scope Scope, contextID, factID string) (Fact, error) {
@@ -256,15 +261,12 @@ func (s *Store) ConfigureDreamWithTimeout(ctx context.Context, scope Scope, id s
 // DueDreams is host-only. Unchanged desktops are filtered in SQL before any
 // job, conversation or model call is created. Expired leases can be recovered.
 func (s *Store) DueDreams(ctx context.Context, now time.Time) ([]DreamTarget, error) {
-	var pilot string
-	if s.factAuthority != nil {
-		pilot = s.factAuthority.operation
-	}
+	pilot, managed := s.factAuthorityFilter()
 	rows, err := s.db.QueryContext(ctx, `SELECT c.tenant_id,c.owner_id,c.id FROM wc_memory_state m JOIN wc_contexts c ON c.tenant_id=m.tenant_id AND c.id=m.context_id
  LEFT JOIN wc_fact_cutovers f ON f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase<>'legacy'
- WHERE c.status='active' AND m.enabled=1 AND (m.source_seq>m.processed_seq OR m.rescan_cursor>=0 OR f.id=?)
- AND m.next_run_at<=? AND (m.run_id='' OR m.lease_until<=?) AND (f.id IS NULL OR f.id=? AND f.phase='gmem')
- ORDER BY m.next_run_at,c.id LIMIT 2`, pilot, dreamTime(now), dreamTime(now), pilot)
+ WHERE c.status='active' AND m.enabled=1 AND (m.source_seq>m.processed_seq OR m.rescan_cursor>=0 OR (f.id IS NOT NULL AND (f.id=? OR ?)))
+ AND m.next_run_at<=? AND (m.run_id='' OR m.lease_until<=?) AND (f.id IS NULL OR (f.id=? OR ?) AND f.phase='gmem')
+ ORDER BY m.next_run_at,c.id LIMIT 2`, pilot, managed, dreamTime(now), dreamTime(now), pilot, managed)
 	if err != nil {
 		return nil, err
 	}

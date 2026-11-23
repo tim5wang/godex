@@ -60,7 +60,7 @@ func (s *Store) FreezeFactCutover(ctx context.Context, scope Scope, id, operatio
 	defer tx.Rollback()
 	insert, err := tx.ExecContext(ctx, `INSERT INTO wc_fact_cutovers (id, tenant_id, owner_id, context_id, phase, frozen_at)
 		SELECT ?, tenant_id, owner_id, id, 'frozen', ? FROM wc_contexts
-		WHERE tenant_id=? AND owner_id=? AND id=? AND status<>'archived' ON CONFLICT DO NOTHING`,
+		WHERE tenant_id=? AND owner_id=? AND id=? ON CONFLICT DO NOTHING`,
 		operation, nowRFC3339(), tenant, owner, id)
 	if err != nil {
 		return FactCutover{}, err

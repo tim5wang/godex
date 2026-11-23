@@ -58,19 +58,25 @@ func (t cutoverTrial) Facts(ctx context.Context, c workcontext.FactCutover, base
 			if err != nil {
 				return err
 			}
-			for _, fact := range projected {
-				facts = append(facts, fact)
-			}
-			slices.SortFunc(facts, func(a, b workcontext.Fact) int {
-				if a.CreatedAt != b.CreatedAt {
-					return strings.Compare(b.CreatedAt, a.CreatedAt)
-				}
-				return strings.Compare(a.ID, b.ID)
-			})
+			facts = sortedCutoverFacts(projected)
 			return nil
 		})
 	})
 	return facts, err
+}
+
+func sortedCutoverFacts(projected map[string]workcontext.Fact) []workcontext.Fact {
+	facts := make([]workcontext.Fact, 0, len(projected))
+	for _, fact := range projected {
+		facts = append(facts, fact)
+	}
+	slices.SortFunc(facts, func(a, b workcontext.Fact) int {
+		if a.CreatedAt != b.CreatedAt {
+			return strings.Compare(b.CreatedAt, a.CreatedAt)
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return facts
 }
 
 func (t cutoverTrial) export(ctx context.Context, out io.Writer) error {
@@ -132,7 +138,7 @@ func (t cutoverTrial) writeFactBatch(ctx context.Context, ports store.Ports, tx 
 		facts[after.ID] = receipt.Fact
 		id := "godex-g04-change:" + input.ID.String()
 		if receipt.Projection != 0 {
-			targets[MemoryID(t.key(), after.ID)] = targetFact{body: receipt.Fact.Content, episode: id, version: receipt.Projection, invalid: receipt.Invalid}
+			targets[after.ID] = t.projectionFromReceipt(id, receipt)
 		}
 		journal = append(journal, id)
 	}

@@ -20,9 +20,11 @@ type auditedFactChange struct {
 
 type cutoverAudit struct {
 	workcontext.FactCutover
-	Changes       []auditedFactChange                     `json:"changes"`
-	Extractions   map[string]workcontext.ExtractionResult `json:"extractions,omitempty"`
-	Verifications []workcontext.MemoryVerificationRecord  `json:"verifications,omitempty"`
+	Changes        []auditedFactChange                     `json:"changes"`
+	Extractions    map[string]workcontext.ExtractionResult `json:"extractions,omitempty"`
+	Verifications  []workcontext.MemoryVerificationRecord  `json:"verifications,omitempty"`
+	Dreams         []workcontext.CutoverDreamReceipt       `json:"dreams,omitempty"`
+	CandidateLinks []workcontext.FactCandidateLink         `json:"candidate_links,omitempty"`
 }
 
 func (t cutoverTrial) audit(ctx context.Context, out io.Writer) error {
@@ -107,6 +109,14 @@ func (t cutoverTrial) readAudit(ctx context.Context, c workcontext.FactCutover, 
 			}
 			report.Extractions = state.Extractions
 			report.Verifications, err = t.readVerifications(ctx, tx)
+			if err != nil {
+				return err
+			}
+			report.Dreams, err = t.readDreamReceipts(ctx, tx)
+			if err != nil {
+				return err
+			}
+			report.CandidateLinks, err = t.readCandidateLinks(ctx, tx)
 			return err
 		})
 	})

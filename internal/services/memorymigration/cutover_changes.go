@@ -30,19 +30,22 @@ type factChange struct {
 }
 
 type factChangeReceipt struct {
-	InputHash   string           `json:"input_hash"`
-	BatchID     string           `json:"batch_id,omitempty"`
-	EffectiveAt string           `json:"effective_at,omitempty"`
-	IfVersion   int              `json:"if_version"`
-	Fact        workcontext.Fact `json:"fact"`
-	Projection  int              `json:"gmem_version,omitempty"`
-	Invalid     int64            `json:"gmem_invalid,omitempty"`
+	InputHash    string           `json:"input_hash"`
+	BatchID      string           `json:"batch_id,omitempty"`
+	EffectiveAt  string           `json:"effective_at,omitempty"`
+	IfVersion    int              `json:"if_version"`
+	Fact         workcontext.Fact `json:"fact"`
+	Projection   int              `json:"gmem_version,omitempty"`
+	ProjectionAt int64            `json:"gmem_created_at,omitempty"`
+	Invalid      int64            `json:"gmem_invalid,omitempty"`
+	MemoryID     string           `json:"gmem_id,omitempty"`
 }
 
 type targetFact struct {
-	body, episode string
-	version       int
-	invalid       int64
+	memoryID, body, episode string
+	version                 int
+	created                 int64
+	invalid                 int64
 }
 
 func (t cutoverTrial) runChange(ctx context.Context, path string, out io.Writer) error {
@@ -136,19 +139,31 @@ func (t cutoverTrial) applyFactChange(ctx context.Context, ports store.Ports, tx
 	if err != nil {
 		return factChangeReceipt{}, err
 	}
+	if (strings.HasPrefix(batchID, "dream:") || strings.HasPrefix(batchID, "issue:")) && after.Status == "confirmed" {
+		after.VerifiedAt = before.VerifiedAt
+		if err := workcontext.ValidateCutoverFact(after); err != nil {
+			return factChangeReceipt{}, err
+		}
+	}
 	receipt := factChangeReceipt{InputHash: inputHash, BatchID: batchID, EffectiveAt: at.Format(time.RFC3339Nano), IfVersion: input.IfVersion, Fact: after}
-	memoryID := MemoryID(t.key(), after.ID)
-	current := targets[memoryID]
+	current := targets[after.ID]
+	memoryID := t.projectionID(after.ID, current)
 	// Candidates and withdrawn records remain in the journal. A previously
 	// indexed memory receives an invalidated version to end its recall window.
 	active := after.Current(at)
 	if active || current.version > 0 {
-		receipt.Projection = current.version + 1
 		if until, _ := time.Parse(time.RFC3339Nano, after.ValidUntil); !until.IsZero() {
 			receipt.Invalid = expirySecond(until)
 		}
 		if !active && (receipt.Invalid == 0 || receipt.Invalid > at.Unix()) {
 			receipt.Invalid = at.Unix()
+		}
+		memoryID, err = t.planProjection(ctx, tx, &receipt, current, memoryID, active, at.Unix())
+		if err != nil {
+			return factChangeReceipt{}, err
+		}
+		if memoryID != MemoryID(t.key(), after.ID) {
+			receipt.MemoryID = memoryID
 		}
 	}
 	if err := t.writeJournalEpisode(ctx, tx, id, receipt, at); err != nil {
@@ -157,7 +172,7 @@ func (t cutoverTrial) applyFactChange(ctx context.Context, ports store.Ports, tx
 	if receipt.Projection != 0 {
 		result, err := recall.NewWriter(ports).PutMemory(ctx, store.Memory{
 			ID: memoryID, Scope: store.ScopeProject, Kind: store.KindSemantic, Content: after.Content,
-			TValid: at.Unix(), TCreated: at.Unix(), TInvalid: receipt.Invalid, SourceEpisode: id,
+			TValid: at.Unix(), TCreated: max(at.Unix(), receipt.ProjectionAt), TInvalid: receipt.Invalid, SourceEpisode: id,
 		})
 		if err != nil {
 			return factChangeReceipt{}, err
@@ -168,6 +183,58 @@ func (t cutoverTrial) applyFactChange(ctx context.Context, ports store.Ports, tx
 		}
 	}
 	return receipt, nil
+}
+
+func (t cutoverTrial) planProjection(ctx context.Context, tx store.Store, receipt *factChangeReceipt,
+	current targetFact, memoryID string, active bool, at int64) (string, error) {
+	receipt.Projection = current.version + 1
+	if current.created != 0 {
+		receipt.ProjectionAt = max(at, current.created+1)
+	}
+	// gmem carries an invalidation to the next version when no expiry is
+	// supplied. An explicit reactivation starts a new lineage once the old
+	// versions are out of the system-time window.
+	if receipt.BatchID == "" || !active || current.invalid == 0 || current.invalid > at {
+		return memoryID, nil
+	}
+	query := store.MemoryQuery{IncludeInvalid: true, IncludeExpired: true}
+	var rows []store.Memory
+	var err error
+	if lookup, ok := tx.(store.MemoryLookup); ok {
+		rows, err = lookup.ListMemoriesByID(ctx, query, []string{memoryID})
+	} else {
+		rows, err = tx.ListMemories(ctx, query)
+	}
+	if err != nil {
+		return "", err
+	}
+	receipt.Projection, receipt.ProjectionAt = 1, at
+	for _, m := range rows {
+		if m.ID == memoryID {
+			receipt.ProjectionAt = max(receipt.ProjectionAt, m.TExpired)
+		}
+	}
+	return t.reactivatedProjectionID(receipt.Fact), nil
+}
+
+func (t cutoverTrial) projectionID(factID string, current targetFact) string {
+	if current.memoryID != "" {
+		return current.memoryID
+	}
+	return MemoryID(t.key(), factID)
+}
+
+func (t cutoverTrial) reactivatedProjectionID(f workcontext.Fact) string {
+	return MemoryID(t.key()+":reactivation", fmt.Sprintf("%s:%d", f.ID, f.Version))
+}
+
+func (t cutoverTrial) projectionFromReceipt(id string, entry factChangeReceipt) targetFact {
+	memoryID := entry.MemoryID
+	if memoryID == "" {
+		memoryID = MemoryID(t.key(), entry.Fact.ID)
+	}
+	return targetFact{memoryID: memoryID, body: entry.Fact.Content, episode: id,
+		version: entry.Projection, created: entry.ProjectionAt, invalid: entry.Invalid}
 }
 
 func (t cutoverTrial) nextFact(after, before workcontext.Fact, at time.Time) (workcontext.Fact, error) {
@@ -201,7 +268,7 @@ func (t cutoverTrial) rollback(ctx context.Context) (workcontext.FactCutover, er
 			var projected workcontext.FactRollback
 			err := t.useTarget(ctx, c, func(ports store.Ports) error {
 				return ports.Store.Tx(ctx, func(ctx context.Context, tx store.Store) error {
-					_, facts, _, err := t.replayJournal(ctx, tx, c, baseline)
+					journal, facts, _, err := t.replayJournal(ctx, tx, c, baseline)
 					if err != nil {
 						return err
 					}
@@ -220,6 +287,18 @@ func (t cutoverTrial) rollback(ctx context.Context) (workcontext.FactCutover, er
 						return err
 					}
 					projected.Verifications, err = t.readVerifications(ctx, tx)
+					if err != nil {
+						return err
+					}
+					projected.Dreams, err = t.readDreamReceipts(ctx, tx)
+					if err != nil {
+						return err
+					}
+					projected.DreamChanges, err = t.pendingDreamChanges(ctx, tx, journal, c.DreamOffset)
+					if err != nil {
+						return err
+					}
+					projected.CandidateLinks, err = t.readCandidateLinks(ctx, tx)
 					return err
 				})
 			})
@@ -252,14 +331,16 @@ func (t cutoverTrial) replayJournal(ctx context.Context, tx store.Store, c workc
 	key := t.key()
 	facts := make(map[string]workcontext.Fact, len(baseline))
 	targets := make(map[string]targetFact, len(baseline))
+	heads := make(map[string]int, len(baseline))
 	history := make(map[store.DocumentKey]targetFact)
 	for _, f := range baseline {
 		facts[f.ID] = f
 		if f.Current(c.FrozenAt) {
 			until, _ := time.Parse(time.RFC3339Nano, f.ValidUntil)
 			id := MemoryID(key, f.ID)
-			targets[id] = targetFact{body: f.Content, version: 1, invalid: expirySecond(until)}
-			history[store.DocumentKey{ID: id, Version: 1}] = targets[id]
+			targets[f.ID] = targetFact{memoryID: id, body: f.Content, version: 1, invalid: expirySecond(until)}
+			heads[id] = 1
+			history[store.DocumentKey{ID: id, Version: 1}] = targets[f.ID]
 		}
 	}
 	for _, id := range journal {
@@ -274,12 +355,18 @@ func (t cutoverTrial) replayJournal(ctx context.Context, tx store.Store, c workc
 		}
 		facts[f.ID] = f
 		if entry.Projection != 0 {
-			memoryID := MemoryID(key, f.ID)
-			if entry.Projection != targets[memoryID].version+1 {
-				return nil, nil, nil, &coordinationIssue{MemoryID: memoryID, Reason: "journal gmem version is not consecutive"}
+			next := t.projectionFromReceipt(id, entry)
+			current := targets[f.ID]
+			if next.memoryID != t.projectionID(f.ID, current) &&
+				!t.validReactivation(entry, current, next) {
+				return nil, nil, nil, &coordinationIssue{MemoryID: next.memoryID, Reason: "invalid gmem reactivation receipt"}
 			}
-			targets[memoryID] = targetFact{body: f.Content, episode: id, version: entry.Projection, invalid: entry.Invalid}
-			history[store.DocumentKey{ID: memoryID, Version: entry.Projection}] = targets[memoryID]
+			if next.version != heads[next.memoryID]+1 {
+				return nil, nil, nil, &coordinationIssue{MemoryID: next.memoryID, Reason: "journal gmem version is not consecutive"}
+			}
+			targets[f.ID] = next
+			heads[next.memoryID] = next.version
+			history[store.DocumentKey{ID: next.memoryID, Version: next.version}] = next
 		}
 	}
 	memories, err := tx.ListMemories(ctx, store.MemoryQuery{IncludeInvalid: true, IncludeExpired: true})
@@ -290,7 +377,8 @@ func (t cutoverTrial) replayJournal(ctx context.Context, tx store.Store, c workc
 		expected := history[store.DocumentKey{ID: m.ID, Version: m.Version}]
 		if m.Scope != store.ScopeProject || m.Kind != store.KindSemantic || expected.version == 0 ||
 			m.Content != expected.body || m.TInvalid != expected.invalid ||
-			(m.TExpired == 0) != (m.Version == targets[m.ID].version) ||
+			(expected.created != 0 && m.TCreated != expected.created) ||
+			(m.TExpired == 0) != (m.Version == heads[m.ID]) ||
 			(expected.episode != "" && m.SourceEpisode != expected.episode) {
 			return nil, nil, nil, &coordinationIssue{MemoryID: m.ID, Reason: "gmem version or content has no matching fact receipt"}
 		}
@@ -298,7 +386,26 @@ func (t cutoverTrial) replayJournal(ctx context.Context, tx store.Store, c workc
 	if len(memories) != len(history) {
 		return nil, nil, nil, &coordinationIssue{Reason: "gmem rows and projected facts differ in count"}
 	}
+	links, err := t.readCandidateLinks(ctx, tx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, link := range links {
+		f, ok := facts[link.FactID]
+		if !ok || link.FactVersion < 1 || link.FactVersion > f.Version || link.Fingerprint == "" {
+			return nil, nil, nil, &coordinationIssue{Reason: "invalid personal candidate reference"}
+		}
+		f.MemoryCandidateID = link.Fingerprint
+		facts[f.ID] = f
+	}
 	return journal, facts, targets, nil
+}
+
+func (t cutoverTrial) validReactivation(entry factChangeReceipt, current, next targetFact) bool {
+	at, err := time.Parse(time.RFC3339Nano, entry.EffectiveAt)
+	return err == nil && entry.BatchID != "" && entry.Fact.Current(at) && current.invalid > 0 &&
+		current.invalid <= at.Unix() && next.version == 1 &&
+		next.memoryID == t.reactivatedProjectionID(entry.Fact)
 }
 
 func (t cutoverTrial) readJournalEpisode(ctx context.Context, tx store.Store, id string, value any) (bool, error) {

@@ -127,6 +127,17 @@ func organizeDreamFacts(ctx context.Context, tx *sql.Tx, tenant string, in Dream
 	if err != nil {
 		return nil, nil, err
 	}
+	mutations, issues := planDreamOrganization(facts, result, now)
+	for _, m := range mutations {
+		if _, err := changeDreamStatus(ctx, tx, tenant, m.Before, m.AfterStatus, m.Reason, m.CanonicalID); err != nil {
+			return nil, nil, err
+		}
+	}
+	ids, err := persistDreamIssues(ctx, tx, tenant, in, issues, now)
+	return mutations, ids, err
+}
+
+func planDreamOrganization(facts map[string]Fact, result DreamResult, now time.Time) ([]DreamMutation, []CutoverDreamIssue) {
 	conflicting := map[string]bool{}
 	for _, group := range result.Conflicts {
 		for _, id := range group {
@@ -134,16 +145,13 @@ func organizeDreamFacts(ctx context.Context, tx *sql.Tx, tenant string, in Dream
 		}
 	}
 	var mutations []DreamMutation
-	change := func(id, status, reason, canonical string) error {
+	change := func(id, status, reason, canonical string) {
 		f := facts[id]
-		m, e := changeDreamStatus(ctx, tx, tenant, f, status, reason, canonical)
-		if e == nil {
-			mutations = append(mutations, m)
-			f.Status = status
-			f.Version = m.AfterVersion
-			facts[id] = f
-		}
-		return e
+		mutations = append(mutations, DreamMutation{Before: f, AfterVersion: f.Version + 1,
+			AfterStatus: status, Reason: reason, CanonicalID: canonical})
+		f.Status = status
+		f.Version++
+		facts[id] = f
 	}
 	ids := make([]string, 0, len(facts))
 	for id := range facts {
@@ -165,34 +173,24 @@ func organizeDreamFacts(ctx context.Context, tx *sql.Tx, tenant string, in Dream
 			}
 		}
 		if reason != "" {
-			if err = change(id, "archived", reason, ""); err != nil {
-				return nil, nil, err
-			}
+			change(id, "archived", reason, "")
 		}
 	}
 	for _, members := range dreamMergeSets(facts, ids, result.Duplicates, conflicting) {
 		canonical := facts[members[0]]
 		for _, id := range members[1:] {
-			if err = change(id, "archived", "duplicate", canonical.ID); err != nil {
-				return nil, nil, err
-			}
+			change(id, "archived", "duplicate", canonical.ID)
 		}
 	}
-	issueIDs, issueChanges, err := recordDreamIssues(ctx, tx, tenant, in, result.Conflicts, facts, now)
-	mutations = append(mutations, issueChanges...)
-	if err != nil {
-		return nil, nil, err
-	}
+	issues := planDreamIssues(result.Conflicts, facts, change)
 	// Ordinary observations remain explicitly unverified, without requiring a
 	// separate approval task for every captured sentence.
 	for _, id := range ids {
 		if facts[id].Status == "candidate" {
-			if err = change(id, "observed", "observation", ""); err != nil {
-				return nil, nil, err
-			}
+			change(id, "observed", "observation", "")
 		}
 	}
-	return mutations, issueIDs, err
+	return mutations, issues
 }
 
 func loadDreamOrganizationFacts(ctx context.Context, tx *sql.Tx, tenant string, in DreamInput) (map[string]Fact, error) {
@@ -248,19 +246,24 @@ func loadDreamInput(ctx context.Context, tx *sql.Tx, tenant, owner, id string, i
 }
 
 func boundDreamInput(ctx context.Context, tx *sql.Tx, tenant, owner, id string, in *DreamInput) error {
-	if err := loadDreamInput(ctx, tx, tenant, owner, id, in); err != nil {
+	return boundDreamInputWith(in, func() error { return loadDreamInput(ctx, tx, tenant, owner, id, in) },
+		func(changed []Fact) ([]Fact, error) { return dreamRelatedFacts(ctx, tx, tenant, id, changed) })
+}
+
+func boundDreamInputWith(in *DreamInput, load func() error, related func([]Fact) ([]Fact, error)) error {
+	if err := load(); err != nil {
 		return err
 	}
 	for len(in.ModelInput()) > dreamInputBytes && len(in.Changes) > 1 {
 		in.Changes = in.Changes[:len(in.Changes)-1]
 		in.ThroughSeq = in.Changes[len(in.Changes)-1].Seq
-		if err := loadDreamInput(ctx, tx, tenant, owner, id, in); err != nil {
+		if err := load(); err != nil {
 			return err
 		}
 	}
 	// Fill remaining space with comparisons after reserving room for changed
 	// evidence. Large old records must not force tiny batches of new evidence.
-	all, err := dreamRelatedFacts(ctx, tx, tenant, id, in.Facts)
+	all, err := related(in.Facts)
 	if err != nil {
 		return err
 	}

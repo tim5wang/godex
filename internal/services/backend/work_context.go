@@ -367,7 +367,7 @@ func (s *Service) ProposeWorkMemory(ctx context.Context, scope workcontext.Scope
 	if err != nil {
 		return workcontext.Fact{}, err
 	}
-	if err := store.RequireLegacyFactWrites(ctx, scope, id); err != nil {
+	if err := store.CheckFactWrites(ctx, scope, id); err != nil {
 		return workcontext.Fact{}, err
 	}
 	detail, err := store.Get(ctx, scope, id)
@@ -386,7 +386,7 @@ func (s *Service) ProposeWorkMemory(ctx context.Context, scope workcontext.Scope
 	if fact.ID == "" {
 		return fact, workcontext.ErrNotFound
 	}
-	if fact.Status != "confirmed" {
+	if !fact.Current(time.Now()) {
 		return fact, fmt.Errorf("%w: review the knowledge and its evidence first", workcontext.ErrInvalid)
 	}
 	if fact.MemoryCandidateID != "" {
@@ -424,7 +424,7 @@ func (s *Service) ProposeWorkMemory(ctx context.Context, scope workcontext.Scope
 	if fingerprint == "" {
 		return fact, fmt.Errorf("knowledge was already captured or suppressed; review the existing memory inbox")
 	}
-	return store.SetFactCandidate(ctx, scope, id, factID, fingerprint)
+	return store.SetFactCandidateVersion(ctx, scope, id, factID, fingerprint, fact.Version)
 }
 
 func (s *Service) CaptureWorkResult(ctx context.Context, scope workcontext.Scope, id, delegationID string) (workcontext.Fact, error) {

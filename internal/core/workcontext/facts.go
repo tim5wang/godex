@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -277,6 +278,16 @@ func reviewedFact(item Fact, review FactReview, status, now string) (Fact, error
 // SetFactCandidate stores the durable memory candidate reference for a fact.
 // The store never writes durable memory itself; the workflow inbox does.
 func (s *Store) SetFactCandidate(ctx context.Context, scope Scope, contextID, factID, candidateID string) (Fact, error) {
+	return s.SetFactCandidateVersion(ctx, scope, contextID, factID, candidateID, 0)
+}
+
+type FactCandidateLink struct {
+	FactID      string `json:"fact_id"`
+	FactVersion int    `json:"fact_version"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+func (s *Store) SetFactCandidateVersion(ctx context.Context, scope Scope, contextID, factID, candidateID string, version int) (Fact, error) {
 	tenantID, ownerID := scopeArgs(scope)
 	contextID = strings.TrimSpace(contextID)
 	factID = strings.TrimSpace(factID)
@@ -295,25 +306,45 @@ func (s *Store) SetFactCandidate(ctx context.Context, scope Scope, contextID, fa
 	if _, err := requireEditableContextTx(ctx, tx, tenantID, ownerID, contextID); err != nil {
 		return Fact{}, err
 	}
+	target, operation, err := s.factWriteAuthority(ctx, tx, scope, contextID)
+	if err != nil {
+		return Fact{}, err
+	}
+	if target != nil {
+		c, baseline, err := lockedFactCutover(ctx, tx, scope, contextID, operation)
+		if err != nil {
+			return Fact{}, err
+		}
+		item, err := target.LinkCandidate(ctx, c, baseline, FactCandidateLink{FactID: factID, FactVersion: version, Fingerprint: candidateID})
+		if err != nil {
+			return Fact{}, err
+		}
+		return item, tx.Commit()
+	}
 	item, err := getFactTx(ctx, tx, tenantID, contextID, factID)
 	if err != nil {
 		return Fact{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE wc_facts SET memory_candidate_id=? WHERE tenant_id=? AND id=? AND context_id=?`,
-		candidateID, tenantID, factID, contextID); err != nil {
+	if version != 0 && (item.Version != version || !item.Current(time.Now())) {
+		return Fact{}, ErrConflict
+	}
+	if err := persistFactCandidate(ctx, tx, tenantID, contextID, FactCandidateLink{FactID: factID, Fingerprint: candidateID}); err != nil {
 		return Fact{}, err
 	}
 	item.MemoryCandidateID = candidateID
-	now := nowRFC3339()
-	if err := recordEventTx(ctx, tx, tenantID, contextID, "fact_candidate_proposed",
-		"提交记忆候选", "store", fmt.Sprintf("fact_candidate:%s:%s", factID, candidateID), now); err != nil {
-		return Fact{}, err
-	}
 	if err := tx.Commit(); err != nil {
 		return Fact{}, err
 	}
 	return item, nil
+}
+
+func persistFactCandidate(ctx context.Context, tx *sql.Tx, tenant, id string, link FactCandidateLink) error {
+	if err := requireOneRow(tx.ExecContext(ctx, `UPDATE wc_facts SET memory_candidate_id=? WHERE tenant_id=? AND id=? AND context_id=?`,
+		link.Fingerprint, tenant, link.FactID, id)); err != nil {
+		return err
+	}
+	return recordEventTx(ctx, tx, tenant, id, "fact_candidate_proposed", "提交记忆候选", "store",
+		fmt.Sprintf("fact_candidate:%s:%s", link.FactID, link.Fingerprint), nowRFC3339())
 }
 
 // Recall searches facts for a context. rangeScope selects the search space:
@@ -635,6 +666,35 @@ func (s *Store) ExpireFacts(ctx context.Context, now time.Time) error {
 		WHERE status IN ('confirmed','candidate','observed') AND valid_until<>'' AND julianday(valid_until)<=julianday(?)
 		AND NOT EXISTS(SELECT 1 FROM wc_fact_cutovers c WHERE c.tenant_id=wc_facts.tenant_id
 			AND c.context_id=wc_facts.context_id AND c.phase<>'legacy')`, now.UTC().Format(time.RFC3339Nano))
+	if err != nil || s.factAuthority == nil {
+		return err
+	}
+	a := s.factAuthority
+	scope := Scope{TenantID: a.tenant, OwnerID: a.owner}
+	c, err := s.FactCutover(ctx, scope, a.desktop, a.operation)
+	if errors.Is(err, ErrNotFound) || err == nil && c.Phase != FactCutoverGmem {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = s.changeTargetFacts(ctx, scope, a.desktop, a.operation, func(facts map[string]Fact) ([]Fact, error) {
+		var changes []Fact
+		for _, f := range facts {
+			if f.Status != "confirmed" && f.Status != "observed" && f.Status != "candidate" {
+				continue
+			}
+			if deadline, err := time.Parse(time.RFC3339Nano, f.ValidUntil); err == nil && !now.Before(deadline) {
+				f.Status, f.Version = "stale", f.Version+1
+				changes = append(changes, f)
+			}
+		}
+		slices.SortFunc(changes, func(a, b Fact) int { return strings.Compare(a.ID, b.ID) })
+		return changes, nil
+	})
+	if errors.Is(err, ErrArchived) {
+		return nil
+	}
 	return err
 }
 

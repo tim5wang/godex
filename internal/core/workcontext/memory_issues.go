@@ -2,6 +2,7 @@ package workcontext
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -23,9 +24,13 @@ type memoryIssueEvidence struct {
 	Versions map[string]int `json:"versions"`
 }
 
-func recordDreamIssues(ctx context.Context, tx *sql.Tx, tenant string, in DreamInput, groups [][]string, facts map[string]Fact, now time.Time) ([]string, []DreamMutation, error) {
-	var issueIDs []string
-	var mutations []DreamMutation
+type CutoverDreamIssue struct {
+	ID       string          `json:"id"`
+	Evidence json.RawMessage `json:"evidence"`
+}
+
+func planDreamIssues(groups [][]string, facts map[string]Fact, change func(string, string, string, string)) []CutoverDreamIssue {
+	var issues []CutoverDreamIssue
 	for _, group := range groups {
 		ids := map[string]bool{}
 		valid := true
@@ -48,30 +53,34 @@ func recordDreamIssues(ctx context.Context, tx *sql.Tx, tenant string, in DreamI
 			continue
 		}
 		evidence := memoryIssueEvidence{Versions: map[string]int{}}
-		for id := range ids {
+		for _, id := range group {
+			if !ids[id] {
+				continue
+			}
+			delete(ids, id)
 			f := facts[id]
 			evidence.Before = append(evidence.Before, f)
 			if f.Status == "confirmed" || f.Status == "candidate" || f.Status == "observed" {
-				m, err := changeDreamStatus(ctx, tx, tenant, f, "stale", "conflict", "")
-				if err != nil {
-					return nil, nil, err
-				}
-				mutations = append(mutations, m)
-				f.Status = "stale"
-				f.Version = m.AfterVersion
-				facts[id] = f
+				change(id, "stale", "conflict", "")
 			}
-			evidence.Versions[id] = f.Version
+			evidence.Versions[id] = facts[id].Version
 		}
-		// Overlapping proposals in this run share the final versions.
 		raw, _ := json.Marshal(evidence)
-		id := newID()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO wc_memory_issues(id,tenant_id,context_id,run_id,evidence_json,created_at) VALUES(?,?,?,?,?,?)`, id, tenant, in.ContextID, in.RunID, string(raw), dreamTime(now)); err != nil {
-			return nil, nil, err
-		}
-		issueIDs = append(issueIDs, id)
+		issues = append(issues, CutoverDreamIssue{ID: newID(), Evidence: raw})
 	}
-	return issueIDs, mutations, nil
+	return issues
+}
+
+func persistDreamIssues(ctx context.Context, tx *sql.Tx, tenant string, in DreamInput, issues []CutoverDreamIssue, now time.Time) ([]string, error) {
+	var ids []string
+	for _, issue := range issues {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO wc_memory_issues(id,tenant_id,context_id,run_id,evidence_json,created_at) VALUES(?,?,?,?,?,?)`,
+			issue.ID, tenant, in.ContextID, in.RunID, string(issue.Evidence), dreamTime(now)); err != nil {
+			return nil, err
+		}
+		ids = append(ids, issue.ID)
+	}
+	return ids, nil
 }
 
 // MemoryIssues coalesces overlapping conflicts into one decision. Evidence
@@ -86,8 +95,28 @@ func (s *Store) MemoryIssues(ctx context.Context, scope Scope, id string) ([]Mem
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := requireLegacyFacts(ctx, tx, tenant, owner, id); err != nil {
+	operation, phase, err := activeFactCutover(ctx, tx, tenant, owner, id)
+	if err != nil {
 		return nil, err
+	}
+	if phase == FactCutoverGmem {
+		target := s.authorityFor(scope, id, operation)
+		if target == nil {
+			return nil, ErrConflict
+		}
+		c, baseline, err := lockedFactCutover(ctx, tx, scope, id, operation)
+		if err != nil {
+			return nil, err
+		}
+		facts, err := target.Facts(ctx, c, baseline)
+		if err != nil {
+			return nil, err
+		}
+		byID := make(map[string]Fact, len(facts))
+		for _, f := range facts {
+			byID[f.ID] = f
+		}
+		return memoryIssuesWithFacts(ctx, tx, tenant, id, func(key string) (Fact, error) { return factFromSnapshot(byID, key) })
 	}
 	return memoryIssuesTx(ctx, tx, tenant, id)
 }
@@ -192,45 +221,112 @@ func (s *Store) ResolveMemoryIssue(ctx context.Context, scope Scope, id, issueID
 	if _, err = requireEditableContextTx(ctx, tx, tenant, owner, id); err != nil {
 		return err
 	}
+	cutover, err := s.syncDreamCutover(ctx, tx, scope, id)
+	if err != nil {
+		return err
+	}
+	if cutover != nil {
+		if err := resolveIssueAtCutover(ctx, tx, tenant, id, issueID, input, cutover); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	issues, err := memoryIssuesTx(ctx, tx, tenant, id)
 	if err != nil {
 		return err
 	}
+	resolution, err := planHumanResolution(issues, issueID, input, time.Now())
+	if err != nil {
+		return err
+	}
+	for _, mutation := range resolution.Mutations {
+		if _, err := changeDreamStatus(ctx, tx, tenant, mutation.Before, mutation.AfterStatus, mutation.Reason, input.KeepID); err != nil {
+			return err
+		}
+	}
+	if err := persistHumanResolution(ctx, tx, tenant, id, resolution); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type CutoverIssueResolution struct {
+	IssueID   string          `json:"issue_id"`
+	IssueIDs  []string        `json:"issue_ids"`
+	KeepID    string          `json:"keep_id"`
+	Mutations []DreamMutation `json:"mutations"`
+}
+
+func planHumanResolution(issues []MemoryIssue, issueID string, input ResolveMemoryIssue, now time.Time) (CutoverIssueResolution, error) {
+	resolution := CutoverIssueResolution{IssueID: issueID, KeepID: input.KeepID}
 	for _, issue := range issues {
 		if issue.ID != issueID {
 			continue
 		}
 		if _, ok := issue.before[input.KeepID]; !ok {
-			return ErrInvalid
+			return resolution, ErrInvalid
 		}
-		var mutations []DreamMutation
+		resolution.IssueIDs = issue.issueIDs
 		for _, f := range issue.Facts {
 			if input.Versions[f.ID] != f.Version {
-				return ErrConflict
+				return resolution, ErrConflict
 			}
 			status := "archived"
 			if f.ID == input.KeepID {
 				status = "observed"
-				if issue.before[f.ID].Current(time.Now()) {
+				if issue.before[f.ID].Current(now) {
 					status = "confirmed"
 				}
 			}
-			m, e := changeDreamStatus(ctx, tx, tenant, f, status, "human_resolution", input.KeepID)
-			if e != nil {
-				return e
-			}
-			mutations = append(mutations, m)
+			resolution.Mutations = append(resolution.Mutations, DreamMutation{
+				Before: f, AfterVersion: f.Version + 1, AfterStatus: status, Reason: "human_resolution", CanonicalID: input.KeepID,
+			})
 		}
-		raw, _ := json.Marshal(mutations)
-		for _, key := range issue.issueIDs {
-			if _, err = tx.ExecContext(ctx, `UPDATE wc_memory_issues SET status='resolved',resolution_json=? WHERE tenant_id=? AND context_id=? AND id=?`, string(raw), tenant, id, key); err != nil {
-				return err
-			}
-		}
-		if err = recordEventTx(ctx, tx, tenant, id, "fact_reviewed", fmt.Sprintf("解决记忆冲突：保留 %s，归档 %d 条", input.KeepID, len(mutations)-1), "human", "memory_issue:"+issue.ID, nowRFC3339()); err != nil {
+		return resolution, nil
+	}
+	return resolution, ErrConflict
+}
+
+func persistHumanResolution(ctx context.Context, tx *sql.Tx, tenant, id string, resolution CutoverIssueResolution) error {
+	raw, err := json.Marshal(resolution.Mutations)
+	if err != nil {
+		return err
+	}
+	for _, key := range resolution.IssueIDs {
+		if err := requireOneRow(tx.ExecContext(ctx, `UPDATE wc_memory_issues SET status='resolved',resolution_json=?
+			WHERE tenant_id=? AND context_id=? AND id=? AND (status='open' OR (status='resolved' AND resolution_json=?))`,
+			string(raw), tenant, id, key, string(raw))); err != nil {
 			return err
 		}
-		return tx.Commit()
 	}
-	return ErrConflict
+	return recordEventTx(ctx, tx, tenant, id, "fact_reviewed",
+		fmt.Sprintf("解决记忆冲突：保留 %s，归档 %d 条", resolution.KeepID, len(resolution.Mutations)-1),
+		"human", "memory_issue:"+resolution.IssueID, nowRFC3339())
+}
+
+func resolveIssueAtCutover(ctx context.Context, tx *sql.Tx, tenant, id, issueID string, input ResolveMemoryIssue, cutover *dreamCutover) error {
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	key := fmt.Sprintf("resolve:%s:%x", issueID, sha256.Sum256(raw))
+	receipt, _, err := cutover.target.ApplyDream(ctx, cutover.receipt, cutover.baseline, key, func(facts map[string]Fact) ([]Fact, CutoverDreamReceipt, error) {
+		receipt := CutoverDreamReceipt{RunID: key, At: time.Now().UTC()}
+		issues, err := memoryIssuesWithFacts(ctx, tx, tenant, id, func(key string) (Fact, error) {
+			return factFromSnapshot(facts, key)
+		})
+		if err != nil {
+			return nil, receipt, err
+		}
+		resolution, err := planHumanResolution(issues, issueID, input, receipt.At)
+		receipt.Resolution = &resolution
+		return dreamMutationFacts(resolution.Mutations), receipt, err
+	})
+	if err != nil {
+		return err
+	}
+	if receipt.Resolution == nil {
+		return ErrConflict
+	}
+	return persistHumanResolution(ctx, tx, tenant, id, *receipt.Resolution)
 }

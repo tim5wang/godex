@@ -18,6 +18,9 @@ type FactAuthority interface {
 	Capture(context.Context, FactCutover, []Fact, string, CaptureChanges) (ExtractionResult, bool, error)
 	Verify(context.Context, FactCutover, []Fact, func(map[string]Fact, time.Time) (MemoryVerificationRecord, error)) (MemoryVerificationRecord, error)
 	Verifications(context.Context, FactCutover) ([]MemoryVerificationRecord, error)
+	DreamFeed(context.Context, FactCutover, []Fact, int) (CutoverDreamFeed, error)
+	ApplyDream(context.Context, FactCutover, []Fact, string, CutoverDreamChanges) (CutoverDreamReceipt, bool, error)
+	LinkCandidate(context.Context, FactCutover, []Fact, FactCandidateLink) (Fact, error)
 }
 
 // A nil CaptureChanges callback reads a previously committed extraction only.
@@ -87,12 +90,16 @@ func requireLegacyFacts(ctx context.Context, db rowQueryer, tenant, owner, id st
 	return nil
 }
 
-// RequireLegacyFactWrites checks admission for a workflow that spans the fact
-// store and another backend. Legacy fact transactions also check the DB fence.
-func (s *Store) RequireLegacyFactWrites(ctx context.Context, scope Scope, id string) error {
+// CheckFactWrites checks admission before a workflow writes to the personal
+// inbox. The final fact-link update rechecks the authority and fact version.
+func (s *Store) CheckFactWrites(ctx context.Context, scope Scope, id string) error {
+	if err := checkScopeWritable(scope); err != nil {
+		return err
+	}
 	tenant, owner := scopeArgs(scope)
 	if _, err := s.getContext(ctx, tenant, owner, id); err != nil {
 		return err
 	}
-	return requireLegacyFacts(ctx, s.db, tenant, owner, id)
+	_, _, err := s.factWriteAuthority(ctx, s.db, scope, id)
+	return err
 }

@@ -33,6 +33,7 @@ func init() {
 			` OR ` + fmt.Sprintf(locked, "NEW") + deny,
 		`CREATE TRIGGER wc_facts_cutover_delete BEFORE DELETE ON wc_facts WHEN ` + fmt.Sprintf(locked, "OLD") + deny,
 	}
+	migrations[18] = []string{`ALTER TABLE wc_fact_cutovers ADD COLUMN dream_offset INTEGER NOT NULL DEFAULT 0`}
 }
 
 type FactCutover struct {
@@ -41,6 +42,7 @@ type FactCutover struct {
 	FrozenAt    time.Time `json:"frozen_at"`
 	SourceHash  string    `json:"source_hash"`
 	MappingHash string    `json:"mapping_hash,omitempty"`
+	DreamOffset int       `json:"-"`
 }
 
 // FreezeFactCutover takes the database's write lock before reading the source
@@ -101,10 +103,10 @@ func readFactCutover(ctx context.Context, db rowQueryer, scope Scope, id, operat
 	tenant, owner := scopeArgs(scope)
 	var c FactCutover
 	var stamp string
-	err := db.QueryRowContext(ctx, `SELECT m.id,m.phase,m.frozen_at,m.source_hash,m.mapping_hash
+	err := db.QueryRowContext(ctx, `SELECT m.id,m.phase,m.frozen_at,m.source_hash,m.mapping_hash,m.dream_offset
 		FROM wc_fact_cutovers m JOIN wc_contexts c ON c.tenant_id=m.tenant_id AND c.id=m.context_id AND c.owner_id=m.owner_id
 		WHERE m.tenant_id=? AND m.owner_id=? AND m.context_id=? AND m.id=?`, tenant, owner, id, operation).
-		Scan(&c.ID, &c.Phase, &stamp, &c.SourceHash, &c.MappingHash)
+		Scan(&c.ID, &c.Phase, &stamp, &c.SourceHash, &c.MappingHash, &c.DreamOffset)
 	if err != nil {
 		return FactCutover{}, notFound(err)
 	}
@@ -206,6 +208,9 @@ type FactRollback struct {
 	ObservationKeys map[string]string
 	Extractions     map[string]ExtractionResult
 	Verifications   []MemoryVerificationRecord
+	Dreams          []CutoverDreamReceipt
+	DreamChanges    []string
+	CandidateLinks  []FactCandidateLink
 }
 
 func (s *Store) RollbackFactCutover(ctx context.Context, scope Scope, id, operation string, project func(FactCutover, []Fact) (FactRollback, error)) (FactCutover, error) {
@@ -217,6 +222,11 @@ func (s *Store) RollbackFactCutover(ctx context.Context, scope Scope, id, operat
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE wc_fact_cutovers SET phase='legacy' WHERE id=?`, operation); err != nil {
+			return err
+		}
+		// Only replay source changes that Dream has not seen. Rebuilding the
+		// SQLite facts must not re-enqueue processed evidence or derived edits.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO wc_memory_guard VALUES(?,?)`, tenant, id); err != nil {
 			return err
 		}
 		prior := make(map[string]Fact, len(baseline))
@@ -254,11 +264,28 @@ func (s *Store) RollbackFactCutover(ctx context.Context, scope Scope, id, operat
 			}
 			prior[f.ID] = f
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM wc_memory_guard WHERE tenant_id=? AND context_id=?`, tenant, id); err != nil {
+			return err
+		}
+		if err := appendDreamChanges(ctx, tx, tenant, id, changes.DreamChanges); err != nil {
+			return err
+		}
 		if err := restoreCaptureState(ctx, tx, tenant, owner, id, prior, changes); err != nil {
 			return err
 		}
 		for _, record := range changes.Verifications {
 			if err := persistVerificationRecord(ctx, tx, tenant, id, record); err != nil {
+				return err
+			}
+		}
+		if err := restoreDreamReceipts(ctx, tx, tenant, id, changes.Dreams); err != nil {
+			return err
+		}
+		for _, link := range changes.CandidateLinks {
+			if f, ok := prior[link.FactID]; !ok || link.FactVersion < 1 || f.Version < link.FactVersion || link.Fingerprint == "" {
+				return ErrConflict
+			}
+			if err := persistFactCandidate(ctx, tx, tenant, id, link); err != nil {
 				return err
 			}
 		}

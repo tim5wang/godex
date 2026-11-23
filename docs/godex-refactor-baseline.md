@@ -393,11 +393,17 @@ trial=(-desktop-db "$scratch_dir/work-contexts.sqlite" -tenant "$tenant_id" -own
 
 批量核实使用同一事实快照验证范围、原始工具证据和期望版本。gmem 同事务提交所有版本与核实审计。`cutover audit` 可见采集结果及核实证据，回退将两者恢复到原查询入口。隔离测试用同批确认和替代验证连续版本，并注入旧版本确认整批不提交。
 
-试点保留冻结备份和审阅回执。原桌面事件时间线记录旧事件及回退标记，试点写入回执保存在 gmem。Dream 和个人记忆提案在本次试点暂停。正式桌面启用有待签收和回退保留窗口，个人与会话的长期记忆仍走旧权威。
+Dream 从 gmem 获取桌面当前事实及增量变更，SQLite 保管扫描水位、租约和原始模型输入。版本校验、事实变更和 Dream 回执在同一 gmem 事务完成，SQLite 据此更新任务、问题列表和摘要。测试在 Dream 完成、撤销和人工冲突决议后分别注入 SQLite 确认丢失，核对重试、回退和原有证据。回退保留未处理的新增证据，已处理的证据和 Dream 派生修改无需重复处理。撤销恢复已核实事实时保留其 ID 和核实时间，必要时用新 gmem ID 开始投影。回归测试核对 gmem 秒级历史召回的可见边界。到期扫描重复执行只会标记一次。
+
+已核实事实可从原 HTTP 入口提案到个人收件箱。gmem 保存来源事实版本与候选指纹的关联。同一提案重试沿用指纹，接受候选时仍检查来源版本及有效性。审计保留关联，回退恢复最后一次关联。HTTP 验证覆盖提案、重试、通过本地测试 Provider 完成 Dream 以及回退后导出回执。独立的 `godex serve` 和迁移命令进程在空目录中通过带认证的提案、重试、重启、召回、回退和审计。
+
+隔离桌面保留冻结备份、gmem 回执及旧事件时间线。对真实桌面执行切换前，需要确认试点范围和回退保留期。个人和会话长期记忆已做离线导入及影子召回，运行时继续使用旧存储。
+
+本轮用固定的 G01 语料与改动前的 `829b157b` 配对复验。个人、会话、桌面三个入口的冻结 holdout 均过门槛，重排路径的 Recall@5、返回项精确率和无答案准确率均为 1.00，越权命中和证据错误为 0。与改动前相比，召回质量指标相同，开发集和全量集仍低于现有对照门槛。
 
 ```sh
 go test -tags=gmem_probe ./internal/services/memorymigration ./internal/runtime/httpapi \
-  -run '^Test(DesktopCutoverRehearsal|WorkContextHTTPFactCutover)$' -count=1
+  -run '^Test(DesktopCutover(CaptureRecovery|DreamRecovery|Rehearsal)|WorkContextHTTPFactCutover)$' -count=1
 ```
 
 ## N01 跨节点会话与回放

@@ -26,7 +26,7 @@ import (
 // funcs run AFTER the literal is built, so a number used in both is silently overwritten
 // by the init() one — which is exactly how a new migration can be defined, type-check,
 // and never run. Numbers 7-12 are owned by those init() funcs; new tables start at 13.
-const schemaVersion = 17
+const schemaVersion = 18
 
 // statusArkid is the terminal read-only status.
 const statusArchived = "archived"

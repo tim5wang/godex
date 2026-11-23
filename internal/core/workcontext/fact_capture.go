@@ -11,7 +11,7 @@ import (
 
 type observeFact func(FactInput, string) (Fact, bool, error)
 
-func (s *Store) factWriteAuthority(ctx context.Context, tx *sql.Tx, scope Scope, id string) (FactAuthority, string, error) {
+func (s *Store) factWriteAuthority(ctx context.Context, tx rowQueryer, scope Scope, id string) (FactAuthority, string, error) {
 	tenant, owner := scopeArgs(scope)
 	operation, phase, err := activeFactCutover(ctx, tx, tenant, owner, id)
 	if err != nil || operation == "" {

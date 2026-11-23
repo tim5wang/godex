@@ -65,6 +65,9 @@ for (const [name, version, directory] of modules) {
 
 const frontend = JSON.parse(readFileSync("internal/uiassets/embedded_dist/.vite/licenses.json", "utf8"));
 const webLicenseSources = {
+  "@ant-design/icons-svg@4.4.2": ["ant-design-icons-svg.txt", "https://github.com/ant-design/ant-design-icons/blob/038764e4e46499212751a452704f64231fa756ba/LICENSE"],
+  "bezier-js@6.1.4": ["bezier-js.txt", "https://github.com/Pomax/bezierjs/blob/a41f3e08e9724c9973eca0eb5c1304120e72fc70/README.md#license"],
+  "format@0.2.2": ["format.txt", "https://github.com/samsonjs/format/blob/4f898096759776b7c84fa7a25b13c923dadfe46e/Readme.md#license"],
   "remark-math@6.0.0": ["remark-math.txt", "https://github.com/remarkjs/remark-math/blob/6.0.0/license"],
   "rehype-katex@7.0.1": ["remark-math.txt", "https://github.com/remarkjs/remark-math/blob/rehype-katex%407.0.1/license"],
   "is-mobile@5.0.0": ["is-mobile.txt", "https://github.com/juliangruber/is-mobile/blob/v5.0.0/README.md#license"],

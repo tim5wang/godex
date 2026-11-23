@@ -94,7 +94,7 @@ python3 scripts/measure_local_startup.py "$dist_dir/godex-v1.6.0-mac-apple/godex
 
 `github.com/tim5wang/godex/react` 提供 Caller、工具注册、事件、取消和 JSON v1 快照。外部计算器在临时 Go module 中用公开路径测试成功，包括完成工具批次后取消并恢复。依赖闭包只有 Go 标准库、`react` 及 GoDex 的共享 loop、模型上下文和消息契约三个内部包。macOS arm64 剥离调试信息后的示例为 2,623,570 字节。现有 GoDex 客户端经适配使用同一个 loop，延续产品的事件与持久化契约。
 
-`make verify` 通过 Go 测试、静态检查、文档构建、Web 测试及路由体积门禁。发布包通过本机空状态启动、自身节点发现、代理元数据和文件列表冒烟。`make release` 的四个平台包通过校验。GoDex 采用 MIT 许可证。归档同时校验 `LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。声明从对应平台的实际 Go 依赖和 Vite 构建输出生成，并引用锁定版本的上游原文补齐 FlowGram、Remark、Victory 等 npm 包的缺项。剩余原文缺项为 `agent-local-voice-engine`、`min-tui`、`@ant-design/icons-svg`、`bezier-js` 和 `format`。独立 `react` 包只使用 GoDex 及标准库，自身许可证和 Go 许可证均已提供。
+`make verify` 通过 Go 测试、静态检查、文档构建、Web 测试及路由体积门禁。发布包通过本机空状态启动、自身节点发现、代理元数据和文件列表冒烟。`make release` 的四个平台包通过校验。GoDex 采用 MIT 许可证。归档同时校验 `LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。声明从对应平台的实际 Go 依赖和 Vite 构建输出生成。npm 包缺项按锁定版本补齐，`bezier-js` 保留作者和上游 MIT 声明并附 SPDX 标准条款，`format` 保留锁定版本的版权行和作者链接的 MIT 条款。Go 依赖缺项为 `agent-local-voice-engine` 和 `min-tui`。独立 `react` 包已提供 GoDex 和 Go 许可证。
 
 | 平台 | GoDex 二进制字节 | 较 A03 增幅 |
 | --- | ---: | ---: |
@@ -385,7 +385,9 @@ trial=(-desktop-db "$scratch_dir/work-contexts.sqlite" -tenant "$tenant_id" -own
 
 `TestWorkContextHTTPFactCutover` 验证 HTTP 创建、确认、候选注意事项、召回、重启和回退。测试核对 export 与读取的版本，故意移走投影后确认读写都报错，并验证 owner、租户及另一桌面隔离。另以独立 `godex serve` 与迁移命令进程在空目录完成带认证的创建、审阅、召回、导出、重启和回退，重启及回退后的事实版本一致。
 
-试点保留冻结备份和审阅回执。原桌面事件时间线仅含旧事件及回退标记，试点写入回执保存在 gmem。Dream、自动采集、个人记忆提案、跨事实替代和批量核实在本次试点暂停。正式桌面启用有待签收和回退保留窗口，个人与会话的长期记忆尚未切写。
+候选可以引用本桌面中范围、主语和谓词一致的旧事实。确认候选时，gmem 同事务写入新确认版本和旧事实的替代版本，记录共用的 `batch_id`。重复提交旧版本返回冲突。回执可通过 `cutover audit` 以原试点参数导出，回退后仍可用冻结备份对账。测试覆盖跨桌面拒绝、批次中第二项失败时撤销第一项、召回、重启及回退后再次导出。
+
+试点保留冻结备份和审阅回执。原桌面事件时间线记录旧事件及回退标记，试点写入回执保存在 gmem。Dream、自动采集、个人记忆提案和批量核实在本次试点暂停。正式桌面启用有待签收和回退保留窗口，个人与会话的长期记忆仍走旧权威。
 
 ```sh
 go test -tags=gmem_probe ./internal/services/memorymigration ./internal/runtime/httpapi \

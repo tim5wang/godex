@@ -1,10 +1,18 @@
 export const zhCoreExtraMessages = {
     memory: {
       eyebrow: "Memory 2.0",
-      pageTitle: "长期记忆与候选收件箱",
-      pageSubtitle: "审阅长期记忆、处理自动捕获的候选项、查看抑制记录，并预览未来对话会注入的分层记忆上下文。",
+      pageTitle: "记忆",
+      pageSubtitle: "管理个人长期记忆与候选。实例级记忆可从「全局记忆」查看。",
       authError: "Bearer token 缺失或无效，请到设置页配置。",
       unspecifiedSource: "未注明来源",
+      global: {
+        title: "全局记忆",
+        description: "本机操作者可只读查看实例级长期记忆。工作桌面事实请在对应桌面的「知识与回忆」查看。",
+        search: "搜索全局记忆",
+        resultCount: "全局记忆（{count} 条）",
+        unavailable: "全局记忆仅本机操作者可查看，或暂时无法读取。",
+        empty: "没有匹配的全局记忆",
+      },
       stats: {
         durable: "长期记忆",
         candidates: "候选项",
@@ -179,7 +187,8 @@ export const zhCoreExtraMessages = {
       },
       board: {
         candidatesTitle: "候选收件箱",
-        durableTitle: "长期记忆",
+        durableTitle: "个人长期记忆",
+        personalSubtitle: "管理当前账号已保存的长期记忆。",
         blockedTitle: "屏蔽与归档",
         blockedSubtitle: "已忽略的建议与被归档的记忆。归档的记忆不再进入召回和上下文。",
         batchAccept: "采纳选中项（{count}）",

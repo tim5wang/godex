@@ -1,5 +1,6 @@
 import { useMemo, useState, type Key, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import {
   Alert,
   App as AntApp,
@@ -42,7 +43,7 @@ import {
   forgetMemory,
   getMeta,
   listMemory,
-  listLegacyMemory,
+  listGlobalMemory,
   listMemoryAudit,
   listMemoryCandidates,
   listMemorySuppressions,
@@ -83,8 +84,9 @@ export function MemoryPage() {
   const { t } = useI18n();
   const token = useSettingsStore((state) => state.token);
   const nodeID = useNodeContextStore((state) => state.nodeID);
-  const [legacyOpen, setLegacyOpen] = useState(false);
-  const [legacySearch, setLegacySearch] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const globalOpen = searchParams.get("scope") === "global";
+  const [globalSearch, setGlobalSearch] = useState("");
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [memoryType, setMemoryType] = useState<MemoryType | "">("");
@@ -135,10 +137,10 @@ export function MemoryPage() {
     queryFn: async () => previewMemoryContext(token || null, previewQuery),
   });
 
-  const legacyQuery = useQuery({
-    queryKey: ["memory-legacy", token, nodeID, legacySearch],
-    enabled: canReachMemory && legacyOpen,
-    queryFn: () => listLegacyMemory(token || null, legacySearch),
+  const globalQuery = useQuery({
+    queryKey: ["memory-global", token, nodeID, globalSearch],
+    enabled: canReachMemory && globalOpen,
+    queryFn: () => listGlobalMemory(token || null, globalSearch),
     retry: false,
   });
 
@@ -147,6 +149,7 @@ export function MemoryPage() {
   const candidates = Array.isArray(candidatesQuery.data) ? candidatesQuery.data : [];
   const suppressions = Array.isArray(suppressionsQuery.data) ? suppressionsQuery.data : [];
   const auditEntries = Array.isArray(auditQuery.data) ? auditQuery.data : [];
+  const globalRecords = globalQuery.data ?? [];
   const contextLayers: MemoryContextLayers = {
     identity: Array.isArray(contextQuery.data?.identity) ? contextQuery.data.identity : [],
     core: Array.isArray(contextQuery.data?.core) ? contextQuery.data.core : [],
@@ -165,6 +168,7 @@ export function MemoryPage() {
       queryClient.invalidateQueries({ queryKey: ["memory-suppressions", token] }),
       queryClient.invalidateQueries({ queryKey: ["memory-audit", token] }),
       queryClient.invalidateQueries({ queryKey: ["memory-context", token] }),
+      queryClient.invalidateQueries({ queryKey: ["memory-global", token, nodeID] }),
     ]);
   };
 
@@ -357,6 +361,16 @@ export function MemoryPage() {
     setDrawerOpen(true);
   };
 
+  const showGlobalMemory = (open: boolean) => {
+    const next = new URLSearchParams(searchParams);
+    if (open) {
+      next.set("scope", "global");
+    } else {
+      next.delete("scope");
+    }
+    setSearchParams(next, { replace: !open });
+  };
+
   if (authRequired && !token) {
     return (
       <div className="page-pad">
@@ -375,7 +389,7 @@ export function MemoryPage() {
       <div className="page-action-row">
         <Space wrap>
           <Button icon={<ReloadOutlined />} onClick={() => void refreshAll()}>Refresh</Button>
-          <Button onClick={() => setLegacyOpen(true)}>{t("workDesktop.legacyMemory")}</Button>
+          <Button icon={<DatabaseOutlined />} onClick={() => showGlobalMemory(true)}>{t("memory.global.title")}</Button>
           <Button icon={<FileSearchOutlined />} loading={digestMutation.isPending} onClick={() => digestMutation.mutate()}>Digest</Button>
           <Button loading={mineMutation.isPending} onClick={() => mineMutation.mutate()}>{t("memory.actions.mineProjectDocs")}</Button>
           <Button loading={milestonesMutation.isPending} onClick={() => milestonesMutation.mutate()}>{t("memory.board.archiveMilestones")}</Button>
@@ -430,7 +444,7 @@ export function MemoryPage() {
 
         <MemoryColumn
           title={t("memory.board.durableTitle")}
-          subtitle="已采纳的长期记忆，可切换到核心或归档"
+          subtitle={t("memory.board.personalSubtitle")}
           count={memories.length}
           selectedKeys={selectedDurable}
           onSelect={setSelectedDurable}
@@ -549,12 +563,22 @@ export function MemoryPage() {
       <Drawer title={viewing?.title} width={720} open={!!viewing} onClose={() => setViewing(null)} destroyOnHidden>
         {viewing ? <MemoryViewer item={viewing} /> : null}
       </Drawer>
-      <Drawer title={t("workDesktop.legacyMemory")} width={720} open={legacyOpen} onClose={() => setLegacyOpen(false)}>
-        <Alert type="info" title={t("workDesktop.legacyMemoryHint")} style={{ marginBottom: 12 }} />
-        <Input.Search allowClear value={legacySearch} onChange={(event) => setLegacySearch(event.target.value)} style={{ marginBottom: 12 }} />
-        {legacyQuery.isError && <Alert type="warning" title={t("workDesktop.legacyMemoryUnavailable")} />}
+      <Drawer
+        title={globalQuery.isSuccess ? t("memory.global.resultCount", { count: globalRecords.length }) : t("memory.global.title")}
+        width={720}
+        open={globalOpen}
+        onClose={() => showGlobalMemory(false)}
+      >
+        <Alert type="info" title={t("memory.global.description")} style={{ marginBottom: 12 }} />
+        <Input.Search allowClear value={globalSearch} onChange={(event) => setGlobalSearch(event.target.value)} placeholder={t("memory.global.search")} loading={globalQuery.isFetching} style={{ marginBottom: 12 }} />
+        {globalQuery.isError && <Alert type="warning" title={t("memory.global.unavailable")} />}
+        {globalQuery.isSuccess && globalRecords.length === 0 && <Empty description={t("memory.global.empty")} />}
         <Space orientation="vertical" style={{ width: "100%" }}>
-          {legacyQuery.data?.map((record) => <Card size="small" key={record.id} title={record.title} extra={<Button size="small" onClick={() => setViewing(record)}>{t("workDesktop.expand")}</Button>}><Typography.Text type="secondary">{record.summary}</Typography.Text></Card>)}
+          {globalRecords.map((record) => (
+            <Card size="small" key={record.id} title={record.title} extra={<Button size="small" onClick={() => setViewing(record)}>{t("workDesktop.expand")}</Button>}>
+              <Typography.Text type="secondary">{record.summary}</Typography.Text>
+            </Card>
+          ))}
         </Space>
       </Drawer>
       <Drawer title="Memory audit" width={920} open={!!viewingAudit} onClose={() => setViewingAudit(null)} destroyOnHidden>

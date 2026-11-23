@@ -123,7 +123,7 @@ export function listMemoryCandidates(token: string | null) {
   return request<MemoryCandidate[]>("/memory/candidates", { method: "GET" }, token);
 }
 
-export function listLegacyMemory(token: string | null, query = "") {
+export function listGlobalMemory(token: string | null, query = "") {
   return request<MemoryRecord[]>(`/memory/legacy?q=${encodeURIComponent(query)}`, { method: "GET" }, token);
 }
 

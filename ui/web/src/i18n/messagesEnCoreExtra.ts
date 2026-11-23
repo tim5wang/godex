@@ -1,10 +1,18 @@
 export const enCoreExtraMessages = {
     memory: {
       eyebrow: "Memory 2.0",
-      pageTitle: "Durable memory and candidate inbox",
-      pageSubtitle: "Review long-lived memory, triage auto-captured candidates, inspect suppressions, and preview the layered memory context used in future turns.",
+      pageTitle: "Memory",
+      pageSubtitle: "Manage personal memories and candidates. Open Global memory to browse instance-wide records.",
       authError: "Missing or invalid bearer token. Open Settings to configure it.",
       unspecifiedSource: "unspecified",
+      global: {
+        title: "Global memory",
+        description: "The local operator can browse instance-wide memories in read-only mode. Find desktop facts under Knowledge & recall in the relevant work desktop.",
+        search: "Search global memory",
+        resultCount: "Global memory ({count})",
+        unavailable: "Global memory is restricted to the local operator or is currently unavailable.",
+        empty: "No global memories matched",
+      },
       stats: {
         durable: "Durable",
         candidates: "Candidates",
@@ -176,7 +184,8 @@ export const enCoreExtraMessages = {
       },
       board: {
         candidatesTitle: "Candidate inbox",
-        durableTitle: "Durable memory",
+        durableTitle: "Personal memory",
+        personalSubtitle: "Manage long-term memories saved for your account.",
         blockedTitle: "Blocked & archived",
         blockedSubtitle: "Dismissed suggestions and archived memories. Archived memories no longer enter recall or context.",
         batchAccept: "Accept selected ({count})",

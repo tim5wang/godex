@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // FactAuthority is called under the source database's cutover fence. An
@@ -14,7 +15,13 @@ import (
 type FactAuthority interface {
 	Facts(context.Context, FactCutover, []Fact) ([]Fact, error)
 	Change(context.Context, FactCutover, []Fact, func(map[string]Fact) ([]Fact, error)) ([]Fact, error)
+	Capture(context.Context, FactCutover, []Fact, string, CaptureChanges) (ExtractionResult, bool, error)
+	Verify(context.Context, FactCutover, []Fact, func(map[string]Fact, time.Time) (MemoryVerificationRecord, error)) (MemoryVerificationRecord, error)
+	Verifications(context.Context, FactCutover) ([]MemoryVerificationRecord, error)
 }
+
+// A nil CaptureChanges callback reads a previously committed extraction only.
+type CaptureChanges func(facts map[string]Fact, keys map[string]string, at time.Time) (changes []Fact, newKeys map[string]string, result ExtractionResult, err error)
 
 type scopedFactAuthority struct {
 	tenant, owner, desktop, operation string
@@ -41,14 +48,22 @@ func (s *Store) targetFacts(ctx context.Context, scope Scope, id, operation stri
 }
 
 func (s *Store) useTargetFacts(ctx context.Context, scope Scope, id, operation string, editable bool, use func(FactAuthority, FactCutover, []Fact) error) error {
-	tenant, owner := scopeArgs(scope)
-	a := s.factAuthority
-	if a == nil || a.tenant != tenant || a.owner != owner || a.desktop != id || a.operation != operation {
+	a := s.authorityFor(scope, id, operation)
+	if a == nil {
 		return fmt.Errorf("%w: desktop fact cutover requires the configured authority", ErrConflict)
 	}
 	return s.useFactCutover(ctx, scope, id, operation, editable, func(c FactCutover, baseline []Fact) error {
-		return use(a.target, c, baseline)
+		return use(a, c, baseline)
 	})
+}
+
+func (s *Store) authorityFor(scope Scope, id, operation string) FactAuthority {
+	tenant, owner := scopeArgs(scope)
+	a := s.factAuthority
+	if a == nil || a.tenant != tenant || a.owner != owner || a.desktop != id || a.operation != operation {
+		return nil
+	}
+	return a.target
 }
 
 func (s *Store) changeTargetFacts(ctx context.Context, scope Scope, id, operation string, change func(map[string]Fact) ([]Fact, error)) ([]Fact, error) {

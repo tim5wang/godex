@@ -201,7 +201,14 @@ func (s *Store) useFactCutover(ctx context.Context, scope Scope, id, operation s
 	})
 }
 
-func (s *Store) RollbackFactCutover(ctx context.Context, scope Scope, id, operation string, project func(FactCutover, []Fact) ([]Fact, error)) (FactCutover, error) {
+type FactRollback struct {
+	Facts           []Fact
+	ObservationKeys map[string]string
+	Extractions     map[string]ExtractionResult
+	Verifications   []MemoryVerificationRecord
+}
+
+func (s *Store) RollbackFactCutover(ctx context.Context, scope Scope, id, operation string, project func(FactCutover, []Fact) (FactRollback, error)) (FactCutover, error) {
 	tenant, owner := scopeArgs(scope)
 	var receipt FactCutover
 	err := s.withFactCutover(ctx, scope, id, operation, func(tx *sql.Tx, c FactCutover, baseline []Fact) error {
@@ -216,7 +223,7 @@ func (s *Store) RollbackFactCutover(ctx context.Context, scope Scope, id, operat
 		for _, f := range baseline {
 			prior[f.ID] = f
 		}
-		for _, f := range changes {
+		for _, f := range changes.Facts {
 			before := prior[f.ID]
 			if f.ContextID != id || f.Version <= before.Version {
 				return ErrConflict
@@ -247,6 +254,14 @@ func (s *Store) RollbackFactCutover(ctx context.Context, scope Scope, id, operat
 			}
 			prior[f.ID] = f
 		}
+		if err := restoreCaptureState(ctx, tx, tenant, owner, id, prior, changes); err != nil {
+			return err
+		}
+		for _, record := range changes.Verifications {
+			if err := persistVerificationRecord(ctx, tx, tenant, id, record); err != nil {
+				return err
+			}
+		}
 		if err := recordEventTx(ctx, tx, tenant, id, "fact_cutover_rollback", "恢复 GoDex 事实存储", "store",
 			"fact_cutover_rollback:"+operation, nowRFC3339()); err != nil {
 			return err
@@ -265,39 +280,47 @@ func (s *Store) RollbackFactCutover(ctx context.Context, scope Scope, id, operat
 }
 
 func (s *Store) withFactCutover(ctx context.Context, scope Scope, id, operation string, use func(*sql.Tx, FactCutover, []Fact) error) error {
-	tenant, owner := scopeArgs(scope)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	// Acquire the cross-process SQLite writer lock before checking the phase.
-	if _, err := tx.ExecContext(ctx, `UPDATE wc_fact_cutovers SET phase=phase
-		WHERE id=? AND tenant_id=? AND owner_id=? AND context_id=? AND phase='gmem'`, operation, tenant, owner, id); err != nil {
-		return err
-	}
-	c, err := readFactCutover(ctx, tx, scope, id, operation)
+	c, facts, err := lockedFactCutover(ctx, tx, scope, id, operation)
 	if err != nil {
 		return err
-	}
-	if c.Phase != FactCutoverGmem {
-		return ErrConflict
-	}
-	facts, err := listFactsFrom(ctx, tx, tenant, id)
-	if err != nil {
-		return err
-	}
-	digest, err := factSourceHash(facts)
-	if err != nil {
-		return err
-	}
-	if digest != c.SourceHash {
-		return ErrConflict
 	}
 	if err := use(tx, c, facts); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func lockedFactCutover(ctx context.Context, tx *sql.Tx, scope Scope, id, operation string) (FactCutover, []Fact, error) {
+	tenant, owner := scopeArgs(scope)
+	// Acquire the cross-process SQLite writer lock before checking the phase.
+	if _, err := tx.ExecContext(ctx, `UPDATE wc_fact_cutovers SET phase=phase
+		WHERE id=? AND tenant_id=? AND owner_id=? AND context_id=? AND phase='gmem'`, operation, tenant, owner, id); err != nil {
+		return FactCutover{}, nil, err
+	}
+	c, err := readFactCutover(ctx, tx, scope, id, operation)
+	if err != nil {
+		return FactCutover{}, nil, err
+	}
+	if c.Phase != FactCutoverGmem {
+		return FactCutover{}, nil, ErrConflict
+	}
+	facts, err := listFactsFrom(ctx, tx, tenant, id)
+	if err != nil {
+		return FactCutover{}, nil, err
+	}
+	digest, err := factSourceHash(facts)
+	if err != nil {
+		return FactCutover{}, nil, err
+	}
+	if digest != c.SourceHash {
+		return FactCutover{}, nil, ErrConflict
+	}
+	return c, facts, nil
 }
 
 // ValidateCutoverFact accepts a projectable legacy fact with inspectable

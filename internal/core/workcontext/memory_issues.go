@@ -93,6 +93,12 @@ func (s *Store) MemoryIssues(ctx context.Context, scope Scope, id string) ([]Mem
 }
 
 func memoryIssuesTx(ctx context.Context, tx *sql.Tx, tenant, id string) ([]MemoryIssue, error) {
+	return memoryIssuesWithFacts(ctx, tx, tenant, id, func(key string) (Fact, error) {
+		return getFactTx(ctx, tx, tenant, id, key)
+	})
+}
+
+func memoryIssuesWithFacts(ctx context.Context, tx *sql.Tx, tenant, id string, load func(string) (Fact, error)) ([]MemoryIssue, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id,evidence_json,created_at FROM wc_memory_issues WHERE tenant_id=? AND context_id=? AND status='open' ORDER BY created_at,id`, tenant, id)
 	if err != nil {
 		return nil, err
@@ -121,7 +127,7 @@ func memoryIssuesTx(ctx context.Context, tx *sql.Tx, tenant, id string) ([]Memor
 		issue := MemoryIssue{ID: r.id, CreatedAt: r.created, issueIDs: []string{r.id}, before: map[string]Fact{}}
 		valid := true
 		for _, before := range e.Before {
-			f, e2 := getFactTx(ctx, tx, tenant, id, before.ID)
+			f, e2 := load(before.ID)
 			if e2 != nil || f.Version != e.Versions[before.ID] || retiredDreamFact(f) {
 				valid = false
 				break

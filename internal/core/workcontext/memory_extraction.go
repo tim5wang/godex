@@ -72,10 +72,21 @@ func (s *Store) CreateObservation(ctx context.Context, scope Scope, id string, i
 	if _, err = requireEditableContextTx(ctx, tx, tenant, owner, id); err != nil {
 		return Fact{}, false, err
 	}
-	if err := requireLegacyFacts(ctx, tx, tenant, owner, id); err != nil {
+	target, operation, err := s.factWriteAuthority(ctx, tx, scope, id)
+	if err != nil {
 		return Fact{}, false, err
 	}
-	f, added, err := addObservationTx(ctx, tx, tenant, owner, id, input, "candidate")
+	var f Fact
+	var added bool
+	if target == nil {
+		f, added, err = addObservationTx(ctx, tx, tenant, owner, id, input, "candidate")
+	} else {
+		_, _, err = captureInTx(ctx, tx, scope, id, operation, target, "", func(observe observeFact) (ExtractionResult, error) {
+			var err error
+			f, added, err = observe(input, "candidate")
+			return ExtractionResult{}, err
+		})
+	}
 	if err == nil {
 		err = tx.Commit()
 	}
@@ -129,7 +140,7 @@ func addObservationTx(ctx context.Context, tx *sql.Tx, tenant, owner, id string,
 	added := factID == ""
 	var f Fact
 	if added {
-		f = Fact{ID: newID(), ContextID: id, Title: strings.TrimSpace(input.Title), Content: strings.TrimSpace(input.Content), Kind: input.Kind, Scope: input.Scope, Subject: input.Subject, Predicate: input.Predicate, Source: input.Source, SourceExcerpt: input.SourceExcerpt, SourceRevision: input.SourceRevision, ObservedAt: input.ObservedAt, ValidUntil: input.ValidUntil, Provenance: "derived", Status: status, Version: 1, CreatedAt: nowRFC3339()}
+		f = newObservationFact(id, input, status, nowRFC3339())
 		if err = insertFactTx(ctx, tx, tenant, owner, f); err != nil {
 			return f, false, err
 		}
@@ -146,6 +157,13 @@ func addObservationTx(ctx context.Context, tx *sql.Tx, tenant, owner, id string,
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO wc_observation_keys VALUES(?,?,?,?)`, tenant, id, key, factID)
 	return f, added, err
+}
+
+func newObservationFact(id string, input FactInput, status, createdAt string) Fact {
+	return Fact{ID: newID(), ContextID: id, Title: strings.TrimSpace(input.Title), Content: strings.TrimSpace(input.Content),
+		Kind: input.Kind, Scope: input.Scope, Subject: input.Subject, Predicate: input.Predicate, Source: input.Source,
+		SourceExcerpt: input.SourceExcerpt, SourceRevision: input.SourceRevision, ObservedAt: input.ObservedAt,
+		ValidUntil: input.ValidUntil, Provenance: "derived", Status: status, Version: 1, CreatedAt: createdAt}
 }
 
 // EnqueueMemoryExtraction persists a bounded delta. Unchanged source content
@@ -180,7 +198,7 @@ func (s *Store) EnqueueMemoryExtraction(ctx context.Context, scope Scope, job Ex
 	if _, err = requireEditableContextTx(ctx, tx, tenant, owner, job.ContextID); err != nil {
 		return false, err
 	}
-	if err := requireLegacyFacts(ctx, tx, tenant, owner, job.ContextID); err != nil {
+	if _, _, err := s.factWriteAuthority(ctx, tx, scope, job.ContextID); err != nil {
 		return false, err
 	}
 	r, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO wc_memory_extractions(id,tenant_id,owner_id,context_id,session_id,turn_id,input_hash,input_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, job.ID, tenant, owner, job.ContextID, job.SessionID, job.TurnID, job.InputHash, string(raw), nowRFC3339())
@@ -206,12 +224,17 @@ func (s *Store) ClaimMemoryExtraction(ctx context.Context, scope Scope, id strin
 	if _, err = requireEditableContextTx(ctx, tx, tenant, owner, id); err != nil {
 		return nil, err
 	}
-	if err := requireLegacyFacts(ctx, tx, tenant, owner, id); err != nil {
+	target, operation, err := s.factWriteAuthority(ctx, tx, scope, id)
+	if err != nil {
 		return nil, err
 	}
 	var raw string
 	var attempt int
-	err = tx.QueryRowContext(ctx, `SELECT input_json,attempt FROM wc_memory_extractions WHERE tenant_id=? AND owner_id=? AND context_id=? AND attempt<3 AND (status='pending' OR (status IN ('running','failed') AND lease_until<=?)) ORDER BY rowid LIMIT 1`, tenant, owner, id, dreamTime(now)).Scan(&raw, &attempt)
+	err = tx.QueryRowContext(ctx, `SELECT input_json,attempt FROM wc_memory_extractions
+		WHERE tenant_id=? AND owner_id=? AND context_id=?
+		AND (attempt<3 AND (status='pending' OR (status IN ('running','failed') AND lease_until<=?))
+			OR ? AND status='running' AND lease_until<=?)
+		ORDER BY rowid LIMIT 1`, tenant, owner, id, dreamTime(now), target != nil, dreamTime(now)).Scan(&raw, &attempt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -221,6 +244,25 @@ func (s *Store) ClaimMemoryExtraction(ctx context.Context, scope Scope, id strin
 	var job ExtractionJob
 	if err = json.Unmarshal([]byte(raw), &job); err != nil {
 		return nil, err
+	}
+	if target != nil && attempt > 0 {
+		result, found, err := captureInTx(ctx, tx, scope, id, operation, target, job.ID, nil)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			if err := completeCapturedExtraction(ctx, tx, tenant, owner, id, job.ID, result); err != nil {
+				return nil, err
+			}
+			return nil, tx.Commit()
+		}
+	}
+	if attempt >= 3 {
+		if _, err := tx.ExecContext(ctx, `UPDATE wc_memory_extractions SET status='failed',last_error='final capture lease expired',completed_at=? WHERE id=?`,
+			nowRFC3339(), job.ID); err != nil {
+			return nil, err
+		}
+		return nil, tx.Commit()
 	}
 	job.Attempt = attempt + 1
 	_, err = tx.ExecContext(ctx, `UPDATE wc_memory_extractions SET status='running',attempt=?,lease_until=? WHERE id=?`, job.Attempt, dreamTime(now.Add(90*time.Second)), job.ID)
@@ -250,14 +292,38 @@ func (s *Store) FinishMemoryExtraction(ctx context.Context, scope Scope, job Ext
 	}
 	status = "completed"
 	errorText := ""
-	if runErr == nil {
-		runErr = requireLegacyFacts(ctx, tx, tenant, owner, job.ContextID)
+	target, operation, err := s.factWriteAuthority(ctx, tx, scope, job.ContextID)
+	if err != nil {
+		return err
+	}
+	if target != nil {
+		var derive func(observeFact) (ExtractionResult, error)
+		if runErr == nil {
+			derive = func(observe observeFact) (ExtractionResult, error) {
+				err := applyExtractedObservations(job, &result, observe)
+				return result, err
+			}
+		}
+		stored, found, err := captureInTx(ctx, tx, scope, job.ContextID, operation, target, job.ID, derive)
+		if err != nil {
+			return err
+		}
+		if found {
+			if err := completeCapturedExtraction(ctx, tx, tenant, owner, job.ContextID, job.ID, stored); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}
+	} else if runErr == nil {
+		if err := applyExtractedObservations(job, &result, func(input FactInput, status string) (Fact, bool, error) {
+			return addObservationTx(ctx, tx, tenant, owner, job.ContextID, input, status)
+		}); err != nil {
+			return err
+		}
 	}
 	if runErr != nil {
 		status = "failed"
 		errorText = textutil.TruncateRunes(runErr.Error(), 800)
-	} else if err = applyExtractedObservations(ctx, tx, tenant, owner, job, &result); err != nil {
-		return err
 	}
 	raw, _ := json.Marshal(result)
 	_, err = tx.ExecContext(ctx, `UPDATE wc_memory_extractions SET status=?,result_json=?,last_error=?,completed_at=?,lease_until=? WHERE id=?`, status, string(raw), errorText, nowRFC3339(), dreamTime(time.Now().UTC().Add(time.Minute)), job.ID)
@@ -266,7 +332,7 @@ func (s *Store) FinishMemoryExtraction(ctx context.Context, scope Scope, job Ext
 	}
 	return tx.Commit()
 }
-func applyExtractedObservations(ctx context.Context, tx *sql.Tx, tenant, owner string, job ExtractionJob, result *ExtractionResult) error {
+func applyExtractedObservations(job ExtractionJob, result *ExtractionResult, observe observeFact) error {
 	if len(result.Observations) > 6 {
 		return fmt.Errorf("%w: at most 6 extracted observations", ErrInvalid)
 	}
@@ -282,7 +348,7 @@ func applyExtractedObservations(ctx context.Context, tx *sql.Tx, tenant, owner s
 		if err != nil {
 			return err
 		}
-		f, added, err := addObservationTx(ctx, tx, tenant, owner, job.ContextID, input, "observed")
+		f, added, err := observe(input, "observed")
 		if err != nil {
 			return err
 		}
@@ -318,11 +384,18 @@ func extractionFactInput(job ExtractionJob, o ExtractedObservation, sources map[
 }
 
 func (s *Store) PendingExtractionTargets(ctx context.Context, now time.Time) ([]DreamTarget, error) {
+	var pilot string
+	if s.factAuthority != nil {
+		pilot = s.factAuthority.operation
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT x.tenant_id,x.owner_id,x.context_id
 		FROM wc_memory_extractions x JOIN wc_contexts c ON c.tenant_id=x.tenant_id AND c.id=x.context_id
-		WHERE c.status<>'archived' AND x.attempt<3 AND (x.status='pending' OR (x.status IN ('running','failed') AND x.lease_until<=?))
-		AND NOT EXISTS (SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase<>'legacy')
-		LIMIT 2`, dreamTime(now))
+		WHERE c.status<>'archived' AND
+		(x.attempt<3 AND (x.status='pending' OR (x.status IN ('running','failed') AND x.lease_until<=?))
+		 OR x.status='running' AND x.lease_until<=? AND EXISTS
+			(SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase='gmem' AND f.id=?))
+		AND NOT EXISTS (SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase<>'legacy' AND (f.phase<>'gmem' OR f.id<>?))
+		LIMIT 2`, dreamTime(now), dreamTime(now), pilot, pilot)
 	if err != nil {
 		return nil, err
 	}

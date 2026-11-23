@@ -110,6 +110,9 @@ func (t cutoverTrial) change(ctx context.Context, ports store.Ports, c workconte
 			return err
 		}
 		before := facts[input.After.ID]
+		if before.ID == "" && input.After.Status != "candidate" {
+			return fmt.Errorf("%w: new CLI facts start as candidates", workcontext.ErrInvalid)
+		}
 		if input.After.SupersedesID != before.SupersedesID ||
 			(input.After.Status == "confirmed" && input.After.SupersedesID != "") {
 			return fmt.Errorf("%w: use the desktop fact editor to coordinate a replacement", workcontext.ErrConflict)
@@ -171,8 +174,10 @@ func (t cutoverTrial) nextFact(after, before workcontext.Fact, at time.Time) (wo
 	if after.ContextID != "" && after.ContextID != t.desktop {
 		return workcontext.Fact{}, workcontext.ErrInvalid
 	}
-	if before.ID == "" && after.Status != "candidate" {
-		return workcontext.Fact{}, errors.New("new rehearsal facts start as candidates")
+	verifiedReplacement := after.Status == "confirmed" && after.SupersedesID != "" && after.Provenance == "system_query" &&
+		strings.HasPrefix(after.Source, "verification://")
+	if before.ID == "" && after.Status != "candidate" && after.Status != "observed" && !verifiedReplacement {
+		return workcontext.Fact{}, fmt.Errorf("%w: a new fact requires review", workcontext.ErrInvalid)
 	}
 	if (before.ID != "" && after.SupersedesID != before.SupersedesID) || after.MemoryCandidateID != before.MemoryCandidateID {
 		return workcontext.Fact{}, errors.New("cross-record associations require coordinated projection")
@@ -192,8 +197,8 @@ func (t cutoverTrial) nextFact(after, before workcontext.Fact, at time.Time) (wo
 
 func (t cutoverTrial) rollback(ctx context.Context) (workcontext.FactCutover, error) {
 	return t.store.RollbackFactCutover(ctx, t.scope, t.desktop, t.operation,
-		func(c workcontext.FactCutover, baseline []workcontext.Fact) ([]workcontext.Fact, error) {
-			var projected []workcontext.Fact
+		func(c workcontext.FactCutover, baseline []workcontext.Fact) (workcontext.FactRollback, error) {
+			var projected workcontext.FactRollback
 			err := t.useTarget(ctx, c, func(ports store.Ports) error {
 				return ports.Store.Tx(ctx, func(ctx context.Context, tx store.Store) error {
 					_, facts, _, err := t.replayJournal(ctx, tx, c, baseline)
@@ -206,19 +211,25 @@ func (t cutoverTrial) rollback(ctx context.Context) (workcontext.FactCutover, er
 						}
 					}
 					for _, f := range facts {
-						projected = append(projected, f)
+						projected.Facts = append(projected.Facts, f)
 					}
-					slices.SortFunc(projected, func(a, b workcontext.Fact) int { return strings.Compare(a.ID, b.ID) })
-					return nil
+					slices.SortFunc(projected.Facts, func(a, b workcontext.Fact) int { return strings.Compare(a.ID, b.ID) })
+					state, err := t.readCaptureState(ctx, tx)
+					projected.ObservationKeys, projected.Extractions = state.Keys, state.Extractions
+					if err != nil {
+						return err
+					}
+					projected.Verifications, err = t.readVerifications(ctx, tx)
+					return err
 				})
 			})
 			var issue *coordinationIssue
 			if errors.As(err, &issue) {
 				data, encodeErr := encodeCutoverJSON(issue)
 				if encodeErr != nil {
-					return nil, errors.Join(err, encodeErr)
+					return workcontext.FactRollback{}, errors.Join(err, encodeErr)
 				}
-				return nil, errors.Join(err, publishCutoverJSON(t.directory, "coordination-"+hash(data)+".json", issue))
+				return workcontext.FactRollback{}, errors.Join(err, publishCutoverJSON(t.directory, "coordination-"+hash(data)+".json", issue))
 			}
 			return projected, err
 		})

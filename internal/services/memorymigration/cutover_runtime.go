@@ -99,31 +99,42 @@ func (t cutoverTrial) Change(ctx context.Context, c workcontext.FactCutover, bas
 			if err != nil || len(changes) == 0 {
 				return err
 			}
-			seen := make(map[string]bool, len(changes))
-			batchID := uuid.NewString()
-			at := time.Now().UTC()
-			for _, after := range changes {
-				if after.ID == "" || seen[after.ID] {
-					return workcontext.ErrInvalid
-				}
-				seen[after.ID] = true
-				input := factChange{ID: uuid.New(), IfVersion: after.Version - 1, After: after}
-				data, err := json.Marshal(input)
-				if err != nil {
-					return err
-				}
-				receipt, err := t.applyFactChange(ctx, ports, tx, targets, facts[after.ID], input, hash(data), batchID, at)
-				if err != nil {
-					return err
-				}
-				result = append(result, receipt.Fact)
-				journal = append(journal, "godex-g04-change:"+input.ID.String())
-			}
-			return t.writeJournalEpisode(ctx, tx, cutoverJournal, journal, at)
+			result, err = t.writeFactBatch(ctx, ports, tx, journal, facts, targets, changes, uuid.NewString(), time.Now().UTC())
+			return err
 		})
 	})
 	if err != nil {
 		return nil, err
 	}
 	return result, nil
+}
+
+func (t cutoverTrial) writeFactBatch(ctx context.Context, ports store.Ports, tx store.Store, journal []string,
+	facts map[string]workcontext.Fact, targets map[string]targetFact, changes []workcontext.Fact, batchID string, at time.Time) ([]workcontext.Fact, error) {
+	if len(changes) == 0 {
+		return nil, nil
+	}
+	result := make([]workcontext.Fact, 0, len(changes))
+	for _, after := range changes {
+		if after.ID == "" {
+			return nil, workcontext.ErrInvalid
+		}
+		input := factChange{ID: uuid.New(), IfVersion: after.Version - 1, After: after}
+		data, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		receipt, err := t.applyFactChange(ctx, ports, tx, targets, facts[after.ID], input, hash(data), batchID, at)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, receipt.Fact)
+		facts[after.ID] = receipt.Fact
+		id := "godex-g04-change:" + input.ID.String()
+		if receipt.Projection != 0 {
+			targets[MemoryID(t.key(), after.ID)] = targetFact{body: receipt.Fact.Content, episode: id, version: receipt.Projection, invalid: receipt.Invalid}
+		}
+		journal = append(journal, id)
+	}
+	return result, t.writeJournalEpisode(ctx, tx, cutoverJournal, journal, at)
 }

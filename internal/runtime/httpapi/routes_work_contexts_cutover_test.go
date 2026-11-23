@@ -210,9 +210,10 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 		t.Fatalf("export: %+v, %v", snapshot.Facts, err)
 	}
 	type auditChange struct {
-		ChangeID string           `json:"change_id"`
-		BatchID  string           `json:"batch_id"`
-		Fact     workcontext.Fact `json:"fact"`
+		ChangeID    string           `json:"change_id"`
+		BatchID     string           `json:"batch_id"`
+		EffectiveAt string           `json:"effective_at"`
+		Fact        workcontext.Fact `json:"fact"`
 	}
 	var audit struct{ Changes []auditChange }
 	if err := json.Unmarshal(migrate("audit"), &audit); err != nil || len(audit.Changes) != 5 {
@@ -220,6 +221,7 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 	}
 	confirmed, retired := audit.Changes[3], audit.Changes[4]
 	if confirmed.BatchID == "" || confirmed.BatchID != retired.BatchID ||
+		confirmed.EffectiveAt == "" || confirmed.EffectiveAt != retired.EffectiveAt ||
 		confirmed.ChangeID == retired.ChangeID || confirmed.Fact != replacement || retired.Fact != superseded {
 		t.Fatalf("expected one audit batch for the replacement: %+v %+v", confirmed, retired)
 	}

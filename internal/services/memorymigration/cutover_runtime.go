@@ -101,6 +101,7 @@ func (t cutoverTrial) Change(ctx context.Context, c workcontext.FactCutover, bas
 			}
 			seen := make(map[string]bool, len(changes))
 			batchID := uuid.NewString()
+			at := time.Now().UTC()
 			for _, after := range changes {
 				if after.ID == "" || seen[after.ID] {
 					return workcontext.ErrInvalid
@@ -111,14 +112,14 @@ func (t cutoverTrial) Change(ctx context.Context, c workcontext.FactCutover, bas
 				if err != nil {
 					return err
 				}
-				receipt, err := t.applyFactChange(ctx, ports, tx, targets, facts[after.ID], input, hash(data), batchID)
+				receipt, err := t.applyFactChange(ctx, ports, tx, targets, facts[after.ID], input, hash(data), batchID, at)
 				if err != nil {
 					return err
 				}
 				result = append(result, receipt.Fact)
 				journal = append(journal, "godex-g04-change:"+input.ID.String())
 			}
-			return t.writeJournalEpisode(ctx, tx, cutoverJournal, journal, time.Now().UTC())
+			return t.writeJournalEpisode(ctx, tx, cutoverJournal, journal, at)
 		})
 	})
 	if err != nil {

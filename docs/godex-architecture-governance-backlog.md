@@ -263,7 +263,8 @@
 - [x] GoDex 采用 MIT 许可证。四个平台归档加入 `LICENSE` 和由实际构建生成的第三方声明，两份文件均进入清单和 SHA-256 校验。
 - [x] 含许可证的候选通过四平台包体门槛。候选 `34098db556b0` 在 macOS arm64 解包后三组 p95 均达到 A03 门槛。 [P01/P02 验收](./godex-refactor-baseline.md#m4-复用与分发验收)
 - [ ] 复验最新候选的 macOS arm64 冷启动。最新候选和 A03 同机对照均出现超限。继续使用原门槛和完整冷样本。
-- [ ] 正式完整二进制分发前补齐 `agent-local-voice-engine` 与 `min-tui` 锁定版本的许可证材料。
+- [x] GoDex 归档为 `min-tui v0.5.13` 保留锁定 README 的 MIT 声明并附 SPDX 标准条款。
+- [ ] 正式完整二进制分发前补齐 `agent-local-voice-engine` 锁定版本的上游授权材料。
 - 验收 `make verify`、本机 smoke 和 `make release DIST_DIR="$(mktemp -d)"`。对 A03 记录的可比平台，二进制大小增幅超过 5% 或冷启动 p95 增幅超过 10% 要标出主要依赖或资产与去留决策，作为试行门槛。回退到上一个可发布的兼容构建。
 
 ## 7. 跨里程碑验收场景

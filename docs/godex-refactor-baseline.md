@@ -94,7 +94,7 @@ python3 scripts/measure_local_startup.py "$dist_dir/godex-v1.6.0-mac-apple/godex
 
 `github.com/tim5wang/godex/react` 提供 Caller、工具注册、事件、取消和 JSON v1 快照。外部计算器在临时 Go module 中用公开路径测试成功，包括完成工具批次后取消并恢复。依赖闭包只有 Go 标准库、`react` 及 GoDex 的共享 loop、模型上下文和消息契约三个内部包。macOS arm64 剥离调试信息后的示例为 2,623,570 字节。现有 GoDex 客户端经适配使用同一个 loop，延续产品的事件与持久化契约。
 
-`make verify` 通过 Go 测试、静态检查、文档构建、Web 测试及路由体积门禁。发布包通过本机空状态启动、自身节点发现、代理元数据和文件列表冒烟。`make release` 的四个平台包通过校验。GoDex 采用 MIT 许可证。归档同时校验 `LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。声明从对应平台的实际 Go 依赖和 Vite 构建输出生成。npm 包缺项按锁定版本补齐，`bezier-js` 保留作者和上游 MIT 声明并附 SPDX 标准条款，`format` 保留锁定版本的版权行和作者链接的 MIT 条款。Go 依赖缺项为 `agent-local-voice-engine` 和 `min-tui`。独立 `react` 包已提供 GoDex 和 Go 许可证。
+`make verify` 通过 Go 测试、静态检查、文档构建、Web 测试及路由体积门禁。发布包通过本机空状态启动、自身节点发现、代理元数据和文件列表冒烟。`make release` 的四个平台包通过校验。GoDex 采用 MIT 许可证。归档同时校验 `LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。声明从对应平台的实际 Go 依赖和 Vite 构建输出生成。npm 包缺项按锁定版本补齐，`bezier-js` 保留作者和上游 MIT 声明并附 SPDX 标准条款，`format` 保留锁定版本的版权行和作者链接的 MIT 条款。`min-tui v0.5.13` 保留锁定源码 README 的 MIT 声明并附 SPDX 标准条款。当前 Go 依赖缺项为 `agent-local-voice-engine` 的上游授权材料。独立 `react` 包已提供 GoDex 和 Go 许可证。
 
 | 平台 | GoDex 二进制字节 | 较 A03 增幅 |
 | --- | ---: | ---: |

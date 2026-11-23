@@ -50,7 +50,11 @@ for (const [directory, text] of stdVendorNotices) {
 
 function moduleNotice(name, version, directory) {
   const text = noticeText(directory);
-  if (text || name !== "github.com/spf13/afero/sftpfs") return text;
+  if (text) return text;
+  if (name === "github.com/tim5wang/min-tui" && version === "v0.5.13") {
+    return readFileSync(new URL("release-licenses/min-tui.txt", import.meta.url), "utf8").trim();
+  }
+  if (name !== "github.com/spf13/afero/sftpfs") return "";
   // This submodule's source headers name Apache-2.0, with the full
   // text at the root of the same tagged Afero source tree.
   const parent = modules.find(([module, release]) => module === "github.com/spf13/afero" && release === version);

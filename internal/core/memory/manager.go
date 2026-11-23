@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/tim5wang/godex/internal/core/scope"
-	"github.com/tim5wang/godex/internal/platform/fsutil"
 	"github.com/tim5wang/godex/internal/platform/retrieval"
 )
 
@@ -62,6 +61,7 @@ type Origin struct {
 
 // Entry is one durable memory entry.
 type Entry struct {
+	durableBody string
 	Origin      *Origin   `json:"origin,omitempty"`
 	ID          string    `json:"id"`
 	Title       string    `json:"title"`
@@ -151,11 +151,12 @@ type StoredMemory struct {
 }
 
 type Manager struct {
-	dir          string
-	scope        scope.Id
-	mu           sync.RWMutex
-	projectionMu sync.Mutex
-	projection   memorySearchProjection
+	durablePartition string
+	dir              string
+	scope            scope.Id
+	mu               sync.RWMutex
+	projectionMu     sync.Mutex
+	projection       memorySearchProjection
 
 	contentCache map[string]memoryFileCacheEntry
 	readFile     func(string) ([]byte, error)
@@ -181,15 +182,30 @@ type indexEnvelope struct {
 
 // ContextRevision cheaply invalidates per-session recall after a store write.
 func (m *Manager) ContextRevision() string {
-	info, err := m.statFile(filepath.Join(m.dir, IndexFileName))
+	rev, err := m.durableRevision()
 	if err != nil {
-		return ""
+		return "durable-unavailable"
 	}
-	revision := fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
+	if rev == "" {
+		info, err := m.statFile(filepath.Join(m.dir, IndexFileName))
+		if err != nil {
+			return ""
+		}
+		rev = fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
+	}
 	if m.originRevision != nil {
-		revision += "|" + m.originRevision()
+		rev += "|" + m.originRevision()
 	}
-	return revision
+	return rev
+}
+
+func (m *Manager) durableRevision() (string, error) {
+	target, err := m.durableAuthority()
+	if err != nil || target == nil {
+		return "", err
+	}
+	_, revision, err := target.entries()
+	return revision, err
 }
 
 // NewManager creates a new memory manager rooted at dir (unspecified scope).
@@ -286,7 +302,10 @@ func (m *Manager) BuildPromptSection() (string, error) {
 
 // Remember creates or updates one memory entry and rewrites the indexes.
 func (m *Manager) Remember(input SaveInput) (*Entry, error) {
-	unlock := m.lockMutation()
+	unlock, err := m.lockMutation()
+	if err != nil {
+		return nil, err
+	}
 	defer unlock()
 	if err := validateSaveInput(input); err != nil {
 		return nil, err
@@ -322,6 +341,8 @@ func (m *Manager) Remember(input SaveInput) (*Entry, error) {
 			existingIndex = i
 			if record, err := m.readStoredMemory(existing); err == nil {
 				before = &record
+			} else if existing.durableBody != "" {
+				return nil, err
 			}
 			entry.ID = existing.ID
 			entry.File = existing.File
@@ -370,23 +391,15 @@ func (m *Manager) Remember(input SaveInput) (*Entry, error) {
 		content = merged
 	}
 
-	path := filepath.Join(m.dir, entry.File)
-	rendered := renderMemoryFile(entry, content)
-	if err := fsutil.WriteFileAtomic(path, []byte(rendered), 0644); err != nil {
-		return nil, err
-	}
-	m.invalidateMemoryFile(entry.File)
-
 	if existingIndex >= 0 {
 		entries[existingIndex] = entry
 	} else {
 		entries = append(entries, entry)
 	}
-	if err := m.writeEntries(entries); err != nil {
+	after := StoredMemory{Entry: entry, Content: content}
+	if err := m.persistDurable(entries, []StoredMemory{after}, nil); err != nil {
 		return nil, err
 	}
-	m.syncSidecarEntry(entry)
-	after := StoredMemory{Entry: entry, Content: content}
 	if err := m.appendAudit(AuditLogEntry{
 		Action: AuditRemember,
 		Before: before,
@@ -401,7 +414,10 @@ func (m *Manager) Remember(input SaveInput) (*Entry, error) {
 
 // Update modifies one indexed memory entry while preserving its durable ID and file path.
 func (m *Manager) Update(input UpdateInput) (*Entry, error) {
-	unlock := m.lockMutation()
+	unlock, err := m.lockMutation()
+	if err != nil {
+		return nil, err
+	}
 	defer unlock()
 	if strings.TrimSpace(input.Match.Title) == "" && strings.TrimSpace(input.Match.File) == "" {
 		return nil, fmt.Errorf("missing title or file")
@@ -497,19 +513,11 @@ func (m *Manager) Update(input UpdateInput) (*Entry, error) {
 		}
 	}
 
-	path := filepath.Join(m.dir, entry.File)
-	rendered := renderMemoryFile(entry, strings.TrimSpace(input.Content))
-	if err := fsutil.WriteFileAtomic(path, []byte(rendered), 0644); err != nil {
-		return nil, err
-	}
-	m.invalidateMemoryFile(entry.File)
-
 	entries[matchIndex] = entry
-	if err := m.writeEntries(entries); err != nil {
+	after := StoredMemory{Entry: entry, Content: strings.TrimSpace(input.Content)}
+	if err := m.persistDurable(entries, []StoredMemory{after}, nil); err != nil {
 		return nil, err
 	}
-	m.syncSidecarEntry(entry)
-	after := StoredMemory{Entry: entry, Content: strings.TrimSpace(input.Content)}
 	if err := m.appendAudit(AuditLogEntry{
 		Action: AuditUpdate,
 		Before: &before,
@@ -524,7 +532,10 @@ func (m *Manager) Update(input UpdateInput) (*Entry, error) {
 
 // Forget deletes one indexed memory entry and rewrites the indexes.
 func (m *Manager) Forget(input ForgetInput) (*Entry, error) {
-	unlock := m.lockMutation()
+	unlock, err := m.lockMutation()
+	if err != nil {
+		return nil, err
+	}
 	defer unlock()
 	if strings.TrimSpace(input.Title) == "" && strings.TrimSpace(input.File) == "" {
 		return nil, fmt.Errorf("missing title or file")
@@ -554,16 +565,10 @@ func (m *Manager) Forget(input ForgetInput) (*Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Remove(filepath.Join(m.dir, entry.File)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	m.invalidateMemoryFile(entry.File)
-
 	entries = append(entries[:matchIndex], entries[matchIndex+1:]...)
-	if err := m.writeEntries(entries); err != nil {
+	if err := m.persistDurable(entries, nil, []Entry{entry}); err != nil {
 		return nil, err
 	}
-	m.deleteSidecarEntry(entry.ID)
 	if err := m.appendAudit(AuditLogEntry{
 		Action: AuditForget,
 		Before: &before,
@@ -623,6 +628,20 @@ func (m *Manager) Get(idOrTitle string) (*StoredMemory, error) {
 
 // Search lists durable memories using keyword and metadata filters.
 func (m *Manager) Search(opts SearchOptions) ([]StoredMemory, error) {
+	target, err := m.durableAuthority()
+	if err != nil {
+		return nil, err
+	}
+	if target != nil {
+		rows, err := target.records()
+		if err != nil {
+			return nil, err
+		}
+		if opts.diagnostics != nil {
+			opts.diagnostics.Cache = "gmem"
+		}
+		return m.filterProjection(opts, rows), nil
+	}
 	if results, err := m.searchProjected(opts); err == nil {
 		return results, nil
 	}
@@ -727,6 +746,16 @@ func (m *Manager) findRelevant(query string, limit int, trace *retrieval.Diagnos
 }
 
 func (m *Manager) readStoredMemory(entry Entry) (StoredMemory, error) {
+	if entry.durableBody != "" {
+		target, err := m.durableAuthority()
+		if err != nil {
+			return StoredMemory{}, err
+		}
+		if target != nil {
+			content, err := target.body(entry)
+			return StoredMemory{Entry: entry, Content: content}, err
+		}
+	}
 	record, err := m.readMemoryRecord(entry.File)
 	if err != nil {
 		return StoredMemory{}, err

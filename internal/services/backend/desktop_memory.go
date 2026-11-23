@@ -9,7 +9,6 @@ import (
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/insights"
 	"github.com/tim5wang/godex/internal/core/memory"
-	"github.com/tim5wang/godex/internal/core/scope"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/platform/logger"
@@ -91,9 +90,9 @@ func (s *Service) configureSessionMemory(session *sessionState, store *workconte
 		owner = memory.Owner{TenantID: binding.Scope.TenantID, UserID: binding.Scope.OwnerID}
 	}
 	personal := s.personalMemory(owner)
-	local := memory.NewScopedManager(s.cfg.MemoryDir, scope.Session(session.id))
+	local := memory.BoundSessionManager(s.cfg.MemoryDir, owner, session.ownerNodeID, session.id)
 	var strategy memory.Strategy // Agent builds the configured session stack.
-	key := "session:" + session.id + ":" + owner.TenantID + ":" + owner.UserID + ":" + s.cfg.MemoryDir + ":" + s.cfg.Memory.Strategy
+	key := "session:" + session.ownerNodeID + ":" + session.id + ":" + owner.TenantID + ":" + owner.UserID + ":" + s.cfg.MemoryDir + ":" + s.cfg.Memory.Strategy
 	if binding.ContextID != "" && binding.Err == nil {
 		writer := &desktopMemory{store: store, binding: binding, sessionID: session.id, personal: personal}
 		key = "desktop:" + workcontext.ScopeKey(binding.Scope) + ":" + binding.ContextID + ":" + s.cfg.MemoryDir + ":" + s.cfg.Memory.Strategy

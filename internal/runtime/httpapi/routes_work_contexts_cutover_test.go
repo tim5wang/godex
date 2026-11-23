@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tim5wang/godex/internal/core/identity"
+	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/services/backend"
 	"github.com/tim5wang/godex/internal/services/memorymigration"
@@ -160,6 +161,13 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 		call(actor, "POST", base+"/organize", map[string]bool{"force": true}, 404, nil)
 	}
 	call(alice, "POST", "/v1/work-contexts/"+other.ID+"/facts", input, 200, nil)
+	owner := memory.Owner{TenantID: scope.TenantID, UserID: scope.OwnerID}
+	personal := memory.PersonalManager(cfg.MemoryDir, owner)
+	personalOp := uuid.New()
+	if _, err := personal.CutoverDurable(ctx, personalOp); err != nil {
+		t.Fatal(err)
+	}
+	ownerCtx := memory.WithOwner(ctx, owner)
 	verifiedVersion := fact.Version
 	call(alice, "POST", base+"/facts/"+fact.ID+"/memory-candidate", nil, 200, &fact)
 	if fact.MemoryCandidateID == "" || fact.Version != verifiedVersion {
@@ -169,6 +177,10 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 	call(alice, "POST", base+"/facts/"+fact.ID+"/memory-candidate", nil, 200, &fact)
 	if fact.MemoryCandidateID != firstProposal || fact.Version != verifiedVersion {
 		t.Fatalf("proposal replay changed its reference: %+v", fact)
+	}
+	accepted, err := service.AcceptMemoryCandidate(ownerCtx, memory.AcceptCandidateInput{Fingerprint: firstProposal})
+	if err != nil || accepted.Origin == nil || accepted.Origin.FactID != fact.ID || accepted.Origin.FactVersion != verifiedVersion {
+		t.Fatalf("promotion lost its desktop origin: %+v %v", accepted, err)
 	}
 	var recalled []workcontext.Fact
 	call(alice, "GET", base+"/recall?q=cold-standby", nil, 200, &recalled)
@@ -222,6 +234,9 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 	call(alice, "GET", base+"/recall?q=cold-standby", nil, 200, &recalled)
 	if len(recalled) != 1 || recalled[0].ID != replacement.ID || recalled[0].Version != replacement.Version {
 		t.Fatalf("recall after replacement: %+v", recalled)
+	}
+	if records, err := service.ListMemory(ownerCtx, memory.SearchOptions{Query: "cold-standby", Automatic: true}); err != nil || len(records) != 0 {
+		t.Fatalf("personal recall included superseded desktop evidence: %+v %v", records, err)
 	}
 	var snapshot memorymigration.DesktopSnapshot
 	if err := json.Unmarshal(migrate("export"), &snapshot); err != nil || len(snapshot.Facts) != 2 ||
@@ -294,6 +309,12 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 	call(alice, "GET", base, nil, 200, &detail)
 	if !slices.Equal(detail.Facts, snapshot.Facts) {
 		t.Fatalf("rollback detail: %+v", detail.Facts)
+	}
+	if _, err := personal.RollbackDurable(personalOp); err != nil {
+		t.Fatal(err)
+	}
+	if record, err := personal.Get(accepted.ID); err != nil || record.Origin == nil || *record.Origin != *accepted.Origin {
+		t.Fatalf("personal rollback lost the desktop origin: %+v %v", record, err)
 	}
 	call(alice, "PATCH", base+"/facts/"+replacement.ID, workcontext.FactReview{Status: "rejected", IfVersion: replacement.Version}, 200, &replacement)
 	var retained auditReport

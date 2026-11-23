@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/tim5wang/godex/internal/platform/fsutil"
 )
 
 const AuditLogFileName = "audit.jsonl"
@@ -89,7 +87,10 @@ func (m *Manager) ListAudit(limit int) ([]AuditLogEntry, error) {
 // RestoreAudit rolls durable memory back to the before snapshot for one audit
 // entry. Passing target "after" reapplies the recorded after snapshot.
 func (m *Manager) RestoreAudit(auditID, target string) (*AuditLogEntry, error) {
-	unlock := m.lockMutation()
+	unlock, err := m.lockMutation()
+	if err != nil {
+		return nil, err
+	}
 	defer unlock()
 	auditID = strings.TrimSpace(auditID)
 	if auditID == "" {
@@ -231,16 +232,8 @@ func (m *Manager) applyAuditSnapshot(memoryID, title string, snapshot *StoredMem
 			return nil
 		}
 		entry := entries[matchIndex]
-		if err := os.Remove(filepath.Join(m.dir, entry.File)); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		m.invalidateMemoryFile(entry.File)
 		entries = append(entries[:matchIndex], entries[matchIndex+1:]...)
-		if err := m.writeEntries(entries); err != nil {
-			return err
-		}
-		m.deleteSidecarEntry(entry.ID)
-		return nil
+		return m.persistDurable(entries, nil, []Entry{entry})
 	}
 
 	restored := snapshot.Entry
@@ -250,26 +243,18 @@ func (m *Manager) applyAuditSnapshot(memoryID, title string, snapshot *StoredMem
 	if restored.File == "" {
 		restored.File = uniqueFileName(entries, slugify(restored.Title))
 	}
-	rendered := renderMemoryFile(restored, strings.TrimSpace(snapshot.Content))
-	if err := fsutil.WriteFileAtomic(filepath.Join(m.dir, restored.File), []byte(rendered), 0644); err != nil {
-		return err
-	}
-	m.invalidateMemoryFile(restored.File)
+	var removed []Entry
 	if matchIndex >= 0 {
 		old := entries[matchIndex]
 		if old.File != restored.File {
-			_ = os.Remove(filepath.Join(m.dir, old.File))
-			m.invalidateMemoryFile(old.File)
+			removed = append(removed, old)
 		}
 		entries[matchIndex] = restored
 	} else {
 		entries = append(entries, restored)
 	}
-	if err := m.writeEntries(entries); err != nil {
-		return err
-	}
-	m.syncSidecarEntry(restored)
-	return nil
+	record := StoredMemory{Entry: restored, Content: strings.TrimSpace(snapshot.Content)}
+	return m.persistDurable(entries, []StoredMemory{record}, removed)
 }
 
 func newAuditID(action AuditAction, now time.Time) string {

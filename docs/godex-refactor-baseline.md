@@ -397,7 +397,7 @@ Dream 从 gmem 获取桌面当前事实及增量变更，SQLite 保管扫描水�
 
 已核实事实可从原 HTTP 入口提案到个人收件箱。gmem 保存来源事实版本与候选指纹的关联。同一提案重试沿用指纹，接受候选时仍检查来源版本及有效性。审计保留关联，回退恢复最后一次关联。HTTP 验证覆盖提案、重试、通过本地测试 Provider 完成 Dream 以及回退后导出回执。独立的 `godex serve` 和迁移命令进程在空目录中通过带认证的提案、重试、重启、召回、回退和审计。
 
-隔离桌面保留冻结备份、gmem 回执及旧事件时间线。对真实桌面执行切换前，需要确认试点范围和回退保留期。个人和会话长期记忆已做离线导入及影子召回，运行时继续使用旧存储。
+隔离桌面保留冻结备份、gmem 回执及旧事件时间线。对真实桌面执行切换前，需要确认试点范围和回退保留期。
 
 本轮用固定的 G01 语料与改动前的 `829b157b` 配对复验。个人、会话、桌面三个入口的冻结 holdout 均过门槛，重排路径的 Recall@5、返回项精确率和无答案准确率均为 1.00，越权命中和证据错误为 0。与改动前相比，召回质量指标相同，开发集和全量集仍低于现有对照门槛。
 
@@ -405,6 +405,27 @@ Dream 从 gmem 获取桌面当前事实及增量变更，SQLite 保管扫描水�
 go test -tags=gmem_probe ./internal/services/memorymigration ./internal/runtime/httpapi \
   -run '^Test(DesktopCutover(CaptureRecovery|DreamRecovery|Rehearsal)|WorkContextHTTPFactCutover)$' -count=1
 ```
+
+### G05 个人与会话长期记忆运行时演练
+
+使用带 `gmem_probe` 的服务器及迁移工具，在隔离目录操作。个人分区按租户和用户解析。会话还要核对持久化清单的会话 ID 和 owner node。JSON 会话存储使用 `-sessions-dir`，SQLite 会话存储使用 `-sessions-db`。迁移工具只读会话身份。
+
+```sh
+go build -tags=gmem_probe -o "$scratch_dir/godex-memory-migrate" ./cmd/godex-memory-migrate
+personal=(-memory-dir "$memory_dir" -tenant "$tenant_id" -owner "$owner_id" -operation "$personal_uuid")
+session=(-memory-dir "$memory_dir" -tenant "$tenant_id" -owner "$owner_id" -operation "$session_uuid"
+  -session "$session_id" -owner-node "$owner_node_id" -sessions-dir "$sessions_dir")
+"$scratch_dir/godex-memory-migrate" durable cutover "${personal[@]}"
+"$scratch_dir/godex-memory-migrate" durable cutover "${session[@]}"
+"$scratch_dir/godex-memory-migrate" durable rollback "${session[@]}"
+"$scratch_dir/godex-memory-migrate" durable rollback "${personal[@]}"
+```
+
+切换锁住选定分区的正文写入，核对旧索引与 Markdown，验证 gmem 投影摘要一致后才启用。服务与工具通过原入口读写，正文和目录在 gmem 同事务保存。GoDex 沿用现有的召回排序、有效期、归档及来源校验。候选收件箱、抑制记录和业务审计继续使用所在分区的现有文件。正文提交与业务审计追加分属两次写入。
+
+回退根据 gmem 中的现行版本恢复原 ID、Markdown 文件名和内容，再恢复旧写入。目标文件丢失会报错。反向投影被打断时，正文继续从 gmem 读取，重试完成前暂停正文写入。操作 UUID 对应保留的 gmem 库与回退回执。切换期间须让接触该目录的进程使用认识写入锁的版本。回退前会校验冻结源的摘要，以识别旧版本或人工直接改动产生的分歧。
+
+隔离测试使用 JSON 和 SQLite 会话清单从 SessionRef 重开会话，验证跨租户、错误 owner node 和个人与会话写入隔离。测试还覆盖桌面证据进入个人记忆、归档、到期、审计恢复、目标丢失和回退中断。冻结 G01 语料的 40 个查询在个人与会话两类运行时切换前后逐条比较，召回结果、分数和来源一致。独立的 `godex serve` 与迁移命令进程通过带认证的个人记忆读写、在线切换、重启和重复回退。
 
 ## N01 跨节点会话与回放
 

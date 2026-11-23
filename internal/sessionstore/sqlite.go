@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -58,6 +59,18 @@ func (s *SQLiteStore) LoadManifest(ctx context.Context, id string) (json.RawMess
 		return nil, false, err
 	}
 	return raw(manifest), true, nil
+}
+
+// ReadSQLiteManifest reads the persisted owner binding without initializing or
+// migrating the session database.
+func ReadSQLiteManifest(ctx context.Context, path, id string) (json.RawMessage, bool, error) {
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, false, err
+	}
+	defer db.Close()
+	return (&SQLiteStore{db: db}).LoadManifest(ctx, id)
 }
 
 func (s *SQLiteStore) LoadQueue(ctx context.Context, id string) (json.RawMessage, bool, error) {

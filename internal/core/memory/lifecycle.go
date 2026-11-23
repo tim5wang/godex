@@ -8,12 +8,9 @@ package memory
 
 import (
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/tim5wang/godex/internal/platform/fsutil"
 )
 
 // referenceThrottle is the minimum age before an entry's LastReferencedAt is
@@ -35,7 +32,10 @@ func (m *Manager) Restore(input ForgetInput) (*Entry, error) {
 }
 
 func (m *Manager) setEntryStatus(input ForgetInput, status Status, action AuditAction) (*Entry, error) {
-	unlock := m.lockMutation()
+	unlock, err := m.lockMutation()
+	if err != nil {
+		return nil, err
+	}
 	defer unlock()
 	if strings.TrimSpace(input.Title) == "" && strings.TrimSpace(input.File) == "" {
 		return nil, fmt.Errorf("missing title or file")
@@ -71,23 +71,11 @@ func (m *Manager) setEntryStatus(input ForgetInput, status Status, action AuditA
 	entry.Status = normalizeStatus(status)
 	entry.UpdatedAt = time.Now().UTC()
 
-	record, err := m.readStoredMemory(entry)
-	if err != nil {
-		return nil, err
-	}
-	path := filepath.Join(m.dir, entry.File)
-	rendered := renderMemoryFile(entry, record.Content)
-	if err := fsutil.WriteFileAtomic(path, []byte(rendered), 0644); err != nil {
-		return nil, err
-	}
-	m.invalidateMemoryFile(entry.File)
-
 	entries[matchIndex] = entry
-	if err := m.writeEntries(entries); err != nil {
+	after := StoredMemory{Entry: entry, Content: before.Content}
+	if err := m.persistDurable(entries, []StoredMemory{after}, nil); err != nil {
 		return nil, err
 	}
-	m.syncSidecarEntry(entry)
-	after := StoredMemory{Entry: entry, Content: record.Content}
 	if err := m.appendAudit(AuditLogEntry{
 		Action: action,
 		Before: &before,
@@ -103,7 +91,10 @@ func (m *Manager) setEntryStatus(input ForgetInput, status Status, action AuditA
 // have not been referenced recently, then persists the change. It is
 // best-effort: recall failures never block the turn, so errors are swallowed.
 func (m *Manager) markReferenced(ids map[string]struct{}) {
-	unlock := m.lockMutation()
+	unlock, err := m.lockMutation()
+	if err != nil {
+		return
+	}
 	defer unlock()
 	if len(ids) == 0 {
 		return
@@ -113,7 +104,7 @@ func (m *Manager) markReferenced(ids map[string]struct{}) {
 	if err != nil {
 		return
 	}
-	changed := make(map[string]struct{})
+	var changed []StoredMemory
 	for i := range entries {
 		id := entries[i].ID
 		if _, ok := ids[id]; !ok {
@@ -125,33 +116,16 @@ func (m *Manager) markReferenced(ids map[string]struct{}) {
 		if !entries[i].LastReferencedAt.IsZero() && now.Sub(entries[i].LastReferencedAt) < referenceThrottle {
 			continue
 		}
-		entries[i].LastReferencedAt = now
-		changed[id] = struct{}{}
-	}
-	if len(changed) == 0 {
-		return
-	}
-	// Persist the updated index + sidecar. Also rewrite the individual memory
-	// files (the durable source of truth) so the reference timestamp survives
-	// an index rebuild; rewrite is throttled to at most once per hour per
-	// memory so it does not churn on every turn.
-	for _, entry := range entries {
-		if _, ok := changed[entry.ID]; !ok {
-			continue
-		}
-		record, err := m.readStoredMemory(entry)
+		record, err := m.readStoredMemory(entries[i])
 		if err != nil {
 			continue
 		}
-		path := filepath.Join(m.dir, entry.File)
-		if err := fsutil.WriteFileAtomic(path, []byte(renderMemoryFile(entry, record.Content)), 0644); err != nil {
-			continue
-		}
-		m.invalidateMemoryFile(entry.File)
-		m.syncSidecarEntry(entry)
+		entries[i].LastReferencedAt = now
+		record.Entry = entries[i]
+		changed = append(changed, record)
 	}
-	if err := m.writeEntries(entries); err != nil {
-		return
+	if len(changed) > 0 {
+		_ = m.persistDurable(entries, changed, nil)
 	}
 }
 

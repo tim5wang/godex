@@ -17,6 +17,9 @@ func Run(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) > 0 && args[0] == "cutover" {
 		return runCutover(ctx, args[1:], stdout)
 	}
+	if len(args) > 0 && args[0] == "durable" {
+		return runDurableCutover(ctx, args[1:], stdout)
+	}
 	flags := flag.NewFlagSet("godex-memory-migrate", flag.ContinueOnError)
 	input := flags.String("manifest", "", "path to the frozen source manifest")
 	output := flags.String("import-dir", "", "separate directory for offline gmem output")

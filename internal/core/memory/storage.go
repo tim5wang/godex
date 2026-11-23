@@ -15,10 +15,15 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/tim5wang/godex/internal/core/scope"
 	"github.com/tim5wang/godex/internal/platform/fsutil"
 )
 
 func (m *Manager) ensureStore() error {
+	target, err := m.durableAuthority()
+	if err != nil || target != nil {
+		return err
+	}
 	unlock := m.lockInitialization()
 	defer unlock()
 	if err := os.MkdirAll(m.dir, 0755); err != nil {
@@ -95,6 +100,18 @@ func (m *Manager) readLegacyEntries() ([]Entry, error) {
 }
 
 func (m *Manager) readEntries() ([]Entry, error) {
+	target, err := m.durableAuthority()
+	if err != nil {
+		return nil, err
+	}
+	if target != nil {
+		entries, _, err := target.entries()
+		return entries, err
+	}
+	return m.readMarkdownEntries()
+}
+
+func (m *Manager) readMarkdownEntries() ([]Entry, error) {
 	data, err := os.ReadFile(filepath.Join(m.dir, IndexFileName))
 	if err != nil {
 		return nil, err
@@ -134,6 +151,49 @@ func (m *Manager) writeEntries(entries []Entry) error {
 		lines = append(lines, formatIndexLine(entry))
 	}
 	return fsutil.WriteFileAtomic(filepath.Join(m.dir, EntrypointName), []byte(strings.Join(lines, "\n")), 0644)
+}
+
+// persistDurable publishes one logical edit to the durable records and index.
+// Callers hold the partition's mutation lock while planning and publishing it.
+func (m *Manager) persistDurable(entries []Entry, records []StoredMemory, removed []Entry) error {
+	target, err := m.durableAuthority()
+	if err != nil {
+		return err
+	}
+	if target != nil {
+		return target.apply(entries, records)
+	}
+	return m.persistMarkdown(entries, records, removed)
+}
+
+func (m *Manager) persistMarkdown(entries []Entry, records []StoredMemory, removed []Entry) error {
+	mode := os.FileMode(0644)
+	if kind, _, _ := scope.Parse(m.scope); kind == scope.KindPersonal {
+		mode = 0600
+	}
+	for _, record := range records {
+		path := filepath.Join(m.dir, record.File)
+		if err := fsutil.WriteFileAtomic(path, []byte(renderMemoryFile(record.Entry, record.Content)), mode); err != nil {
+			return err
+		}
+		m.invalidateMemoryFile(record.File)
+	}
+	for _, entry := range removed {
+		if err := os.Remove(filepath.Join(m.dir, entry.File)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		m.invalidateMemoryFile(entry.File)
+	}
+	if err := m.writeEntries(entries); err != nil {
+		return err
+	}
+	for _, entry := range removed {
+		m.deleteSidecarEntry(entry.ID)
+	}
+	for _, record := range records {
+		m.syncSidecarEntry(record.Entry)
+	}
+	return nil
 }
 
 func sortEntries(entries []Entry) {

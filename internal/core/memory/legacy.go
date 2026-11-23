@@ -7,16 +7,30 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/tim5wang/godex/internal/core/scope"
 	"github.com/tim5wang/godex/internal/platform/fsutil"
+	"github.com/tim5wang/godex/internal/platform/processlock"
 )
 
 var storeMutations sync.Map
 
-func (m *Manager) lockMutation() func() {
+func (m *Manager) lockMutation() (func(), error) {
 	lock, _ := storeMutations.LoadOrStore(m.dir, &sync.Mutex{})
 	mu := lock.(*sync.Mutex)
 	mu.Lock()
-	return mu.Unlock
+	kind, _, _ := scope.Parse(m.scope)
+	if kind != scope.KindPersonal && kind != scope.KindSession {
+		return mu.Unlock, nil
+	}
+	fence, err := processlock.Acquire(filepath.Join(m.dir, ".durable-write.lock"))
+	if err != nil {
+		mu.Unlock()
+		return nil, err
+	}
+	return func() {
+		_ = fence.Close()
+		mu.Unlock()
+	}, nil
 }
 
 // ImportLegacyPreferences copies only explicit user preferences for the local
@@ -26,7 +40,10 @@ func ImportLegacyPreferences(base string, owner Owner, target *Manager) error {
 	if owner.TenantID != "" || owner.UserID != "local-operator" {
 		return nil
 	}
-	unlock := target.lockMutation()
+	unlock, err := target.lockMutation()
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	marker := filepath.Join(target.dir, "legacy-preferences-imported.json")
 	if _, err := os.Stat(marker); err == nil {
@@ -45,6 +62,7 @@ func ImportLegacyPreferences(base string, owner Owner, target *Manager) error {
 		return err
 	}
 	var ids []string
+	var changed []StoredMemory
 	for _, row := range rows {
 		found := false
 		for _, entry := range entries {
@@ -57,17 +75,17 @@ func ImportLegacyPreferences(base string, owner Owner, target *Manager) error {
 			continue
 		}
 		row.File = uniqueFileName(entries, slugify(row.Title))
-		if err = fsutil.WriteFileAtomic(filepath.Join(target.dir, row.File), []byte(renderMemoryFile(row.Entry, row.Content)), 0600); err != nil {
-			return err
-		}
 		entries = append(entries, row.Entry)
 		ids = append(ids, row.ID)
+		changed = append(changed, row)
+	}
+	if err = target.persistDurable(entries, changed, nil); err != nil {
+		return err
+	}
+	for _, row := range changed {
 		if err = target.appendAudit(AuditLogEntry{Action: AuditRestore, MemoryID: row.ID, After: &row, Source: "legacy-preference-migration", Message: "Copied explicit local-operator preference; original retained."}); err != nil {
 			return err
 		}
-	}
-	if err = target.writeEntries(entries); err != nil {
-		return err
 	}
 	raw, _ := json.Marshal(map[string]any{"imported_ids": ids, "source": base})
 	return fsutil.WriteFileAtomic(marker, raw, 0600)

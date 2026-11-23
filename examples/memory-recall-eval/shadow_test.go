@@ -4,12 +4,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/tim5wang/gmem/recall"
 	"github.com/tim5wang/gmem/sqlite"
 	"github.com/tim5wang/gmem/store"
@@ -18,6 +21,67 @@ import (
 	"github.com/tim5wang/godex/internal/platform/retrieval"
 	"github.com/tim5wang/godex/internal/services/memorymigration"
 )
+
+func TestDurableRuntimeRecallParity(t *testing.T) {
+	var data corpus
+	if err := json.Unmarshal(corpusJSON, &data); err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	owner := memory.Owner{TenantID: "eval", UserID: "owner"}
+	for name, manager := range map[string]*memory.Manager{
+		"personal": memory.PersonalManager(base, owner),
+		"session":  memory.BoundSessionManager(base, owner, "eval-node", "eval-session"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, raw := range data.Records {
+				r := evalRecordDefaults(raw)
+				if r.Desktop != "primary" || r.Status == "observed" || r.Status == "verification_blocked" {
+					continue
+				}
+				var deadline time.Time
+				if r.Expired {
+					deadline = time.Unix(1, 0)
+				}
+				entry, err := manager.Remember(memory.SaveInput{Title: r.Title, Summary: r.Content, Content: r.Content,
+					Type: evalMemoryType(r.Kind), Source: "fixture://" + r.ID, ExpiresAt: deadline})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r.Status == "archived" || r.Status == "superseded" || r.Status == "rejected" {
+					if _, err := manager.Archive(memory.ForgetInput{File: entry.File}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			evaluate := func() [][]memory.RelevantMemory {
+				t.Helper()
+				results := make([][]memory.RelevantMemory, 0, len(data.Queries))
+				for _, q := range data.Queries {
+					rows, err := manager.FindRelevant(q.Text, 5)
+					if err != nil {
+						t.Fatal(err)
+					}
+					results = append(results, rows)
+				}
+				return results
+			}
+			before := evaluate()
+			op := uuid.New()
+			if _, err := manager.CutoverDurable(t.Context(), op); err != nil {
+				t.Fatal(err)
+			}
+			for i, after := range evaluate() {
+				if !reflect.DeepEqual(before[i], after) {
+					t.Fatalf("query %q after cutover = %+v, before = %+v", data.Queries[i].ID, after, before[i])
+				}
+			}
+			if _, err := manager.RollbackDurable(op); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
 
 func TestShadowEvaluationPreservesEvidenceAndIsolation(t *testing.T) {
 	entities, err := os.ReadFile("testdata/entity-corpus.json")

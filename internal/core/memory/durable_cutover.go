@@ -104,7 +104,7 @@ func (m *Manager) EnsureDurable(ctx context.Context) (DurableCutoverReceipt, err
 // Bound partitions start in gmem. Existing Markdown is an offline migration
 // input; the online service never falls back to it after the rollback window.
 func (m *Manager) provisionDurableWrite() (*gmemDurable, error) {
-	if m.durablePartition == "" || m.durablePartition == "root" {
+	if m.legacyStorage || m.durablePartition == "" {
 		return nil, nil
 	}
 	return m.provisionEmptyDurable(context.Background(), uuid.New())

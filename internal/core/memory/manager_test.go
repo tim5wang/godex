@@ -217,7 +217,7 @@ func TestFindRelevantCachesMemoryFileReads(t *testing.T) {
 }
 
 func TestFindRelevantInvalidatesCacheWhenMemoryFileChanges(t *testing.T) {
-	manager := NewManager(t.TempDir())
+	manager := NewLegacyManager(t.TempDir())
 	entry, err := manager.Remember(SaveInput{
 		Title:   "Language Preference",
 		Summary: "Prefer concise Chinese responses.",
@@ -790,7 +790,7 @@ func TestListByTypeTagAndSource(t *testing.T) {
 }
 
 func TestSearchCreatesSQLiteSidecar(t *testing.T) {
-	manager := NewManager(t.TempDir())
+	manager := NewLegacyManager(t.TempDir())
 	if _, err := manager.Remember(SaveInput{
 		Title:   "Go Validation Workflow",
 		Summary: "Run go test after code changes.",
@@ -871,7 +871,7 @@ func TestRememberFoldsDuplicateFactsOnSameTitleUpdate(t *testing.T) {
 }
 
 func TestRememberIncrementallyUpdatesSQLiteSidecar(t *testing.T) {
-	manager := NewManager(t.TempDir())
+	manager := NewLegacyManager(t.TempDir())
 
 	first, err := manager.Remember(SaveInput{
 		Title:   "Go Validation Workflow",
@@ -919,7 +919,7 @@ func TestRememberIncrementallyUpdatesSQLiteSidecar(t *testing.T) {
 }
 
 func TestForgetIncrementallyRemovesSQLiteSidecarEntry(t *testing.T) {
-	manager := NewManager(t.TempDir())
+	manager := NewLegacyManager(t.TempDir())
 	entry, err := manager.Remember(SaveInput{
 		Title:   "Repo Convention",
 		Summary: "Keep tests green before commit.",

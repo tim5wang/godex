@@ -50,7 +50,7 @@ func runDurableCutover(ctx context.Context, args []string, out io.Writer) error 
 		if *tenant != "" || *owner != "" || *sessionID != "" || *node != "" || *sessions != "" || *sessionDB != "" {
 			return errors.New("root memory does not accept an owner or session")
 		}
-		manager = memory.NewManager(*base)
+		manager = memory.NewLegacyManager(*base)
 	}
 	if *sessionID != "" || *node != "" || *sessions != "" || *sessionDB != "" {
 		manager, err = durableSessionManager(ctx, *base, *sessions, *sessionDB, *sessionID, *node, boundary)

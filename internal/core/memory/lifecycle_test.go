@@ -68,7 +68,7 @@ func TestArchiveHidesFromRecallAndInjection(t *testing.T) {
 
 func TestArchiveRestoreRoundTripPersists(t *testing.T) {
 	dir := t.TempDir()
-	manager := NewManager(dir)
+	manager := NewLegacyManager(dir)
 
 	if _, err := manager.Remember(SaveInput{
 		Title:   "Temp Knowledge",
@@ -85,7 +85,7 @@ func TestArchiveRestoreRoundTripPersists(t *testing.T) {
 	}
 
 	// Re-open a fresh manager to prove status persisted on disk.
-	fresh := NewManager(dir)
+	fresh := NewLegacyManager(dir)
 	archived, err := fresh.Search(SearchOptions{Status: StatusArchived})
 	if err != nil {
 		t.Fatalf("search archived: %v", err)
@@ -179,7 +179,7 @@ func TestRemoveSuppressionAllowsRecapture(t *testing.T) {
 }
 
 func TestLastReferencedAtTracksInjection(t *testing.T) {
-	manager := NewManager(t.TempDir())
+	manager := NewLegacyManager(t.TempDir())
 
 	if _, err := manager.Remember(SaveInput{
 		Title:   "Referenced Fact",
@@ -246,7 +246,7 @@ func TestPreviewContextLayersDoesNotTrackReferences(t *testing.T) {
 
 func TestArchivePersistsStatusHeader(t *testing.T) {
 	dir := t.TempDir()
-	manager := NewManager(dir)
+	manager := NewLegacyManager(dir)
 
 	if _, err := manager.Remember(SaveInput{
 		Title:   "Archivable",
@@ -276,7 +276,7 @@ func TestArchivePersistsStatusHeader(t *testing.T) {
 }
 
 func TestReferenceThrottleSkipsFrequentWrites(t *testing.T) {
-	manager := NewManager(t.TempDir())
+	manager := NewLegacyManager(t.TempDir())
 	if _, err := manager.Remember(SaveInput{
 		Title:   "Throttled",
 		Summary: "s",

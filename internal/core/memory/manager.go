@@ -152,6 +152,7 @@ type StoredMemory struct {
 
 type Manager struct {
 	durablePartition string
+	legacyStorage    bool
 	dir              string
 	scope            scope.Id
 	mu               sync.RWMutex
@@ -218,6 +219,15 @@ func NewManager(dir string) *Manager {
 		statFile:            os.Stat,
 		candidateCountCache: -1,
 	}
+}
+
+// NewLegacyManager reads and writes the pre-gmem Markdown store. It exists for
+// offline import and reverse projection only; online services use NewManager
+// so every partition starts on gmem.
+func NewLegacyManager(dir string) *Manager {
+	m := NewManager(dir)
+	m.legacyStorage = true
+	return m
 }
 
 // NewScopedManager creates a memory manager for one scope (roadmap 6.2).

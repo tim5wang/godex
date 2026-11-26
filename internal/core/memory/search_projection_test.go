@@ -10,7 +10,7 @@ import (
 
 func TestSearchProjectionTracksOtherManagerAndMarkdownEdits(t *testing.T) {
 	dir := t.TempDir()
-	m := NewManager(dir)
+	m := NewLegacyManager(dir)
 	e, err := m.Remember(SaveInput{Title: "gopls references", Summary: "gopls references", Content: "gopls references original", Type: TypeWorkFact})
 	if err != nil {
 		t.Fatal(err)
@@ -18,7 +18,7 @@ func TestSearchProjectionTracksOtherManagerAndMarkdownEdits(t *testing.T) {
 	if got, err := m.FindRelevant("gopls references", 5); err != nil || len(got) != 1 {
 		t.Fatal(got, err)
 	}
-	other := NewManager(dir)
+	other := NewLegacyManager(dir)
 	if _, err = other.Update(UpdateInput{Match: ForgetInput{File: e.File}, Type: e.Type, Title: e.Title, Summary: e.Summary, Content: "gopls references revised by another conversation"}); err != nil {
 		t.Fatal(err)
 	}

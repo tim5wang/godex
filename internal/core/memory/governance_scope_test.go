@@ -156,7 +156,7 @@ func TestConcurrentMemoryWritesAndReferenceReceiptsPreserveAllEntries(t *testing
 
 func TestLegacyImportDoesNotExposeWorkOrOtherOwner(t *testing.T) {
 	base := t.TempDir()
-	legacy := NewManager(base)
+	legacy := NewLegacyManager(base)
 	preference, _ := legacy.Remember(SaveInput{Title: "Reply in Chinese", Content: "使用中文", Summary: "中文回复", Type: TypeUser})
 	work, _ := legacy.Remember(SaveInput{Title: "old project", Content: "legacy work evidence", Summary: "legacy work", Type: TypeWorkFact})
 	alice := Owner{UserID: "local-operator"}

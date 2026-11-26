@@ -93,7 +93,7 @@ func ImportLegacyPreferences(base string, owner Owner, target *Manager) error {
 	if err := target.ensureStore(); err != nil {
 		return err
 	}
-	original := NewManager(base)
+	original := NewLegacyManager(base)
 	rows, err := original.Search(SearchOptions{Type: TypeUser, Status: StatusAll})
 	if err != nil {
 		return err

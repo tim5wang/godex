@@ -178,7 +178,7 @@ func devDurablePartitions(ctx context.Context, cfg *config.Config, desktops []de
 	if err != nil {
 		return nil, err
 	}
-	managers := []*memory.Manager{memory.NewManager(base)}
+	managers := []*memory.Manager{memory.NewLegacyManager(base)}
 	for _, entry := range entries {
 		if !entry.IsDir() || (!strings.HasPrefix(entry.Name(), "personal__") && !strings.HasPrefix(entry.Name(), "session__")) {
 			continue

@@ -198,7 +198,7 @@ func loadPartition(ctx context.Context, root *os.Root, input Manifest, spec Part
 		if spec.ID != "" || spec.TenantID != "" || spec.OwnerID != "" {
 			return part, errors.New("legacy workspace memory cannot be assigned to an owner or tenant")
 		}
-		manager = memory.NewManager(input.MemoryRoot)
+		manager = memory.NewLegacyManager(input.MemoryRoot)
 		part.Report.Scope = store.ScopeGlobal
 	case "personal":
 		if !validPartitionID(spec.OwnerID) || spec.ID != "" {

@@ -46,6 +46,9 @@ func (m *Manager) readDurableMarker(name string) (durableMarker, error) {
 }
 
 func (m *Manager) durableAuthority() (*gmemDurable, error) {
+	if m.legacyStorage {
+		return nil, nil
+	}
 	marker, err := m.durableMarker()
 	if err != nil || marker.Operation == uuid.Nil {
 		return nil, err

@@ -14,15 +14,17 @@ import (
 )
 
 type ExtractionSource struct {
-	Truncated  bool   `json:"truncated,omitempty"`
-	ID         string `json:"id"`
-	Kind       string `json:"kind"`
-	Text       string `json:"text"`
-	SHA256     string `json:"sha256"`
-	Tool       string `json:"tool,omitempty"`
-	Successful bool   `json:"successful"`
+	Interactive bool   `json:"interactive,omitempty"`
+	Truncated   bool   `json:"truncated,omitempty"`
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Text        string `json:"text"`
+	SHA256      string `json:"sha256"`
+	Tool        string `json:"tool,omitempty"`
+	Successful  bool   `json:"successful"`
 }
 type ExtractionJob struct {
+	Explicit  bool               `json:"explicit,omitempty"`
 	ID        string             `json:"id"`
 	ContextID string             `json:"context_id"`
 	SessionID string             `json:"session_id"`
@@ -37,14 +39,22 @@ type ExtractedObservation struct {
 	Kind      string   `json:"kind"`
 	SourceIDs []string `json:"source_ids"`
 }
+type ExtractionVerification struct {
+	FactID   string `json:"fact_id"`
+	SourceID string `json:"source_id"`
+	Status   string `json:"status"`
+	Reason   string `json:"reason"`
+}
+
 type ExtractionResult struct {
-	Model        string                 `json:"model,omitempty"`
-	InputBytes   int                    `json:"input_bytes"`
-	ModelMS      int64                  `json:"model_ms"`
-	Observations []ExtractedObservation `json:"observations"`
-	Added        int                    `json:"added"`
-	Duplicates   int                    `json:"duplicates"`
-	FactIDs      []string               `json:"fact_ids"`
+	Verification []ExtractionVerification `json:"verification,omitempty"`
+	Model        string                   `json:"model,omitempty"`
+	InputBytes   int                      `json:"input_bytes"`
+	ModelMS      int64                    `json:"model_ms"`
+	Observations []ExtractedObservation   `json:"observations"`
+	Added        int                      `json:"added"`
+	Duplicates   int                      `json:"duplicates"`
+	FactIDs      []string                 `json:"fact_ids"`
 }
 
 func observationKey(input FactInput) string {
@@ -57,6 +67,15 @@ func observationKey(input FactInput) string {
 // CreateObservation is the atomic, ADD-only path for automatic capture and
 // remember. Replays across sessions cannot create duplicates or revive retirees.
 func (s *Store) CreateObservation(ctx context.Context, scope Scope, id string, input FactInput) (Fact, bool, error) {
+	return s.createObservation(ctx, scope, id, input, "candidate")
+}
+
+// CaptureObservation records background evidence without requesting a manual review.
+func (s *Store) CaptureObservation(ctx context.Context, scope Scope, id string, input FactInput) (Fact, bool, error) {
+	return s.createObservation(ctx, scope, id, input, "observed")
+}
+
+func (s *Store) createObservation(ctx context.Context, scope Scope, id string, input FactInput, status string) (Fact, bool, error) {
 	if err := checkScopeWritable(scope); err != nil {
 		return Fact{}, false, err
 	}
@@ -79,11 +98,11 @@ func (s *Store) CreateObservation(ctx context.Context, scope Scope, id string, i
 	var f Fact
 	var added bool
 	if target == nil {
-		f, added, err = addObservationTx(ctx, tx, tenant, owner, id, input, "candidate")
+		f, added, err = addObservationTx(ctx, tx, tenant, owner, id, input, status)
 	} else {
 		_, _, err = captureInTx(ctx, tx, scope, id, operation, target, "", func(observe observeFact) (ExtractionResult, error) {
 			var err error
-			f, added, err = observe(input, "candidate")
+			f, added, err = observe(input, status)
 			return ExtractionResult{}, err
 		})
 	}
@@ -116,15 +135,19 @@ func addObservationTx(ctx context.Context, tx *sql.Tx, tenant, owner, id string,
 		return Fact{}, false, err
 	}
 	// Backfill the deduplication key lazily for observations recorded before v10.
-	rows, err := tx.QueryContext(ctx, `SELECT id,content,scope,subject,predicate,valid_until FROM wc_facts WHERE tenant_id=? AND context_id=? AND kind=? ORDER BY CASE status WHEN 'confirmed' THEN 0 WHEN 'observed' THEN 1 WHEN 'candidate' THEN 2 ELSE 3 END,created_at DESC,id`, tenant, id, input.Kind)
+	rows, err := tx.QueryContext(ctx, `SELECT id,content,scope,subject,predicate,valid_until,status,frozen FROM wc_facts WHERE tenant_id=? AND context_id=? AND kind=? ORDER BY CASE status WHEN 'confirmed' THEN 0 WHEN 'observed' THEN 1 WHEN 'candidate' THEN 2 ELSE 3 END,created_at DESC,id`, tenant, id, input.Kind)
 	if err != nil {
 		return Fact{}, false, err
 	}
 	for rows.Next() {
 		var existing Fact
-		if err = rows.Scan(&existing.ID, &existing.Content, &existing.Scope, &existing.Subject, &existing.Predicate, &existing.ValidUntil); err != nil {
+		if err = rows.Scan(&existing.ID, &existing.Content, &existing.Scope, &existing.Subject, &existing.Predicate, &existing.ValidUntil, &existing.Status, &existing.Frozen); err != nil {
 			rows.Close()
 			return Fact{}, false, err
+		}
+		existing.Kind = input.Kind
+		if status == "confirmed" && verificationHold(existing, input) {
+			status = "observed"
 		}
 		candidate := FactInput{Kind: input.Kind, Content: existing.Content, Scope: existing.Scope, Subject: existing.Subject, Predicate: existing.Predicate, ValidUntil: existing.ValidUntil}
 		if observationKey(candidate) == key {
@@ -144,7 +167,6 @@ func addObservationTx(ctx context.Context, tx *sql.Tx, tenant, owner, id string,
 		if err = insertFactTx(ctx, tx, tenant, owner, f); err != nil {
 			return f, false, err
 		}
-		indexFactTx(ctx, tx, tenant, f)
 		factID = f.ID
 		if err = recordEventTx(ctx, tx, tenant, id, "fact_created", "新增观察："+f.Title, f.Source, "fact:"+f.ID, f.CreatedAt); err != nil {
 			return f, false, err
@@ -160,10 +182,15 @@ func addObservationTx(ctx context.Context, tx *sql.Tx, tenant, owner, id string,
 }
 
 func newObservationFact(id string, input FactInput, status, createdAt string) Fact {
-	return Fact{ID: newID(), ContextID: id, Title: strings.TrimSpace(input.Title), Content: strings.TrimSpace(input.Content),
+	f := Fact{ID: newID(), ContextID: id, Title: strings.TrimSpace(input.Title), Content: strings.TrimSpace(input.Content),
 		Kind: input.Kind, Scope: input.Scope, Subject: input.Subject, Predicate: input.Predicate, Source: input.Source,
 		SourceExcerpt: input.SourceExcerpt, SourceRevision: input.SourceRevision, ObservedAt: input.ObservedAt,
-		ValidUntil: input.ValidUntil, Provenance: "derived", Status: status, Version: 1, CreatedAt: createdAt}
+		ValidUntil: input.ValidUntil, Provenance: provenanceDerived, Status: status, Version: 1, CreatedAt: createdAt}
+	if status == "confirmed" {
+		f.VerifiedAt = createdAt
+		f.Provenance = input.Provenance
+	}
+	return f
 }
 
 // EnqueueMemoryExtraction persists a bounded delta. Unchanged source content
@@ -175,12 +202,19 @@ func (s *Store) EnqueueMemoryExtraction(ctx context.Context, scope Scope, job Ex
 	if job.SessionID == "" || job.TurnID == "" || len(job.Sources) == 0 || len(job.Sources) > 16 {
 		return false, ErrInvalid
 	}
+	job.Explicit = false
+	if len(job.Sources) == 1 {
+		_, job.Explicit = ExplicitDesktopMemory(job.Sources[0])
+	}
 	hashInput := []string{}
 	for _, source := range job.Sources {
 		if source.ID == "" || len(source.SHA256) != 64 {
 			return false, ErrInvalid
 		}
 		hashInput = append(hashInput, fmt.Sprintf("%s|%s|%t|%s", source.Kind, source.Tool, source.Successful, source.SHA256))
+		if job.Explicit {
+			hashInput = append(hashInput, "explicit_desktop_memory")
+		}
 	}
 	sum := sha256.Sum256([]byte(strings.Join(hashInput, "\n")))
 	job.InputHash = hex.EncodeToString(sum[:])
@@ -215,6 +249,14 @@ func (s *Store) EnqueueMemoryExtraction(ctx context.Context, scope Scope, job Ex
 // ClaimMemoryExtraction leases exactly one persisted batch. A failed batch is
 // retried with a one-minute backoff, at most three attempts, never a model loop.
 func (s *Store) ClaimMemoryExtraction(ctx context.Context, scope Scope, id string, now time.Time) (*ExtractionJob, error) {
+	return s.claimMemoryExtraction(ctx, scope, id, now, false)
+}
+
+func (s *Store) ClaimExplicitMemoryExtraction(ctx context.Context, scope Scope, id string, now time.Time) (*ExtractionJob, error) {
+	return s.claimMemoryExtraction(ctx, scope, id, now, true)
+}
+
+func (s *Store) claimMemoryExtraction(ctx context.Context, scope Scope, id string, now time.Time, explicitOnly bool) (*ExtractionJob, error) {
 	tenant, owner := scopeArgs(scope)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -232,9 +274,10 @@ func (s *Store) ClaimMemoryExtraction(ctx context.Context, scope Scope, id strin
 	var attempt int
 	err = tx.QueryRowContext(ctx, `SELECT input_json,attempt FROM wc_memory_extractions
 		WHERE tenant_id=? AND owner_id=? AND context_id=?
+		AND (NOT ? OR json_extract(input_json,'$.explicit')=1)
 		AND (attempt<3 AND (status='pending' OR (status IN ('running','failed') AND lease_until<=?))
 			OR ? AND status='running' AND lease_until<=?)
-		ORDER BY rowid LIMIT 1`, tenant, owner, id, dreamTime(now), target != nil, dreamTime(now)).Scan(&raw, &attempt)
+		ORDER BY rowid LIMIT 1`, tenant, owner, id, explicitOnly, dreamTime(now), target != nil, dreamTime(now)).Scan(&raw, &attempt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -343,16 +386,33 @@ func applyExtractedObservations(job ExtractionJob, result *ExtractionResult, obs
 	result.Added = 0
 	result.Duplicates = 0
 	result.FactIDs = nil
+	result.Verification = nil
 	for _, observation := range result.Observations {
 		input, err := extractionFactInput(job, observation, sources)
 		if err != nil {
 			return err
 		}
-		f, added, err := observe(input, "observed")
+		status := "observed"
+		verification := assessExtractionVerification(observation, sources)
+		if verification.Status == "applied" {
+			status = "confirmed"
+			input.Provenance = provenanceHumanReport
+		}
+		f, added, err := observe(input, status)
 		if err != nil {
 			return err
 		}
 		result.FactIDs = append(result.FactIDs, f.ID)
+		if verification.Status != "" {
+			verification.FactID = f.ID
+			if verification.Status == "applied" && !added {
+				verification.Status = "existing"
+			} else if verification.Status == "applied" && f.Status != "confirmed" {
+				verification.Status = "held"
+				verification.Reason = "existing_desktop_commitment"
+			}
+			result.Verification = append(result.Verification, verification)
+		}
 		if added {
 			result.Added++
 		} else {
@@ -384,15 +444,23 @@ func extractionFactInput(job ExtractionJob, o ExtractedObservation, sources map[
 }
 
 func (s *Store) PendingExtractionTargets(ctx context.Context, now time.Time) ([]DreamTarget, error) {
-	pilot, managed := s.factAuthorityFilter()
+	return s.pendingExtractionTargets(ctx, now, false)
+}
+
+func (s *Store) PendingExplicitExtractionTargets(ctx context.Context, now time.Time) ([]DreamTarget, error) {
+	return s.pendingExtractionTargets(ctx, now, true)
+}
+
+func (s *Store) pendingExtractionTargets(ctx context.Context, now time.Time, explicitOnly bool) ([]DreamTarget, error) {
+	managed := s.managedFacts != nil
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT x.tenant_id,x.owner_id,x.context_id
 		FROM wc_memory_extractions x JOIN wc_contexts c ON c.tenant_id=x.tenant_id AND c.id=x.context_id
-		WHERE c.status<>'archived' AND
+		WHERE c.status<>'archived' AND (NOT ? OR json_extract(x.input_json,'$.explicit')=1) AND
 		(x.attempt<3 AND (x.status='pending' OR (x.status IN ('running','failed') AND x.lease_until<=?))
 		 OR x.status='running' AND x.lease_until<=? AND EXISTS
-			(SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase='gmem' AND (f.id=? OR ?)))
-		AND NOT EXISTS (SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase<>'legacy' AND (f.phase<>'gmem' OR NOT (f.id=? OR ?)))
-		LIMIT 2`, dreamTime(now), dreamTime(now), pilot, managed, pilot, managed)
+			(SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase='gmem' AND ?))
+		AND NOT EXISTS (SELECT 1 FROM wc_fact_cutovers f WHERE f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase<>'legacy' AND (f.phase<>'gmem' OR NOT ?))
+		LIMIT 2`, explicitOnly, dreamTime(now), dreamTime(now), managed, managed)
 	if err != nil {
 		return nil, err
 	}
@@ -431,4 +499,55 @@ func (s *Store) ExtractionHistory(ctx context.Context, scope Scope, id string) (
 		out = append(out, map[string]any{"id": key, "session_id": session, "turn_id": turn, "status": status, "attempt": attempt, "input_hash": hash, "result": result, "error": errorText, "created_at": created, "completed_at": completed})
 	}
 	return out, rows.Err()
+}
+
+// assessExtractionVerification evaluates host evidence, independently of the
+// extractor's wording. Background work can commit an exact, explicitly
+// entrusted desktop statement. Tool evidence is a dry-run signal until the
+// system can establish that the cited output entails the full claim.
+func assessExtractionVerification(o ExtractedObservation, sources map[string]ExtractionSource) ExtractionVerification {
+	if len(o.SourceIDs) != 1 {
+		return ExtractionVerification{}
+	}
+	source := sources[o.SourceIDs[0]]
+	if source.Truncated {
+		return ExtractionVerification{}
+	}
+	if source.Kind == "tool_result" && source.Successful {
+		return ExtractionVerification{SourceID: source.ID, Status: "shadow", Reason: "tool_evidence_requires_entailment"}
+	}
+	expected, ok := ExplicitDesktopMemory(source)
+	if !ok || expected.Kind != o.Kind || expected.Content != strings.TrimSpace(o.Content) || expected.Title != strings.TrimSpace(o.Title) {
+		return ExtractionVerification{}
+	}
+	return ExtractionVerification{SourceID: source.ID, Status: "applied", Reason: "exact_user_statement"}
+}
+
+// ExplicitDesktopMemory recognizes a direct, single-line instruction from an
+// authenticated interactive turn. It deliberately excludes inferred preferences.
+func ExplicitDesktopMemory(source ExtractionSource) (ExtractedObservation, bool) {
+	if source.ID != "user" || source.Kind != "user_statement" || !source.Interactive || source.Truncated {
+		return ExtractedObservation{}, false
+	}
+	text := strings.TrimSpace(source.Text)
+	for _, pattern := range []struct{ prefix, kind string }{
+		{"记住这个桌面偏好：", "preference"},
+		{"记住这个桌面决定：", "decision"},
+		{"Remember this desktop preference:", "preference"},
+		{"Remember this desktop decision:", "decision"},
+	} {
+		statement, ok := strings.CutPrefix(text, pattern.prefix)
+		statement = strings.TrimSpace(statement)
+		if ok && statement != "" && !strings.ContainsAny(statement, "\r\n") && len([]rune(statement)) <= 200 {
+			return ExtractedObservation{Title: statement, Content: statement, Kind: pattern.kind, SourceIDs: []string{source.ID}}, true
+		}
+	}
+	return ExtractedObservation{}, false
+}
+
+// A new auto-confirmation cannot silently compete with an existing
+// commitment of the same desktop kind and applicability.
+func verificationHold(f Fact, input FactInput) bool {
+	return f.Kind == input.Kind && dreamScopeKey(f.Scope) == dreamScopeKey(input.Scope) &&
+		(f.Frozen || f.Status == "confirmed") && strings.TrimSpace(f.Content) != strings.TrimSpace(input.Content)
 }

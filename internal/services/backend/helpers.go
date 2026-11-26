@@ -396,6 +396,7 @@ func normalizeTurnRecords(records []TurnRecord) []TurnRecord {
 			normalized := record.Envelope.Normalized()
 			record.Envelope = &normalized
 		}
+		record.Capabilities = normalizeDesktopReceipts(record.Capabilities)
 		if idx, ok := seen[record.ID]; ok {
 			out[idx] = mergeTurnRecord(out[idx], record)
 			continue
@@ -556,7 +557,6 @@ func cloneTurnRecord(record TurnRecord) TurnRecord {
 	}
 	if record.Capabilities != nil {
 		summary := record.Capabilities.Clone()
-		qualifyLegacyDesktopReceipts(&summary)
 		cloned.Capabilities = &summary
 	}
 	if record.CompletedAt != nil {

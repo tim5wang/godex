@@ -68,6 +68,15 @@ func captureInTx(ctx context.Context, tx *sql.Tx, scope Scope, id, operation str
 			f := matchingObservation(facts, input.Kind, key)
 			added := f.ID == ""
 			if added {
+				if status == "confirmed" {
+					for _, snapshot := range []map[string]Fact{facts, newFacts} {
+						for _, existing := range snapshot {
+							if verificationHold(existing, input) {
+								status = "observed"
+							}
+						}
+					}
+				}
 				f = newObservationFact(id, input, status, at.Format(time.RFC3339Nano))
 				additions = append(additions, f)
 				newFacts[f.ID] = f

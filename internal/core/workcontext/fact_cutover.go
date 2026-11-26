@@ -246,21 +246,13 @@ func (s *Store) RollbackFactCutover(ctx context.Context, scope Scope, id, operat
 			} else {
 				_, err = tx.ExecContext(ctx, `UPDATE wc_facts SET title=?,content=?,kind=?,status=?,scope=?,subject=?,
 					predicate=?,source=?,source_excerpt=?,source_revision=?,observed_at=?,verified_at=?,provenance=?,
-					supersedes_id=?,memory_candidate_id=?,version=?,valid_until=? WHERE tenant_id=? AND context_id=? AND id=?`,
+					supersedes_id=?,memory_candidate_id=?,version=?,valid_until=?,frozen=? WHERE tenant_id=? AND context_id=? AND id=?`,
 					f.Title, f.Content, f.Kind, f.Status, f.Scope, f.Subject, f.Predicate, f.Source, f.SourceExcerpt,
 					f.SourceRevision, f.ObservedAt, f.VerifiedAt, f.Provenance, f.SupersedesID, f.MemoryCandidateID,
-					f.Version, f.ValidUntil, tenant, id, f.ID)
+					f.Version, f.ValidUntil, f.Frozen, tenant, id, f.ID)
 			}
 			if err != nil {
 				return err
-			}
-			if f.Status == "superseded" || f.Status == "rejected" {
-				_, err = tx.ExecContext(ctx, `DELETE FROM wc_facts_fts WHERE tenant_id=? AND fact_id=?`, tenant, f.ID)
-				if err != nil {
-					return err
-				}
-			} else {
-				indexFactTx(ctx, tx, tenant, f)
 			}
 			prior[f.ID] = f
 		}

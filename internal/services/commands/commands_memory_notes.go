@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -190,24 +189,22 @@ func (s *Service) executeMemoryDigest(a *agent.Agent) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	extractor := memory.NewExtractor(mgr, cfg.TempDir)
-	added, err := extractor.CaptureInsightsReport(report)
+	digest, err := mgr.CaptureDigest(report)
 	if err != nil {
 		return Result{}, err
 	}
 
-	markdown := report.Markdown()
-	reportPath := filepath.Join(cfg.TempDir, "memory-digest-latest.md")
-	if writeErr := os.WriteFile(reportPath, []byte(markdown), 0644); writeErr != nil {
-		output := renderMemoryDigest(markdown, added, "")
-		return Result{Name: "memory-digest", Output: output, RefreshSnapshot: len(added) > 0}, fmt.Errorf("write memory digest report: %w", writeErr)
-	}
-	return Result{
+	writeErr := digest.WriteReport(cfg.TempDir)
+	result := Result{
 		Name:            "memory-digest",
-		Output:          renderMemoryDigest(markdown, added, reportPath),
-		ArtifactPath:    reportPath,
-		RefreshSnapshot: len(added) > 0,
-	}, nil
+		Output:          renderMemoryDigest(digest.Report, digest.Candidates, digest.ReportPath),
+		ArtifactPath:    digest.ReportPath,
+		RefreshSnapshot: len(digest.Candidates) > 0,
+	}
+	if writeErr != nil {
+		return result, fmt.Errorf("write memory digest report: %w", writeErr)
+	}
+	return result, nil
 }
 
 func (s *Service) executeMemoryLog(a *agent.Agent, cmd Command) (Result, error) {

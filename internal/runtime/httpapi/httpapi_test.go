@@ -1951,7 +1951,7 @@ Use the snapshot timeline to inspect state transitions.
 		t.Fatalf("expected three mined candidates, got %+v", mined)
 	}
 
-	extractor := memory.NewExtractor(memory.NewManager(cfg.MemoryDir), cfg.TempDir)
+	extractor := memory.NewExtractor(memory.NewManager(cfg.MemoryDir))
 	added, err := extractor.CaptureInsightsReport(&insights.Report{
 		Frictions: []string{
 			"Model/API timeouts are recurring and should be treated as a first-class runtime friction.",
@@ -1986,7 +1986,7 @@ Use the snapshot timeline to inspect state transitions.
 		body, _ := io.ReadAll(digestResp.Body)
 		t.Fatalf("expected memory digest 200, got %d: %s", digestResp.StatusCode, string(body))
 	}
-	var digest backend.MemoryDigestResult
+	var digest memory.DigestResult
 	if err := json.NewDecoder(digestResp.Body).Decode(&digest); err != nil {
 		t.Fatalf("decode memory digest: %v", err)
 	}

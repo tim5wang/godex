@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/tim5wang/godex/internal/core/scope"
 	"github.com/tim5wang/godex/internal/platform/fsutil"
@@ -13,6 +15,45 @@ import (
 )
 
 var storeMutations sync.Map
+
+// MigrateLegacyCandidates merges the old temporary inbox into the instance inbox.
+// Call it with the server stopped. Archive the source only after the merge is saved.
+func (m *Manager) MigrateLegacyCandidates(tempDir string) error {
+	if strings.TrimSpace(tempDir) == "" {
+		return nil
+	}
+	if m.durablePartition != "root" {
+		return fmt.Errorf("memory: the temporary inbox belongs to the instance")
+	}
+	unlock := m.lockCandidates()
+	defer unlock()
+	source := filepath.Join(tempDir, "memory_candidates.json")
+	if _, err := os.Stat(source); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	archive := source + ".migrated"
+	if _, err := os.Lstat(archive); err == nil {
+		archive = fmt.Sprintf("%s.%d", archive, time.Now().UnixNano())
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	legacy, err := LoadCandidates(source)
+	if err != nil {
+		return err
+	}
+	if len(legacy) != 0 {
+		current, err := m.ListCandidates()
+		if err != nil {
+			return err
+		}
+		if err := m.writeCandidates(append(current, legacy...)); err != nil {
+			return err
+		}
+	}
+	return os.Rename(source, archive)
+}
 
 func (m *Manager) lockMutation() (func(), error) {
 	lock, _ := storeMutations.LoadOrStore(m.dir, &sync.Mutex{})
@@ -89,24 +130,6 @@ func ImportLegacyPreferences(base string, owner Owner, target *Manager) error {
 	}
 	raw, _ := json.Marshal(map[string]any{"imported_ids": ids, "source": base})
 	return fsutil.WriteFileAtomic(marker, raw, 0600)
-}
-
-// LegacyReport is a read-only attribution inventory, not an automatic migration
-// based on titles or project-name matches.
-func LegacyReport(base string) ([]map[string]string, error) {
-	rows, err := NewManager(base).Search(SearchOptions{Status: StatusAll})
-	if err != nil {
-		return nil, err
-	}
-	out := []map[string]string{}
-	for _, r := range rows {
-		state := "unassigned_work_record"
-		if r.Type == TypeUser {
-			state = "explicit_user_preference"
-		}
-		out = append(out, map[string]string{"id": r.ID, "title": r.Title, "source": r.Source, "attribution": state, "lookup": fmt.Sprintf("legacy:%s", r.ID)})
-	}
-	return out, nil
 }
 
 func (m *Manager) lockCandidates() func() {

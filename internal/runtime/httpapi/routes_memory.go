@@ -11,8 +11,8 @@ import (
 )
 
 func registerMemoryRoutes(mux *http.ServeMux, service *backend.Service, protected func(http.Handler) http.Handler) {
-	mux.Handle("GET /memory/legacy", protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rows, err := service.ListLegacyMemory(r.Context(), memory.SearchOptions{Query: r.URL.Query().Get("q"), Status: memory.StatusAll})
+	mux.Handle("GET /memory/global", protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rows, err := service.ListGlobalMemory(r.Context(), memory.SearchOptions{Query: r.URL.Query().Get("q"), Status: memory.StatusAll})
 		if err != nil {
 			writeError(w, http.StatusForbidden, err)
 			return

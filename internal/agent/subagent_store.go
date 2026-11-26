@@ -205,19 +205,6 @@ func (s *subagentJobStore) loadAll() {
 			s.indexIdempotencyLocked(job)
 			continue
 		}
-		if filepath.Ext(name) != ".json" {
-			continue
-		}
-		job, err := s.readLegacyJob(name)
-		if err != nil {
-			continue
-		}
-		s.normalizeLoadedJob(job)
-		if err := s.saveLocked(job); err == nil {
-			_ = s.archiveLegacyJob(name)
-		}
-		s.jobs[job.ID] = cloneSubagentJob(job)
-		s.indexIdempotencyLocked(job)
 	}
 }
 
@@ -254,17 +241,6 @@ func (s *subagentJobStore) readLayeredJob(id string) (*subagentJob, error) {
 	return &job, nil
 }
 
-func (s *subagentJobStore) readLegacyJob(name string) (*subagentJob, error) {
-	var job subagentJob
-	if err := readJSONFile(filepath.Join(s.dir, name), &job); err != nil {
-		return nil, err
-	}
-	if job.ID == "" {
-		job.ID = strings.TrimSuffix(name, filepath.Ext(name))
-	}
-	return &job, nil
-}
-
 func (s *subagentJobStore) normalizeLoadedJob(job *subagentJob) {
 	if job == nil {
 		return
@@ -295,20 +271,6 @@ func (s *subagentJobStore) normalizeLoadedJob(job *subagentJob) {
 			Error:   job.Error,
 		})
 	}
-}
-
-func (s *subagentJobStore) archiveLegacyJob(name string) error {
-	if s == nil || strings.TrimSpace(s.dir) == "" {
-		return nil
-	}
-	legacyDir := filepath.Join(s.dir, subagentLegacyDir)
-	if err := os.MkdirAll(legacyDir, 0755); err != nil {
-		return err
-	}
-	src := filepath.Join(s.dir, name)
-	dst := filepath.Join(legacyDir, name)
-	_ = os.Remove(dst)
-	return os.Rename(src, dst)
 }
 
 func readSubagentMessages(path string) ([]protocol.Message, error) {

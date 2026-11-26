@@ -36,7 +36,6 @@ const (
 	subagentSummaryFile  = "summary.json"
 	subagentMessagesFile = "messages.json"
 	subagentProgressFile = "progress.jsonl"
-	subagentLegacyDir    = ".legacy"
 )
 
 const (

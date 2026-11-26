@@ -156,16 +156,6 @@ func Errorf(format string, v ...interface{}) {
 	logf(LevelError, "", format, v...)
 }
 
-// LogInfo preserves compatibility with the original helper.
-func LogInfo(format string, v ...interface{}) {
-	Infof(format, v...)
-}
-
-// LogError preserves compatibility with the original helper.
-func LogError(format string, v ...interface{}) {
-	Errorf(format, v...)
-}
-
 // Debugf logs a debug message with a component prefix.
 func (l *Logger) Debugf(format string, v ...interface{}) {
 	logf(LevelDebug, l.component, format, v...)

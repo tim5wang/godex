@@ -1,10 +1,9 @@
-//go:build gmem_probe
-
 package memorymigration
 
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,7 +44,11 @@ func TestDesktopCutoverDreamRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			trial := cutoverTrial{store: legacy, scope: scope, desktop: desk.ID, operation: uuid.NewString(), directory: t.TempDir()}
+			trial := managedTrial(managedDesktopRoot(filepath.Dir(path)), scope, desk.ID, uuid.NewString())
+			if err := os.MkdirAll(trial.directory, 0700); err != nil {
+				t.Fatal(err)
+			}
+			trial.store = legacy
 			prepared, err := trial.prepare(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -55,7 +58,7 @@ func TestDesktopCutoverDreamRecovery(t *testing.T) {
 			}
 			openPilot := func() *workcontext.Store {
 				t.Helper()
-				store, err := workcontext.OpenWithFactAuthority(path, scope, desk.ID, trial.operation, trial)
+				store, err := OpenManagedDesktopFacts(path)
 				if err != nil {
 					t.Fatal(err)
 				}

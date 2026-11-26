@@ -2229,21 +2229,6 @@ func ctxPctWithThreshold(summary tools.ContextInspection, cfgThreshold int) stri
 	return fmt.Sprintf("%dk/%dk %d%%", usedK, thresholdK, pct)
 }
 
-// ctxPct is kept for test compatibility. It uses the summary's
-// own TotalTokenEstimate field as denominator.
-func ctxPct(summary tools.ContextInspection) string {
-	if summary.TotalTokenEstimate <= 0 {
-		return ""
-	}
-	pct := int((float64(summary.TokenEstimate) * 100.0 / float64(summary.TotalTokenEstimate)) + 0.5)
-	if pct > 100 {
-		pct = 100
-	}
-	usedK := (summary.TokenEstimate + 500) / 1000
-	totalK := (summary.TotalTokenEstimate + 500) / 1000
-	return fmt.Sprintf("%dk/%dk %d%%", usedK, totalK, pct)
-}
-
 // compactTokenCount formats a token count in the same compact style as the
 // rest of the status bar ("128k", "1.2M", "845").
 func compactTokenCount(n int) string {

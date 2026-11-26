@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 package memorymigration
 
 import (

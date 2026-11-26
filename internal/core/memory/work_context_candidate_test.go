@@ -11,7 +11,7 @@ import (
 func newProposalTestExtractor(t *testing.T) (*Manager, *Extractor) {
 	t.Helper()
 	manager := NewManager(filepath.Join(t.TempDir(), "memory"))
-	return manager, NewExtractor(manager, t.TempDir())
+	return manager, NewExtractor(manager)
 }
 
 func validProposal() Candidate {

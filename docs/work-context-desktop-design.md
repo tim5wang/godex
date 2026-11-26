@@ -242,7 +242,7 @@ ContextPack 固定一次执行使用的背景版本、checkpoint revision、资�
 
 索引：contexts(tenant_id, owner_id, status, updated_at)、events(tenant_id, context_id, created_at, id)、facts(tenant_id, subject_ref, predicate, scope_key, status, observed_at)、双向 relation 索引、各外部引用唯一键。
 
-FTS5 是可重建投影，只索引允许检索的标题/背景/检查点/授权摘要，并携带 tenant_id/context_id 映射。参数绑定、限制长度和 token 数，不允许用户文本直接变成任意 MATCH 表达式。现有两张投影：`wc_contexts_fts`（主线，供 `list_streams` 检索）与 `wc_facts_fts`（事实，供 recall 选候选）。unicode61 不切分中文，因此索引文本先经应用层分词（CJK 切 unigram+bigram+整串，见 `indexingText`）再写入；投影在保存事务内增量维护，并在每次 `Open` 时按行重建（可修复早期写入或损坏的投影），与 §6.3「索引失败可重建」一致。
+`wc_contexts_fts` 是供 `list_streams` 使用的 FTS5 投影，索引标题、背景和检查点，查询按 tenant 和 owner 隔离。中文文本经应用层分词后写入。投影随保存更新，并在 `Open` 时重建。事实召回从分区当前的存储读取有效事实，再用应用层排序器选候选。早期的 `wc_facts_fts` 已停止维护。
 
 ### 6.3 并发与跨存储一致性
 

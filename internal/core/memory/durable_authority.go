@@ -22,13 +22,6 @@ type durableMarker struct {
 	RollingBack bool      `json:"rolling_back,omitempty"`
 }
 
-type durableAuthority interface {
-	entries() ([]Entry, string, error)
-	body(Entry) (string, error)
-	records() ([]StoredMemory, error)
-	apply([]Entry, []StoredMemory) error
-}
-
 func (m *Manager) durableMarker() (durableMarker, error) {
 	return m.readDurableMarker(durableMarkerFile)
 }
@@ -52,7 +45,7 @@ func (m *Manager) readDurableMarker(name string) (durableMarker, error) {
 	return marker, nil
 }
 
-func (m *Manager) durableAuthority() (durableAuthority, error) {
+func (m *Manager) durableAuthority() (*gmemDurable, error) {
 	marker, err := m.durableMarker()
 	if err != nil || marker.Operation == uuid.Nil {
 		return nil, err

@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 // Command godex-memory-migrate plans and imports a frozen GoDex memory snapshot.
 package main
 

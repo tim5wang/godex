@@ -415,11 +415,11 @@ func TestRunShellBudgetedAllowsAllSubstitutionInYoloMode(t *testing.T) {
 
 func TestExtractCommandSubstitutionsSkipsSingleQuotedLiterals(t *testing.T) {
 	cases := map[string][]string{
-		`echo $(date)`:                {"date"},
-		`printf '%s' '$(not a sub)'`:   nil,
+		`echo $(date)`:               {"date"},
+		`printf '%s' '$(not a sub)'`: nil,
 		`echo $(git rev-parse HEAD)`: {"git rev-parse HEAD"},
-		`echo $((1 + 2))`:             nil,
-		`echo $(echo $(pwd))`:         {"echo $(pwd)"},
+		`echo $((1 + 2))`:            nil,
+		`echo $(echo $(pwd))`:        {"echo $(pwd)"},
 	}
 	for command, expected := range cases {
 		got := extractCommandSubstitutions(command)
@@ -438,7 +438,7 @@ func TestReadFileRejectsBinaryFiles(t *testing.T) {
 	}
 
 	executor := NewWorkspaceExecutor(workspace)
-	_, err := executor.ReadFile("book.pdf", 0)
+	_, err := executor.readFileRange("book.pdf", 0, 0)
 	if err == nil || !strings.Contains(err.Error(), "binary or unsupported") {
 		t.Fatalf("expected binary file rejection, got %v", err)
 	}
@@ -467,7 +467,7 @@ func TestReadFileAcceptsUTF8TextWhenSampleCutsMultiByteRune(t *testing.T) {
 	}
 
 	executor := NewWorkspaceExecutor(workspace)
-	if _, err := executor.ReadFile("笔记.md", 5); err != nil {
+	if _, err := executor.readFileRange("笔记.md", 5, 0); err != nil {
 		t.Fatalf("expected utf8 text file to be readable, got %v", err)
 	}
 }
@@ -481,12 +481,12 @@ func TestReadFileRequiresLimitForLargeTextFiles(t *testing.T) {
 	}
 
 	executor := NewWorkspaceExecutor(workspace)
-	_, err := executor.ReadFile("large.txt", 0)
+	_, err := executor.readFileRange("large.txt", 0, 0)
 	if err == nil || !strings.Contains(err.Error(), "too large to read without a limit") {
 		t.Fatalf("expected large file rejection, got %v", err)
 	}
 
-	content, err := executor.ReadFile("large.txt", 32)
+	content, err := executor.readFileRange("large.txt", 32, 0)
 	if err != nil {
 		t.Fatalf("read large file with limit: %v", err)
 	}
@@ -495,7 +495,7 @@ func TestReadFileRequiresLimitForLargeTextFiles(t *testing.T) {
 	}
 }
 
-func TestReadFileRangeSupportsOffsetAndStartLine(t *testing.T) {
+func TestReadFileRangeSupportsLimitAndOffset(t *testing.T) {
 	workspace := t.TempDir()
 	target := filepath.Join(workspace, "notes.txt")
 	if err := os.WriteFile(target, []byte("line1\nline2\nline3\n"), 0644); err != nil {
@@ -503,15 +503,15 @@ func TestReadFileRangeSupportsOffsetAndStartLine(t *testing.T) {
 	}
 
 	executor := NewWorkspaceExecutor(workspace)
-	content, err := executor.ReadFileRange("notes.txt", 100, 0, 2, 0)
+	content, err := executor.readFileRange("notes.txt", 100, 0)
 	if err != nil {
-		t.Fatalf("read with start line: %v", err)
+		t.Fatalf("read full file: %v", err)
 	}
-	if content != "line2\nline3\n" {
-		t.Fatalf("unexpected start line content: %q", content)
+	if content != "line1\nline2\nline3\n" {
+		t.Fatalf("unexpected full content: %q", content)
 	}
 
-	content, err = executor.ReadFileRange("notes.txt", 5, 6, 0, 0)
+	content, err = executor.readFileRange("notes.txt", 5, 6)
 	if err != nil {
 		t.Fatalf("read with offset: %v", err)
 	}
@@ -519,9 +519,6 @@ func TestReadFileRangeSupportsOffsetAndStartLine(t *testing.T) {
 		t.Fatalf("unexpected offset content: %q", content)
 	}
 
-	if _, err := executor.ReadFileRange("notes.txt", 5, 1, 2, 0); err == nil || !strings.Contains(err.Error(), "either offset or start_line") {
-		t.Fatalf("expected mutually exclusive range error, got %v", err)
-	}
 }
 
 func TestBuildEditNotFoundErrorShowsFirstMismatchLineForMultiline(t *testing.T) {

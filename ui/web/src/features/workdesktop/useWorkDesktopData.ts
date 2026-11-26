@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App as AntApp } from "antd";
 import { executeTaskboardCard, listAgentTemplates, listSessions, listTaskboardProjects, patchTaskboardCard } from "../../lib/api";
 import { buildChatRouteForSession } from "../../lib/chatRoutes";
+import { editWorkFact, type WorkFactEdit } from "../../lib/apiWorkMemoryCuration";
 import { showError } from "../../lib/notifications";
 import { useI18n } from "../../i18n";
 import { useSettingsStore } from "../../store/settings";
@@ -16,6 +17,7 @@ import {
   createWorkFact,
   createWorkTodo,
   deleteWorkTodo,
+  type WorkFact,
   getWorkAttention,
   getWorkContext,
   getWorkContextBrief,
@@ -298,6 +300,12 @@ export function useWorkDesktopData() {
     onError: (error) => (isConflict(error) ? void message.error(tr("conflict409")) : fail(error, "saveFailed")),
   });
 
+  const factEditMutation = useMutation({
+    mutationFn: ({ fact, input }: { fact: WorkFact; input: WorkFactEdit }) => editWorkFact(token || null, fact, input),
+    onSuccess: () => { invalidateDetail(); void message.success(tr("saved")); },
+    onError: (error) => fail(error, "saveFailed"),
+  });
+
   const promoteMutation = useMutation({
     mutationFn: (factId: string) => promoteWorkFactMemoryCandidate(token || null, contextId!, factId),
     onSuccess: () => { invalidateDetail(); void message.success(tr("promoted")); },
@@ -514,7 +522,7 @@ export function useWorkDesktopData() {
     createMutation, patchContextMutation, checkpointMutation, topicMutation, mainSessionMutation,
     architectureMutation,
     resourceMutation, removeResourceMutation, resourceUpdateMutation,
-    relationMutation, removeRelationMutation, factMutation, reviewMutation, promoteMutation,
+    relationMutation, removeRelationMutation, factMutation, reviewMutation, factEditMutation, promoteMutation,
     organizeMutation, todoCreateMutation, todoPatchMutation, todoDeleteMutation,
     markSeenMutation, attentionActionMutation, attentionUndoMutation, sessionMutation, unlinkSessionMutation, delegationMutation,
     executeMutation, reviewCardMutation,

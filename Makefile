@@ -86,9 +86,9 @@ dev-fast: web-dev
 
 dev dev-fast:
 	mkdir -p "$(DEV_BIN)"
-	go build -trimpath -tags=gmem_probe -ldflags "$(LDFLAGS)" -o "$(DEV_BIN)/" ./cmd/godex ./cmd/godex-memory-migrate
+	go build -trimpath -ldflags "$(LDFLAGS)" -o "$(DEV_BIN)/" ./cmd/godex ./cmd/godex-memory-migrate
 	"$(DEV_BIN)/godex-memory-migrate" dev -addr "$(DEV_ADDR)"
-	GODEX_DEV_GMEM=1 "$(DEV_BIN)/godex" serve --addr "$(DEV_ADDR)" $(PPROF_FLAG)
+	"$(DEV_BIN)/godex" serve --addr "$(DEV_ADDR)" $(PPROF_FLAG)
 
 ## dev-voice: Start local voice-engine, rebuild/restart Godex, and supervise the engine until Ctrl-C
 VOICE_ENGINE_DIR ?= ../voice-engine

@@ -542,10 +542,10 @@ func TestDurableSubagentLoadMarksPendingJobInterrupted(t *testing.T) {
 	}
 }
 
-func TestSubagentJobStoreMigratesLegacySingleFile(t *testing.T) {
+func TestSubagentJobStoreIgnoresUnsupportedFlatFiles(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now().UTC()
-	legacy := subagentJob{
+	old := subagentJob{
 		ID:        "subagent_legacy",
 		AgentType: "Explore",
 		Prompt:    "legacy prompt",
@@ -565,48 +565,21 @@ func TestSubagentJobStoreMigratesLegacySingleFile(t *testing.T) {
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	data, err := json.MarshalIndent(legacy, "", "  ")
+	data, err := json.MarshalIndent(old, "", "  ")
 	if err != nil {
-		t.Fatalf("marshal legacy job: %v", err)
+		t.Fatalf("marshal unsupported job: %v", err)
 	}
-	legacyPath := filepath.Join(dir, legacy.ID+".json")
-	if err := os.WriteFile(legacyPath, data, 0644); err != nil {
-		t.Fatalf("write legacy job: %v", err)
+	oldPath := filepath.Join(dir, old.ID+".json")
+	if err := os.WriteFile(oldPath, data, 0644); err != nil {
+		t.Fatalf("write unsupported job: %v", err)
 	}
 
 	store := newSubagentJobStore(dir)
-	got, err := store.Get(legacy.ID)
-	if err != nil {
-		t.Fatalf("get migrated job: %v", err)
+	if _, err := store.Get(old.ID); err == nil || !strings.Contains(err.Error(), "subagent job not found") {
+		t.Fatalf("expected unsupported flat file to be ignored, got %v", err)
 	}
-	if got.Result != "legacy handoff" || len(got.Messages) != 2 || len(got.Progress) != 1 {
-		t.Fatalf("expected migrated job to keep result/messages/progress, got %+v", got)
-	}
-	for _, path := range []string{
-		filepath.Join(dir, legacy.ID, subagentSummaryFile),
-		filepath.Join(dir, legacy.ID, subagentMessagesFile),
-		filepath.Join(dir, legacy.ID, subagentProgressFile),
-		filepath.Join(dir, subagentLegacyDir, legacy.ID+".json"),
-	} {
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("expected migrated file %s: %v", path, err)
-		}
-	}
-	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
-		t.Fatalf("expected legacy file to be archived, stat err=%v", err)
-	}
-	var summary map[string]interface{}
-	if err := readJSONFile(filepath.Join(dir, legacy.ID, subagentSummaryFile), &summary); err != nil {
-		t.Fatalf("read summary: %v", err)
-	}
-	if _, ok := summary["messages"]; ok {
-		t.Fatalf("summary should not contain raw messages: %+v", summary)
-	}
-	if _, ok := summary["progress"]; ok {
-		t.Fatalf("summary should not contain raw progress: %+v", summary)
-	}
-	if summary["message_count"] != float64(2) || summary["progress_count"] != float64(1) {
-		t.Fatalf("expected summary counts, got %+v", summary)
+	if _, err := os.Stat(oldPath); err != nil {
+		t.Fatalf("unsupported flat file should remain untouched: %v", err)
 	}
 }
 
@@ -1579,28 +1552,23 @@ func TestSubagentPromptRewritesWorkspaceAbsolutePaths(t *testing.T) {
 }
 
 func TestSubagentReadFilePassesRangeArguments(t *testing.T) {
-	var gotPath string
-	var gotLimit, gotOffset, gotStartLine int
+	var got map[string]interface{}
 	_, err := executeSubagentToolWithHandlers(context.Background(), "read_file", map[string]interface{}{
-		"path":       "notes.txt",
-		"limit":      120,
-		"offset":     7,
-		"start_line": 3,
+		"path":   "notes.txt",
+		"limit":  120,
+		"offset": 7,
 	}, subagentToolHandlers{
-		readFile: func(ctx context.Context, path string, limit, offset, startLine, maxLines int) (conversation.ToolExecutionResult, error) {
+		readFile: func(ctx context.Context, input map[string]interface{}) (conversation.ToolExecutionResult, error) {
 			_ = ctx
-			gotPath = path
-			gotLimit = limit
-			gotOffset = offset
-			gotStartLine = startLine
+			got = input
 			return conversation.ToolExecutionResult{Output: "ok"}, nil
 		},
 	})
 	if err != nil {
 		t.Fatalf("execute read_file: %v", err)
 	}
-	if gotPath != "notes.txt" || gotLimit != 120 || gotOffset != 7 || gotStartLine != 3 {
-		t.Fatalf("unexpected read_file args: path=%q limit=%d offset=%d start_line=%d", gotPath, gotLimit, gotOffset, gotStartLine)
+	if got["path"] != "notes.txt" || got["limit"] != 120 || got["offset"] != 7 {
+		t.Fatalf("unexpected read_file args: %#v", got)
 	}
 }
 

@@ -26,7 +26,7 @@ import (
 // funcs run AFTER the literal is built, so a number used in both is silently overwritten
 // by the init() one — which is exactly how a new migration can be defined, type-check,
 // and never run. Numbers 7-12 are owned by those init() funcs; new tables start at 13.
-const schemaVersion = 18
+const schemaVersion = 19
 
 // statusArkid is the terminal read-only status.
 const statusArchived = "archived"
@@ -77,7 +77,6 @@ var unknownScopeValues = map[string]bool{"unknown": true, "unk": true, "n/a": tr
 // (tenant_id, owner_id) scope generated from the caller identity.
 type Store struct {
 	db              *sql.DB
-	factAuthority   *scopedFactAuthority
 	managedFacts    *ManagedFactAuthorities
 	recallMu        sync.Mutex
 	recallSnapshots map[string]recallSnapshot
@@ -90,18 +89,7 @@ type rowQueryer interface {
 // Open opens (creating if needed) the SQLite database at path with WAL,
 // foreign_keys and a busy timeout, then applies ordered migrations.
 func Open(path string) (*Store, error) {
-	return OpenWithFactAuthority(path, Scope{}, "", "", nil)
-}
-
-// OpenWithFactAuthority installs the one desktop permitted to use the trial
-// backend. The database receipt still determines which backend is authoritative.
-func OpenWithFactAuthority(path string, scope Scope, desktop, operation string, target FactAuthority) (*Store, error) {
-	s, err := OpenWithManagedFacts(path, nil)
-	if err == nil && target != nil {
-		tenant, owner := scopeArgs(scope)
-		s.factAuthority = &scopedFactAuthority{tenant: tenant, owner: owner, desktop: desktop, operation: operation, target: target}
-	}
-	return s, err
+	return OpenWithManagedFacts(path, nil)
 }
 
 func OpenWithManagedFacts(path string, managed *ManagedFactAuthorities) (*Store, error) {
@@ -137,7 +125,7 @@ func OpenWithManagedFacts(path string, managed *ManagedFactAuthorities) (*Store,
 		db.Close()
 		return nil, err
 	}
-	if err := s.rebuildSearchIndexes(); err != nil {
+	if err := s.rebuildContextIndexes(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -194,68 +182,8 @@ func (s *Store) applyMigration(version int, statements []string) error {
 	return tx.Commit()
 }
 
-// rebuildSearchIndexes regenerates the FTS projections from the fact rows. The
-// projections are rebuildable derived data, so this healing pass runs on every
-// open: it repairs facts written before the facts index existed, and re-indexes
-// rows whose projection write failed. It is best-effort after the first pass and
-// does not fail Open once the tables exist.
-func (s *Store) rebuildSearchIndexes() error {
-	rows, err := s.db.Query(`
-		SELECT tenant_id, id, context_id, title, content, kind, status, scope, subject, predicate,
-		       source, source_excerpt, source_revision, observed_at, verified_at,
-		       provenance, supersedes_id, memory_candidate_id, version, created_at, valid_until
-		FROM wc_facts`)
-	if err != nil {
-		return err
-	}
-	items := []struct {
-		tenantID string
-		fact     Fact
-	}{}
-	for rows.Next() {
-		var tenantID string
-		var item Fact
-		err := rows.Scan(&tenantID, &item.ID, &item.ContextID, &item.Title, &item.Content, &item.Kind, &item.Status,
-			&item.Scope, &item.Subject, &item.Predicate, &item.Source, &item.SourceExcerpt, &item.SourceRevision,
-			&item.ObservedAt, &item.VerifiedAt, &item.Provenance, &item.SupersedesID, &item.MemoryCandidateID,
-			&item.Version, &item.CreatedAt, &item.ValidUntil)
-		if err != nil {
-			rows.Close()
-			return err
-		}
-		items = append(items, struct {
-			tenantID string
-			fact     Fact
-		}{tenantID, item})
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-	for _, entry := range items {
-		item := entry.fact
-		if item.Status == "superseded" || item.Status == "rejected" {
-			_, _ = s.db.Exec(`DELETE FROM wc_facts_fts WHERE tenant_id=? AND fact_id=?`, entry.tenantID, item.ID)
-			continue
-		}
-		text := indexingText(item.Title, item.Subject, item.Predicate, item.Content, item.Scope)
-		if _, err := s.db.Exec(`DELETE FROM wc_facts_fts WHERE tenant_id=? AND fact_id=?`, entry.tenantID, item.ID); err != nil {
-			continue
-		}
-		if text == "" {
-			continue
-		}
-		_, _ = s.db.Exec(`INSERT INTO wc_facts_fts(tenant_id, context_id, fact_id, text) VALUES(?, ?, ?, ?)`,
-			entry.tenantID, item.ContextID, item.ID, text)
-	}
-	// Contexts projection is also derived data; rebuild it so a stream saved before
-	// this index existed is searchable. Archived streams stay out.
-	return s.rebuildContextIndexes()
-}
-
 // rebuildContextIndexes regenerates the wc_contexts_fts projection from the
-// context rows (checkpoint text included). Best-effort per row, like the facts pass.
+// context rows (checkpoint text included). Best-effort per row.
 func (s *Store) rebuildContextIndexes() error {
 	rows, err := s.db.Query(`
 		SELECT tenant_id, id, owner_id, title, background, checkpoint_json, status FROM wc_contexts`)
@@ -302,6 +230,7 @@ func (s *Store) rebuildContextIndexes() error {
 
 // migrations holds the ordered DDL. Each version is applied in one transaction.
 var migrations = map[int][]string{
+	19: {`ALTER TABLE wc_facts ADD COLUMN frozen INTEGER NOT NULL DEFAULT 0`},
 	1: {
 		`CREATE TABLE IF NOT EXISTS wc_contexts (
 			tenant_id TEXT NOT NULL,
@@ -438,18 +367,7 @@ var migrations = map[int][]string{
 			tokenize='unicode61'
 		)`,
 	},
-	2: {
-		// Facts gain their own FTS projection so knowledge recall ranks candidates
-		// with MATCH instead of a full LIKE scan. Seeded text is pre-segmented (see
-		// indexingText); the table is a rebuildable projection.
-		`CREATE VIRTUAL TABLE IF NOT EXISTS wc_facts_fts USING fts5(
-			tenant_id UNINDEXED,
-			context_id UNINDEXED,
-			fact_id UNINDEXED,
-			text,
-			tokenize='unicode61'
-		)`,
-	},
+	2: {}, // Retired fact search projection. Keep the migration number reserved.
 	3: {
 		// Structured plan items and a per-stream "last seen" watermark. Todos are a
 		// table (not checkpoint JSON) so a single item can be edited in place with its

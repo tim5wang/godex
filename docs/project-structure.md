@@ -48,7 +48,7 @@ Top-level `skills/`, `temp/`, and `log/` are ignored only as protection for old 
 
 `ui/web/src/app/appRegistry.tsx` is the executable source of truth for built-in Web apps and sidebar routes. `ui/web/src/pages/*` files are route wrappers only. Feature code belongs in the matching `features/*` vertical slice. As of 2026-08-31 the registry exposes Chat, Files, Automation, Nodes, Notes, Skills, Agent Templates, Memory, Settings, Business Agents, TaskBoard, and Usage.
 
-`features/chat-v2` contains supporting state/components for the current Chat route; `/chat-v2` itself is only a compatibility redirect. `features/workflows` no longer owns a page: the removed Workflows product was superseded by Business Agents, and only the reusable `UiCardView` remains.
+`features/chat-v2` contains supporting state/components for the current Chat route and the route is `/chat/:channel/:sessionKey`. `features/workflows` no longer owns a page: the removed Workflows product was superseded by Business Agents, and only the reusable `UiCardView` remains.
 
 Shared UI primitives stay in `components/`; API/SSE/types/notification helpers stay in `lib/`; truly global state stays in `store/`.
 

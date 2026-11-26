@@ -56,14 +56,12 @@ type candidate struct {
 
 type Analyzer struct {
 	TranscriptsDir string
-	TempDir        string
 	MemoryDir      string
 }
 
-func NewAnalyzer(transcriptsDir, tempDir, memoryDir string) *Analyzer {
+func NewAnalyzer(transcriptsDir, memoryDir string) *Analyzer {
 	return &Analyzer{
 		TranscriptsDir: transcriptsDir,
-		TempDir:        tempDir,
 		MemoryDir:      memoryDir,
 	}
 }
@@ -128,33 +126,21 @@ func (a *Analyzer) loadTranscriptMessages() ([]Message, error) {
 }
 
 func (a *Analyzer) loadCandidates() ([]candidate, error) {
-	paths := []string{}
-	if strings.TrimSpace(a.MemoryDir) != "" {
-		paths = append(paths, filepath.Join(a.MemoryDir, candidatesFileName))
+	if strings.TrimSpace(a.MemoryDir) == "" {
+		return nil, nil
 	}
-	if strings.TrimSpace(a.TempDir) != "" {
-		paths = append(paths, filepath.Join(a.TempDir, "memory_candidates.json"))
+	data, err := os.ReadFile(filepath.Join(a.MemoryDir, candidatesFileName))
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
-	for _, path := range paths {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			continue
-		} else if err != nil {
-			return nil, err
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		if len(data) == 0 {
-			return nil, nil
-		}
-		var candidates []candidate
-		if err := json.Unmarshal(data, &candidates); err != nil {
-			return nil, err
-		}
-		return candidates, nil
+	if err != nil || len(data) == 0 {
+		return nil, err
 	}
-	return nil, nil
+	var candidates []candidate
+	if err := json.Unmarshal(data, &candidates); err != nil {
+		return nil, err
+	}
+	return candidates, nil
 }
 
 func collectConversationSignals(messages []Message) (string, []string) {

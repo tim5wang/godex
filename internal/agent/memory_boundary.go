@@ -19,9 +19,10 @@ func (a *Agent) SetMemoryBoundary(key string, local, shared *memory.Manager, wri
 	a.memoryWriter = writer
 	a.memoryMgr = local
 	a.memorySharedMgr = shared
-	a.memoryExt = memory.NewExtractor(local, "")
 	if strategy == nil {
 		a.memoryExt, strategy = buildMemoryStack(a.cfg, a.client, local)
+	} else {
+		a.memoryExt = memory.NewExtractor(local)
 	}
 	a.memoryStrategy = strategy
 	a.memoryRecallQuery = ""

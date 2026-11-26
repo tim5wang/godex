@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 package memory
 
 import (
@@ -103,12 +101,35 @@ func (m *Manager) EnsureDurable(ctx context.Context) (DurableCutoverReceipt, err
 	return m.cutoverDurableLocked(ctx, op)
 }
 
-func (m *Manager) provisionDurableWrite() error {
-	if m.durablePartition == "" || os.Getenv("GODEX_DEV_GMEM") != "1" {
-		return nil
+// Bound partitions start in gmem. Existing Markdown requires a migrated root
+// before automatic conversion. An explicit rollback takes priority over both.
+func (m *Manager) provisionDurableWrite() (*gmemDurable, error) {
+	if m.durablePartition == "" || m.durablePartition == "root" {
+		return nil, nil
 	}
-	_, err := m.cutoverDurableLocked(context.Background(), uuid.New())
-	return err
+	root, err := NewManager(filepath.Dir(m.dir)).durableMarker()
+	if err != nil || root.RollingBack {
+		return nil, err
+	}
+	if root.Operation == uuid.Nil {
+		entries, err := m.readMarkdownEntries()
+		if err != nil || len(entries) > 0 {
+			return nil, err
+		}
+	}
+	files, err := os.ReadDir(m.dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, file := range files {
+		if strings.HasPrefix(file.Name(), ".gmem-") && strings.HasSuffix(file.Name(), ".rolled-back.json") {
+			return nil, nil
+		}
+	}
+	if _, err := m.cutoverDurableLocked(context.Background(), uuid.New()); err != nil {
+		return nil, err
+	}
+	return m.durableAuthority()
 }
 
 func (a gmemDurable) seed(ctx context.Context, entries []Entry, records []StoredMemory) error {

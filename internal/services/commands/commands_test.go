@@ -915,7 +915,7 @@ func TestExecuteMemoryCandidateCommands(t *testing.T) {
 	}
 
 	// Seed the inbox directly through the extractor-compatible path.
-	extractor := memory.NewExtractor(a.MemoryMgr(), cfg.TempDir)
+	extractor := memory.NewExtractor(a.MemoryMgr())
 	added, err := extractor.Capture([]protocol.Message{
 		protocol.NewTextMessage(protocol.RoleUser, "以后请用中文回复。"),
 		protocol.NewTextMessage(protocol.RoleAssistant, "好的，我之后会使用中文回复。"),

@@ -1,19 +1,20 @@
 package memory
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/tim5wang/godex/internal/core/insights"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
+	"github.com/tim5wang/godex/internal/core/insights"
 	"github.com/tim5wang/godex/internal/domain/events"
 )
 
 func TestExtractorCapturesChinesePreferenceAndDedupes(t *testing.T) {
 	manager := NewManager(filepath.Join(t.TempDir(), "memory"))
-	extractor := NewExtractor(manager, t.TempDir())
+	extractor := NewExtractor(manager)
 
 	messages := []protocol.Message{
 		protocol.NewTextMessage(protocol.RoleUser, "以后请用中文回复。"),
@@ -39,7 +40,7 @@ func TestExtractorCapturesChinesePreferenceAndDedupes(t *testing.T) {
 		t.Fatalf("expected duplicate capture to be ignored, got %+v", again)
 	}
 
-	stored, err := LoadCandidates(extractor.SuggestionsPath())
+	stored, err := manager.ListCandidates()
 	if err != nil {
 		t.Fatalf("load stored candidates: %v", err)
 	}
@@ -59,7 +60,7 @@ func TestExtractorSkipsSuggestionsAlreadyPersistedAsMemory(t *testing.T) {
 		t.Fatalf("seed memory: %v", err)
 	}
 
-	extractor := NewExtractor(manager, t.TempDir())
+	extractor := NewExtractor(manager)
 	messages := []protocol.Message{
 		protocol.NewTextMessage(protocol.RoleUser, "修一下 runtime。"),
 		protocol.NewTextMessage(protocol.RoleAssistant, "Run go test ./... after Go changes."),
@@ -74,61 +75,46 @@ func TestExtractorSkipsSuggestionsAlreadyPersistedAsMemory(t *testing.T) {
 	}
 }
 
-func TestExtractorMigratesLegacyTempCandidatesIntoInbox(t *testing.T) {
+func TestMigrateLegacyCandidatesIntoInbox(t *testing.T) {
 	base := t.TempDir()
 	manager := NewManager(filepath.Join(base, "memory"))
-	extractor := NewExtractor(manager, filepath.Join(base, "tmp"))
-	if err := os.MkdirAll(filepath.Join(base, "tmp"), 0755); err != nil {
-		t.Fatalf("mkdir temp: %v", err)
-	}
-
-	legacy := []Candidate{newCandidate(
-		"User Preference: Reply in Chinese",
-		"Prefer Chinese responses in future sessions.",
-		"以后请用中文回复。",
-		TypeUser,
-		"turn-end-extractor",
-	)}
-	if err := os.WriteFile(filepath.Join(base, "tmp", legacyCandidatesFileName), []byte(`[
-  {
-    "fingerprint": "`+legacy[0].Fingerprint+`",
-    "title": "`+legacy[0].Title+`",
-    "summary": "`+legacy[0].Summary+`",
-    "content": "`+legacy[0].Content+`",
-    "memory_type": "`+string(legacy[0].Type)+`",
-    "source": "`+legacy[0].Source+`"
-  }
-]
-`), 0644); err != nil {
-		t.Fatalf("write legacy candidate file: %v", err)
-	}
-
+	extractor := NewExtractor(manager)
 	added, err := extractor.Capture([]protocol.Message{
 		protocol.NewTextMessage(protocol.RoleUser, "以后请用中文回复。"),
-		protocol.NewTextMessage(protocol.RoleAssistant, "好的，我之后会使用中文回复。"),
 	})
+	if err != nil || len(added) != 1 {
+		t.Fatalf("seed inbox: %+v, %v", added, err)
+	}
+	tempDir := t.TempDir()
+	source := filepath.Join(tempDir, "memory_candidates.json")
+	older := newCandidate("Legacy workflow", "Keep the checklist", "Validate with the saved checklist", TypeWorkflow, "turn-end-extractor")
+	data, err := json.Marshal([]Candidate{added[0], older})
 	if err != nil {
-		t.Fatalf("capture candidates: %v", err)
+		t.Fatal(err)
 	}
-	if len(added) != 0 {
-		t.Fatalf("expected migrated legacy candidate to dedupe new capture, got %+v", added)
+	if err := os.WriteFile(source, data, 0600); err != nil {
+		t.Fatal(err)
 	}
-
+	for range 2 {
+		if err := manager.MigrateLegacyCandidates(tempDir); err != nil {
+			t.Fatal(err)
+		}
+	}
 	stored, err := manager.ListCandidates()
-	if err != nil {
-		t.Fatalf("list inbox candidates: %v", err)
+	if err != nil || len(stored) != 2 || stored[1].Fingerprint != older.Fingerprint {
+		t.Fatalf("merged inbox: %+v, %v", stored, err)
 	}
-	if len(stored) != 1 {
-		t.Fatalf("expected one migrated inbox candidate, got %+v", stored)
+	if _, err := os.Stat(source); !os.IsNotExist(err) {
+		t.Fatalf("legacy inbox still active: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(base, "tmp", legacyCandidatesFileName)); !os.IsNotExist(err) {
-		t.Fatalf("expected legacy temp candidates to be removed, got %v", err)
+	if archived, err := os.ReadFile(source + ".migrated"); err != nil || string(archived) != string(data) {
+		t.Fatalf("source archive differs: %v", err)
 	}
 }
 
 func TestAcceptAndDismissCandidate(t *testing.T) {
 	manager := NewManager(filepath.Join(t.TempDir(), "memory"))
-	extractor := NewExtractor(manager, "")
+	extractor := NewExtractor(manager)
 	messages := []protocol.Message{
 		protocol.NewTextMessage(protocol.RoleUser, "以后请用中文回复。"),
 		protocol.NewTextMessage(protocol.RoleAssistant, "好的，我之后会使用中文回复。"),
@@ -184,7 +170,7 @@ func TestAcceptAndDismissCandidate(t *testing.T) {
 
 func TestAcceptCandidateWithAlwaysInclude(t *testing.T) {
 	manager := NewManager(filepath.Join(t.TempDir(), "memory"))
-	extractor := NewExtractor(manager, "")
+	extractor := NewExtractor(manager)
 	added, err := extractor.Capture([]protocol.Message{
 		protocol.NewTextMessage(protocol.RoleUser, "发布前记得先跑回归。"),
 		protocol.NewTextMessage(protocol.RoleAssistant, "Run go test ./... after Go changes."),
@@ -210,7 +196,7 @@ func TestAcceptCandidateWithAlwaysInclude(t *testing.T) {
 
 func TestDismissCandidateSuppressesImmediateRecapture(t *testing.T) {
 	manager := NewManager(filepath.Join(t.TempDir(), "memory"))
-	extractor := NewExtractor(manager, t.TempDir())
+	extractor := NewExtractor(manager)
 
 	first, err := extractor.CaptureInsightsReport(&insights.Report{
 		Frictions: []string{
@@ -261,7 +247,7 @@ func TestExtractorDedupesSemanticallyEquivalentCandidatesAgainstDurableMemory(t 
 		t.Fatalf("seed durable memory: %v", err)
 	}
 
-	extractor := NewExtractor(manager, t.TempDir())
+	extractor := NewExtractor(manager)
 	added, err := extractor.CaptureInsightsReport(&insights.Report{
 		Frictions: []string{
 			"Model/API timeouts are recurring and should be treated as a first-class runtime friction.",
@@ -277,7 +263,7 @@ func TestExtractorDedupesSemanticallyEquivalentCandidatesAgainstDurableMemory(t 
 
 func TestExtractorCapturesInsightsReportCandidates(t *testing.T) {
 	manager := NewManager(filepath.Join(t.TempDir(), "memory"))
-	extractor := NewExtractor(manager, t.TempDir())
+	extractor := NewExtractor(manager)
 
 	added, err := extractor.CaptureInsightsReport(&insights.Report{
 		AgentMDAdditions: []string{
@@ -301,7 +287,7 @@ func TestExtractorCapturesInsightsReportCandidates(t *testing.T) {
 
 func TestExtractorCapsLargeInsightsReportBatches(t *testing.T) {
 	manager := NewManager(filepath.Join(t.TempDir(), "memory"))
-	extractor := NewExtractor(manager, t.TempDir())
+	extractor := NewExtractor(manager)
 
 	added, err := extractor.CaptureInsightsReport(&insights.Report{
 		AgentMDAdditions: []string{
@@ -325,7 +311,7 @@ func TestExtractorCapsLargeInsightsReportBatches(t *testing.T) {
 
 func TestExtractorCapturesRecurringTimelineFrictions(t *testing.T) {
 	manager := NewManager(filepath.Join(t.TempDir(), "memory"))
-	extractor := NewExtractor(manager, t.TempDir())
+	extractor := NewExtractor(manager)
 
 	added, err := extractor.CaptureTimeline([]events.Event{
 		{Type: events.EventWarningRaised, Payload: events.NoticePayload{Message: "context deadline exceeded while awaiting headers"}},
@@ -366,7 +352,7 @@ func TestExtractorCaptureProjectDocs(t *testing.T) {
 	base := t.TempDir()
 	workspace := filepath.Join(base, "workspace")
 	manager := NewManager(filepath.Join(base, "memory"))
-	extractor := NewExtractor(manager, filepath.Join(base, "tmp"))
+	extractor := NewExtractor(manager)
 	if err := os.MkdirAll(filepath.Join(workspace, "docs"), 0755); err != nil {
 		t.Fatalf("mkdir docs: %v", err)
 	}
@@ -425,7 +411,7 @@ func TestExtractorProjectDocsRespectsDismissSuppression(t *testing.T) {
 	base := t.TempDir()
 	workspace := filepath.Join(base, "workspace")
 	manager := NewManager(filepath.Join(base, "memory"))
-	extractor := NewExtractor(manager, filepath.Join(base, "tmp"))
+	extractor := NewExtractor(manager)
 	if err := os.MkdirAll(workspace, 0755); err != nil {
 		t.Fatalf("mkdir workspace: %v", err)
 	}
@@ -465,7 +451,7 @@ It centralizes session management and shared tooling.
 func TestAcceptWorkMethodAndWorkFactCandidates(t *testing.T) {
 	for _, typ := range []Type{TypeWorkMethod, TypeWorkFact} {
 		manager := NewManager(filepath.Join(t.TempDir(), "memory"))
-		extractor := NewExtractor(manager, t.TempDir())
+		extractor := NewExtractor(manager)
 
 		added, err := extractor.captureCandidates([]Candidate{
 			newCandidate(

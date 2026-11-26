@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 package memorymigration
 
 import (
@@ -135,7 +133,7 @@ func (t cutoverTrial) applyFactChange(ctx context.Context, ports store.Ports, tx
 	if input.IfVersion != before.Version {
 		return factChangeReceipt{}, workcontext.ErrConflict
 	}
-	after, err := t.nextFact(input.After, before, at)
+	after, err := t.nextFact(input.After, before, batchID, at)
 	if err != nil {
 		return factChangeReceipt{}, err
 	}
@@ -237,13 +235,16 @@ func (t cutoverTrial) projectionFromReceipt(id string, entry factChangeReceipt) 
 		version: entry.Projection, created: entry.ProjectionAt, invalid: entry.Invalid}
 }
 
-func (t cutoverTrial) nextFact(after, before workcontext.Fact, at time.Time) (workcontext.Fact, error) {
+func (t cutoverTrial) nextFact(after, before workcontext.Fact, batchID string, at time.Time) (workcontext.Fact, error) {
 	if after.ContextID != "" && after.ContextID != t.desktop {
 		return workcontext.Fact{}, workcontext.ErrInvalid
 	}
 	verifiedReplacement := after.Status == "confirmed" && after.SupersedesID != "" && after.Provenance == "system_query" &&
 		strings.HasPrefix(after.Source, "verification://")
-	if before.ID == "" && after.Status != "candidate" && after.Status != "observed" && !verifiedReplacement {
+	verifiedCapture := strings.HasPrefix(batchID, "capture:") && after.Status == "confirmed" &&
+		(after.Kind == "preference" || after.Kind == "decision") && after.Provenance == "human_report" &&
+		after.Source == "extraction://"+strings.TrimPrefix(batchID, "capture:")
+	if before.ID == "" && after.Status != "candidate" && after.Status != "observed" && !verifiedReplacement && !verifiedCapture {
 		return workcontext.Fact{}, fmt.Errorf("%w: a new fact requires review", workcontext.ErrInvalid)
 	}
 	if (before.ID != "" && after.SupersedesID != before.SupersedesID) || after.MemoryCandidateID != before.MemoryCandidateID {
@@ -255,9 +256,14 @@ func (t cutoverTrial) nextFact(after, before workcontext.Fact, at time.Time) (wo
 	if after.CreatedAt == "" {
 		after.CreatedAt = at.Format(time.RFC3339Nano)
 	}
-	after.VerifiedAt = before.VerifiedAt
 	if after.Status == "confirmed" {
-		after.VerifiedAt = at.Format(time.RFC3339Nano)
+		if before.Status != "confirmed" || after.VerifiedAt != before.VerifiedAt {
+			after.VerifiedAt = at.Format(time.RFC3339Nano)
+		}
+	} else if after.Content == before.Content {
+		after.VerifiedAt = before.VerifiedAt
+	} else {
+		after.VerifiedAt = ""
 	}
 	return after, workcontext.ValidateCutoverFact(after)
 }

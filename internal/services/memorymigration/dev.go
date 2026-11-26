@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 package memorymigration
 
 import (
@@ -72,6 +70,13 @@ func migrateDevMemory(ctx context.Context, cfg *config.Config, out io.Writer) er
 		return err
 	}
 	defer lock.Close()
+	if err := memory.NewManager(cfg.MemoryDir).MigrateLegacyCandidates(cfg.TempDir); err != nil {
+		return fmt.Errorf("migrate temporary memory inbox: %w", err)
+	}
+	localOwner := memory.Owner{UserID: "local-operator"}
+	if err := memory.ImportLegacyPreferences(cfg.MemoryDir, localOwner, memory.PersonalManager(cfg.MemoryDir, localOwner)); err != nil {
+		return fmt.Errorf("migrate local operator preferences: %w", err)
+	}
 	desktops, err := devDesktops(ctx, path)
 	if err != nil {
 		return err
@@ -104,9 +109,6 @@ func migrateDevMemory(ctx context.Context, cfg *config.Config, out io.Writer) er
 	}{time.Now().UTC(), desktops, receipts}
 	key := filepath.Join(cfg.StateDir, "gmem-dev")
 	if err := fsutil.WriteJSONAtomic(filepath.Join(key, "receipt.json"), report, 0600); err != nil {
-		return err
-	}
-	if err := fsutil.WriteFileAtomic(filepath.Join(key, "enabled"), []byte("gmem\n"), 0600); err != nil {
 		return err
 	}
 	return json.NewEncoder(out).Encode(report)

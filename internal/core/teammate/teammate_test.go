@@ -13,6 +13,7 @@ import (
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/platform/localstore"
+	"github.com/tim5wang/godex/internal/platform/tooling"
 	"github.com/tim5wang/godex/internal/toolruntime"
 )
 
@@ -43,10 +44,11 @@ func TestWorkspaceBoundToolHelpers(t *testing.T) {
 		t.Fatalf("write file: %v", err)
 	}
 
-	content, err := manager.tooling.ReadFile("notes/example.txt", 0)
+	result, err := manager.tooling.ReadFileLines(tooling.ReadFileLinesOptions{Path: "notes/example.txt", IncludeLineNumbers: false})
 	if err != nil {
 		t.Fatalf("read file: %v", err)
 	}
+	content := result.Content
 	if content != "hello world" {
 		t.Fatalf("expected file content %q, got %q", "hello world", content)
 	}
@@ -55,23 +57,28 @@ func TestWorkspaceBoundToolHelpers(t *testing.T) {
 		t.Fatalf("edit file: %v", err)
 	}
 
-	content, err = manager.tooling.ReadFile("notes/example.txt", 0)
+	result, err = manager.tooling.ReadFileLines(tooling.ReadFileLinesOptions{Path: "notes/example.txt", IncludeLineNumbers: false})
 	if err != nil {
 		t.Fatalf("read edited file: %v", err)
 	}
+	content = result.Content
 	if content != "hello godex" {
 		t.Fatalf("expected edited content %q, got %q", "hello godex", content)
 	}
 
-	content, err = manager.tooling.ReadFile(filepath.Join(filepath.Base(workspace), "notes", "example.txt"), 0)
+	result, err = manager.tooling.ReadFileLines(tooling.ReadFileLinesOptions{
+		Path:               filepath.Join(filepath.Base(workspace), "notes", "example.txt"),
+		IncludeLineNumbers: false,
+	})
 	if err != nil {
 		t.Fatalf("read duplicated basename path: %v", err)
 	}
+	content = result.Content
 	if content != "hello godex" {
 		t.Fatalf("expected duplicated basename read content %q, got %q", "hello godex", content)
 	}
 
-	if _, err := manager.tooling.ReadFile("../outside.txt", 0); err == nil {
+	if _, err := manager.tooling.ReadFileLines(tooling.ReadFileLinesOptions{Path: "../outside.txt"}); err == nil {
 		t.Fatal("expected reading outside workspace to fail")
 	}
 	if _, err := manager.tooling.WriteFile("../outside.txt", "nope"); err == nil {

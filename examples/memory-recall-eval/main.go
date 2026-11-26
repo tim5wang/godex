@@ -116,7 +116,7 @@ func main() {
 	noCatalog := flag.Bool("without-catalog", false, "ablate the scoped catalog while keeping the same eligible facts and ranking kernel")
 	literal := flag.Bool("literal-query", false, "ablate task-aware planning and search only the latest message")
 	corpusPath := flag.String("corpus", "", "optional labeled JSON corpus; defaults to embedded fixture")
-	shadow := flag.Bool("gmem-shadow", false, "compare with the isolated G02 gmem projection (requires gmem_probe tag)")
+	shadow := flag.Bool("gmem-shadow", false, "compare with the isolated G02 gmem projection")
 	flag.Parse()
 	rawCorpus := corpusJSON
 	var err error
@@ -185,9 +185,12 @@ func evaluateReport(label string, rawCorpus []byte, withCatalog, withPlan, shado
 	if err != nil {
 		return report{}, err
 	}
-	m := memory.PersonalManager(filepath.Join(dir, "source", "memory"), memory.Owner{
+	memoryRoot := filepath.Join(dir, "source", "memory")
+	personal := memory.PersonalManager(memoryRoot, memory.Owner{
 		TenantID: scope.TenantID, UserID: scope.OwnerID,
 	})
+	// The shadow comparison starts from an explicitly seeded Markdown snapshot.
+	m := memory.NewScopedManager(memoryRoot, personal.Scope())
 	sourceFacts := map[string]workcontext.Fact{}
 	desktopIDs := map[string]string{}
 	personalIDs := map[string]string{}

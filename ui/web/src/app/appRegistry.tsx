@@ -15,7 +15,7 @@ import {
   DesktopOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import { Navigate, Route, type RouteObject, useLocation } from "react-router-dom";
+import { Route, type RouteObject } from "react-router-dom";
 import { PageErrorBoundary } from "../components/PageErrorBoundary";
 
 type PageModule = Record<string, ComponentType>;
@@ -260,32 +260,12 @@ export function builtinAppRoutes(): RouteObject[] {
   );
 }
 
-export function LegacyChatRedirect() {
-  const location = useLocation();
-  const sessionKey = location.pathname.split("/").filter(Boolean).at(-1) ?? "";
-  const search = location.search || "";
-  return <Navigate to={`/chat/web/${encodeURIComponent(sessionKey)}${search}`} replace />;
-}
-
-/** Redirect legacy /chat/:channel/:sessionKey deep links to the V2 layout. */
-export function LegacyChatSessionRedirect() {
-  const location = useLocation();
-  const segments = location.pathname.split("/").filter(Boolean);
-  const channel = segments[1] ?? "web";
-  const sessionKey = segments[2] ?? "";
-  const search = location.search || "";
-  return <Navigate to={`/chat/${encodeURIComponent(channel)}/${encodeURIComponent(sessionKey)}${search}`} replace />;
-}
-
 export function renderBuiltinAppRoutes() {
   return (
     <>
       {builtinAppRoutes().map((route) => (
         <Route key={route.path} path={route.path} element={route.element} />
       ))}
-      <Route path="/chat-v2" element={<Navigate to="/chat" replace />} />
-      <Route path="/chat-v2/:channel/:sessionKey" element={<LegacyChatSessionRedirect />} />
-      <Route path="/chat/:sessionKey" element={<LegacyChatRedirect />} />
     </>
   );
 }

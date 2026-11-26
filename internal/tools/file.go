@@ -16,26 +16,17 @@ type readFileArgs struct {
 	Limit              int    `json:"limit,omitempty"`
 	Offset             int    `json:"offset,omitempty"`
 	IncludeLineNumbers *bool  `json:"include_line_numbers,omitempty"`
-	// Deprecated: preserved for backward compat, mapped to offset/limit.
-	StartLine int `json:"start_line,omitempty"`
-	MaxLines  int `json:"max_lines,omitempty"`
 }
 
 func (a readFileArgs) effectiveOffset() int {
 	if a.Offset > 0 {
 		return a.Offset
 	}
-	if a.StartLine > 0 {
-		return a.StartLine
-	}
 	return 1
 }
 
 func (a readFileArgs) effectiveLimit() int {
-	if a.Limit > 0 {
-		return a.Limit
-	}
-	return a.MaxLines
+	return a.Limit
 }
 
 type writeFileArgs struct {

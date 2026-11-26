@@ -220,7 +220,7 @@ type insightsSnapshot struct {
 func NewService(cfg *config.Config) *Service {
 	service := &Service{cfg: cfg}
 	service.analyze = func(input insights.Input) (*insights.Report, error) {
-		return insights.NewAnalyzer(cfg.TranscriptsDir, cfg.TempDir, cfg.MemoryDir).Analyze(input)
+		return insights.NewAnalyzer(cfg.TranscriptsDir, cfg.MemoryDir).Analyze(input)
 	}
 	return service
 }
@@ -234,7 +234,7 @@ func (s *Service) SetConfig(cfg *config.Config) {
 	defer s.mu.Unlock()
 	s.cfg = cfg
 	s.analyze = func(input insights.Input) (*insights.Report, error) {
-		return insights.NewAnalyzer(cfg.TranscriptsDir, cfg.TempDir, cfg.MemoryDir).Analyze(input)
+		return insights.NewAnalyzer(cfg.TranscriptsDir, cfg.MemoryDir).Analyze(input)
 	}
 }
 

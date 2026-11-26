@@ -32,7 +32,7 @@ func TestParseStrategyKindNormalizesInputs(t *testing.T) {
 
 func TestNewStrategyDefaultsToPerTurn(t *testing.T) {
 	manager := NewManager(filepath.Join(t.TempDir(), "memory"))
-	extractor := NewExtractor(manager, t.TempDir())
+	extractor := NewExtractor(manager)
 	strategy := NewStrategy(StrategyOptions{Kind: "", Extract: extractor})
 	if strategy.Kind() != StrategyPerTurn {
 		t.Fatalf("expected per-turn strategy, got %q", strategy.Kind())
@@ -76,7 +76,7 @@ func TestAgentOnlyStrategySkipsCapture(t *testing.T) {
 
 func TestConsolidatedStrategyCapturesAndMaintains(t *testing.T) {
 	manager := NewManager(filepath.Join(t.TempDir(), "memory"))
-	extractor := NewExtractor(manager, t.TempDir())
+	extractor := NewExtractor(manager)
 	maintainCalls := 0
 	consolidator := NewConsolidator(ConsolidatorOptions{
 		Manager: manager,

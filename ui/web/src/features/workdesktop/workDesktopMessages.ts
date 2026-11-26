@@ -1,8 +1,11 @@
+import { memoryCurationMessages } from "./memoryCurationMessages";
+
 // Work Desktop messages. Merged into the existing i18n tree (src/i18n/messages.ts) as
 // `workDesktop`, not a second translator. Both locales must keep identical keys
 // (asserted by src/i18n/messagesParity.test.ts and the work desktop model test).
 export const workDesktopMessages = {
   zh: {
+    ...memoryCurationMessages.zh,
     title: "工作桌面",
     subtitle: "沿工作主线组织背景、进展、委派与可追溯知识。每条主线长期维护：背景与目标、检查点、计划（TODO/截止时间）、资源引用、主题对话、委派任务与带来源的事实。AI 会随工作过程主动维护这些内容，你也可以就地编辑。",
     store: "个人 SQLite 存储",
@@ -438,6 +441,7 @@ export const workDesktopMessages = {
     invalidInput: "输入不完整或无效",
   },
   en: {
+    ...memoryCurationMessages.en,
     title: "Work Desktop",
     subtitle: "Organise background, progress, delegation and traceable knowledge around long-running work streams. Each stream is kept over time: background and goal, checkpoints, a plan (todos with due dates), resource references, topic conversations, delegated tasks and sourced facts. The Agent maintains these as you work, and you can edit them in place.",
     store: "Personal SQLite store",

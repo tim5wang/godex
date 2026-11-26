@@ -461,7 +461,7 @@ function handleWorkContext(store: Store) {
 
     if (ctx && ctxMatch) {
       const sub = ctxMatch[2] ?? "";
-      if (sub === "/memory/issues" && method === "GET") return json([]);
+      if (["/memory/issues", "/memory/verifications", "/memory/extractions"].includes(sub) && method === "GET") return json([]);
       if (!sub && method === "GET") return json(detail(ctx));
       // Model the version check and reload the saved document after an edit.
       if (sub === "/architecture") {
@@ -1937,6 +1937,94 @@ test("recalls facts by scope, reviews a candidate and submits a memory candidate
   await boards(page).getByRole("button", { name: rx("提交记忆候选") }).click();
   await expect(page.getByText("已在记忆候选箱", { exact: true })).toBeVisible();
   expect(store.writes).toContain("POST /v1/work-contexts/ctx-1/facts/fact-1/memory-candidate");
+});
+
+test("edits, freezes and restores a desk memory from its revision history", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  const store = await install(page, seededStore());
+  const revisions: Array<Record<string, unknown>> = [];
+  await page.route("**/api/v1/work-contexts/ctx-1/memory/verifications", (route) => route.fulfill({ json: revisions }));
+  await page.route("**/api/v1/work-contexts/ctx-1/facts/fact-1/curation", async (route) => {
+    const request = route.request().postDataJSON();
+    const fact = store.facts.find((item) => item.id === "fact-1")!;
+    expect(request.if_version).toBe(fact.version);
+    const before = { ...fact };
+    if (request.undo) {
+      Object.assign(fact, { content: "原始内容", version: fact.version + 1, frozen: false });
+    } else {
+      expect(request.frozen).toBe(true);
+      expect(request.reason).toBe("复核录音");
+      Object.assign(fact, { content: request.content, version: fact.version + 1, frozen: true, status: "observed" });
+    }
+    revisions.unshift({ id: `audit-${fact.version}`, actor_id: "operator", created_at: NOW, entries: [
+      { action: "human_edit", reason: request.reason, changes: [{ before, after: { ...fact } }] },
+    ] });
+    await route.fulfill({ json: fact });
+  });
+  await openSection(page, "知识");
+  const card = boards(page).locator(".wd-knowledge").filter({ hasText: "退化可能来自解码参数" });
+  await card.locator(".wd-knowledge-head").click();
+  await card.getByRole("button", { name: "编辑记忆", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "编辑记忆" });
+  await dialog.getByRole("textbox", { name: "记忆正文" }).fill("已人工更正的内容");
+  await dialog.getByRole("textbox", { name: "修改原因" }).fill("复核录音");
+  await dialog.getByRole("button", { name: rx("保存") }).click();
+  await expect(card.getByText("已冻结", { exact: true })).toBeVisible();
+  await expect(card.getByText("已人工更正的内容", { exact: true })).toBeVisible();
+  await card.getByRole("button", { name: "撤销上次人工修改" }).click();
+  await expect(card.getByText("已冻结", { exact: true })).toHaveCount(0);
+  await expect(card.getByText("原始内容", { exact: true })).toBeVisible();
+});
+
+test("explores a desk memory graph and opens the relationship evidence", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  await install(page, seededStore());
+  const focus = { id: "client", name: "Client", kind: "module", active: true, evidence: [] };
+  const alternate = { ...focus, id: "client-prod" };
+  const neighbor = { id: "transport", name: "Transport", kind: "module", active: true, evidence: [] };
+  await page.route(/\/api\/v1\/work-contexts\/ctx-1\/memory\/concepts\?/, (route) => route.fulfill({
+    json: { items: [{ name: "Client", recent_fact_count: new URL(route.request().url()).searchParams.get("weight") === "recent" ? 1 : 0, variants: [
+      { id: focus.id, kind: "module", applicability: "test", active: true },
+      { id: alternate.id, kind: "module", applicability: "prod", active: true },
+    ], evidence: [
+      { fact_id: "fact-1", fact_version: 1, current: true, source: "report://test" },
+      { fact_id: "fact-prod", fact_version: 2, current: true, source: "report://prod" },
+      { fact_id: "fact-extra", fact_version: 1, current: true, source: "report://extra" },
+    ] }], total: 1 },
+  }));
+  await page.route("**/api/v1/work-contexts/ctx-1/memory/entities/client/neighbors", (route) => route.fulfill({ json: {
+    focus, neighbors: [neighbor],
+    relations: [{ id: "r1", from_id: "client", to_id: "transport", kind: "part_of", fact_id: "fact-1", active: true }],
+  } }));
+  await page.route("**/api/v1/work-contexts/ctx-1/memory/entities/client-prod/neighbors", (route) => route.fulfill({ json: {
+    focus: alternate, neighbors: [], relations: [],
+  } }));
+  await openSection(page, "知识");
+  const board = boards(page);
+  await board.getByText("概念与证据关系", { exact: true }).click();
+  const word = board.getByRole("button", { name: "Client", exact: true });
+  await expect(word).toHaveCount(1);
+  await expect(word).toHaveCSS("font-size", "16px");
+  await expect(word).toHaveAttribute("title", "3 条有效事实");
+  await board.getByText("近 30 天变化", { exact: true }).click();
+  await expect(word).toHaveCSS("font-size", "14px");
+  await expect(word).toHaveAttribute("title", "近 30 天新增或修改了 1 条有效事实");
+  await board.getByText("有效事实", { exact: true }).click();
+  await expect(word).toHaveCSS("font-size", "16px");
+  await word.click();
+  await expect(board.getByRole("button", { name: /report:\/\/test/ })).toBeVisible();
+  await expect(board.getByRole("button", { name: /report:\/\/prod/ })).toBeVisible();
+  const scope = board.getByRole("combobox", { name: "关系图的实体范围" });
+  await scope.click();
+  await page.getByRole("option", { name: "module · prod" }).click();
+  await expect(board.getByText("这个实体暂无已核实的关系")).toBeVisible();
+  await scope.click();
+  await page.getByRole("option", { name: "module · test" }).click();
+  await expect(board.locator("canvas")).toBeVisible();
+  await expect(board.getByText("Client → Transport", { exact: true })).toBeVisible();
+  await board.getByRole("button", { name: rx("支持事实") }).click();
+  await expect(board.locator(".wd-knowledge")).toHaveCount(1);
+  await expect(board.locator(".wd-knowledge").getByText("退化可能来自解码参数", { exact: true })).toBeVisible();
 });
 
 test("renders knowledge as markdown and collapses entries to their title until opened", async ({ page }) => {

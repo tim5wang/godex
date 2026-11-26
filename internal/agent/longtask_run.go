@@ -65,8 +65,6 @@ func containsString_(items []string, want string) bool {
 	return false
 }
 
-func slicesContainString(items []string, want string) bool { return containsString_(items, want) }
-
 // stopOnFailureDefault is the default for the longtask run loop when the
 // caller does not set StopOnFailure. Default true: any blocked story stops
 // the run, matching the documented "任一失败 = 停" semantics.

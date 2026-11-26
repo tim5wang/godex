@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 package memorymigration
 
 import (
@@ -48,9 +46,9 @@ func (t cutoverTrial) Capture(ctx context.Context, c workcontext.FactCutover, ba
 			if err != nil {
 				return err
 			}
-			batchID := jobID
-			if batchID == "" {
-				batchID = uuid.NewString()
+			batchID := uuid.NewString()
+			if jobID != "" {
+				batchID = "capture:" + jobID
 			}
 			if _, err := t.writeFactBatch(ctx, ports, tx, journal, facts, targets, changes, batchID, at); err != nil {
 				return err

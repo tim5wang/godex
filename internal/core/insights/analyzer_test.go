@@ -11,13 +11,9 @@ import (
 func TestAnalyzerBuildsStructuredReport(t *testing.T) {
 	base := t.TempDir()
 	transcriptsDir := filepath.Join(base, "transcripts")
-	tempDir := filepath.Join(base, "tmp")
 	memoryDir := filepath.Join(base, "memory")
 	if err := os.MkdirAll(transcriptsDir, 0755); err != nil {
 		t.Fatalf("mkdir transcripts: %v", err)
-	}
-	if err := os.MkdirAll(tempDir, 0755); err != nil {
-		t.Fatalf("mkdir temp: %v", err)
 	}
 	if err := os.MkdirAll(memoryDir, 0755); err != nil {
 		t.Fatalf("mkdir memory: %v", err)
@@ -43,7 +39,7 @@ func TestAnalyzerBuildsStructuredReport(t *testing.T) {
 		ActiveBundles: []string{"core_code", "planning"},
 	}
 
-	analyzer := NewAnalyzer(transcriptsDir, tempDir, memoryDir)
+	analyzer := NewAnalyzer(transcriptsDir, memoryDir)
 	report, err := analyzer.Analyze(Input{
 		CurrentMessages: []Message{
 			{Text: "请帮我 review 这个 runtime 改动。"},

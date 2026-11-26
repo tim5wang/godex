@@ -557,11 +557,8 @@ func TestRecordEventDedup(t *testing.T) {
 	}
 }
 
-// TestReopenRebuildsFactIndex verifies reopening a database that already holds
-// facts succeeds and repopulates the FTS projection. The initial projection is
-// written in-transaction, but a reopen must rebuild cleanly — a mismatch between
-// the rebuild SELECT and its scan targets took the whole store offline here.
-func TestReopenRebuildsFactIndex(t *testing.T) {
+// TestReopenPreservesFactRecall covers reopening with existing facts.
+func TestReopenPreservesFactRecall(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "work-contexts.sqlite")
 	store, err := Open(path)
@@ -586,13 +583,6 @@ func TestReopenRebuildsFactIndex(t *testing.T) {
 		t.Fatalf("reopen with existing facts: %v", err)
 	}
 	defer reopened.Close()
-	var indexed int
-	if err := reopened.db.QueryRow(`SELECT COUNT(*) FROM wc_facts_fts`).Scan(&indexed); err != nil {
-		t.Fatalf("count facts_fts: %v", err)
-	}
-	if indexed != 1 {
-		t.Fatalf("rebuilt facts_fts rows = %d, want 1", indexed)
-	}
 	got, err := reopened.Recall(ctx, testScope(), a.ID, "current", "短句")
 	if err != nil {
 		t.Fatalf("Recall after reopen: %v", err)

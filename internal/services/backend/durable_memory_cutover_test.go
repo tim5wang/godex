@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 package backend
 
 import (
@@ -34,7 +32,8 @@ func TestDurableMemoryCutoverThroughSessionRef(t *testing.T) {
 			svc.refreshWorkContextFeedback(session)
 			writer := session.agent.MemoryWriter()
 			input := memory.SaveInput{Title: "Quartz session note", Summary: "Quartz session note", Content: "Quartz is only for this session", Type: memory.TypeProject}
-			seed, err := writer.Remember(input)
+			bound := memory.BoundSessionManager(cfg.MemoryDir, owner, ref.OwnerNodeID, ref.SessionID)
+			seed, err := memory.NewScopedManager(cfg.MemoryDir, bound.Scope()).Remember(input)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -60,7 +60,7 @@ func planDreamIssues(groups [][]string, facts map[string]Fact, change func(strin
 			delete(ids, id)
 			f := facts[id]
 			evidence.Before = append(evidence.Before, f)
-			if f.Status == "confirmed" || f.Status == "candidate" || f.Status == "observed" {
+			if !f.Frozen && (f.Status == "confirmed" || f.Status == "candidate" || f.Status == "observed") {
 				change(id, "stale", "conflict", "")
 			}
 			evidence.Versions[id] = facts[id].Version
@@ -271,6 +271,12 @@ func planHumanResolution(issues []MemoryIssue, issueID string, input ResolveMemo
 			if input.Versions[f.ID] != f.Version {
 				return resolution, ErrConflict
 			}
+			if f.Frozen {
+				if f.ID != input.KeepID {
+					return resolution, errFrozenFact
+				}
+				continue
+			}
 			status := "archived"
 			if f.ID == input.KeepID {
 				status = "observed"
@@ -299,8 +305,14 @@ func persistHumanResolution(ctx context.Context, tx *sql.Tx, tenant, id string, 
 			return err
 		}
 	}
+	archived := 0
+	for _, mutation := range resolution.Mutations {
+		if mutation.AfterStatus == "archived" {
+			archived++
+		}
+	}
 	return recordEventTx(ctx, tx, tenant, id, "fact_reviewed",
-		fmt.Sprintf("解决记忆冲突：保留 %s，归档 %d 条", resolution.KeepID, len(resolution.Mutations)-1),
+		fmt.Sprintf("解决记忆冲突：保留 %s，归档 %d 条", resolution.KeepID, archived),
 		"human", "memory_issue:"+resolution.IssueID, nowRFC3339())
 }
 

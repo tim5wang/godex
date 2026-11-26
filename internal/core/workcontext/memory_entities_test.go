@@ -151,6 +151,14 @@ func TestMemoryEntityPartOfIsOneHopAndRequiresLiveProof(t *testing.T) {
 	if _, err = s.SaveEntityRelation(ctx, testScope(), c.ID, EntityRelationInput{FromID: d.ID, ToID: b.ID, Kind: "part_of", FactID: grandchild.ID, FactVersion: grandchild.Version, Reason: "explicit second level"}); err != nil {
 		t.Fatal(err)
 	}
+	graph, err := s.MemoryNeighborhood(ctx, testScope(), c.ID, a.ID)
+	if err != nil || graph.Focus.ID != a.ID || len(graph.Neighbors) != 1 || graph.Neighbors[0].ID != b.ID ||
+		len(graph.Relations) != 1 || graph.Relations[0].FactID != child.ID {
+		t.Fatalf("invalid proof neighborhood: %+v %v", graph, err)
+	}
+	if _, err := s.MemoryNeighborhood(ctx, Scope{TenantID: testScope().TenantID, OwnerID: "other"}, c.ID, a.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("graph crossed owners: %v", err)
+	}
 	hits, err := s.RecallCurrent(ctx, testScope(), c.ID, "AE2 wc_attention_actions snooze")
 	if err != nil {
 		t.Fatal(err)
@@ -174,6 +182,10 @@ func TestMemoryEntityPartOfIsOneHopAndRequiresLiveProof(t *testing.T) {
 	}
 	if _, err = s.ReviewFact(ctx, testScope(), c.ID, child.ID, FactReview{Status: "stale", IfVersion: child.Version}); err != nil {
 		t.Fatal(err)
+	}
+	graph, err = s.MemoryNeighborhood(ctx, testScope(), c.ID, a.ID)
+	if err != nil || len(graph.Relations) != 0 {
+		t.Fatalf("graph retained a stale edge: %+v %v", graph, err)
 	}
 	hits, _ = s.RecallCurrent(ctx, testScope(), c.ID, "AE2 wc_attention_actions snooze")
 	for _, f := range hits {
@@ -311,5 +323,96 @@ func TestEntityRelationRejectsLongCycle(t *testing.T) {
 	}
 	if _, err := s.SaveEntityRelation(ctx, testScope(), c.ID, EntityRelationInput{FromID: first.ID, ToID: previous.ID, Kind: "part_of", FactID: firstProof.ID, FactVersion: firstProof.Version, Reason: "would close a long cycle"}); !errors.Is(err, ErrInvalid) {
 		t.Fatal("long hierarchy bypassed cycle detection", err)
+	}
+}
+
+func TestMemoryConceptsGroupDisplayNamesBeforePagination(t *testing.T) {
+	s := newTestStore(t)
+	ctx, scope := t.Context(), testScope()
+	desktop := mustCreate(t, s, scope, "concept cloud")
+	makeFact := func(environment string) Fact {
+		t.Helper()
+		fact, err := s.CreateFact(ctx, scope, desktop.ID, FactInput{
+			Title: "验证结果", Content: "检查通过", Kind: "fact", Scope: fmt.Sprintf(`{"env":%q}`, environment),
+			Source: "report://fixture/" + environment, ObservedAt: "2026-11-12T00:00:00Z",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fact, err = s.ReviewFact(ctx, scope, desktop.ID, fact.ID, FactReview{Status: "confirmed", IfVersion: fact.Version})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fact
+	}
+	testFact, prodFact := makeFact("test"), makeFact("prod")
+	if _, err := s.db.ExecContext(ctx, "UPDATE wc_facts SET created_at=? WHERE id=?", dreamTime(time.Now().AddDate(0, 0, -40)), testFact.ID); err != nil {
+		t.Fatal(err)
+	}
+	var variants []MemoryEntity
+	for _, input := range []struct {
+		fact       Fact
+		kind, name string
+		aliases    []string
+	}{
+		{testFact, "module", "SHPVoiceKit", []string{"voice_test"}},
+		{testFact, "project", "SHPVoiceKit", nil},
+		{prodFact, "module", "SHPVoiceKit", nil},
+		{prodFact, "symbol", "VoiceKitWavRunner", nil},
+	} {
+		entity, err := s.SaveMemoryEntity(ctx, scope, desktop.ID, EntityInput{
+			Kind: input.kind, Name: input.name, Aliases: input.aliases, FactID: input.fact.ID, FactVersion: input.fact.Version,
+			Reason: "fixture evidence",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		variants = append(variants, entity)
+	}
+	first, err := s.ListMemoryConcepts(ctx, scope, desktop.ID, "", 0, 1, false)
+	if err != nil || first.Total != 2 || first.NextCursor != 1 || len(first.Items) != 1 ||
+		first.Items[0].Name != "SHPVoiceKit" || len(first.Items[0].Variants) != 3 || len(first.Items[0].Evidence) != 2 {
+		t.Fatalf("first page: %+v %v", first, err)
+	}
+	last, err := s.ListMemoryConcepts(ctx, scope, desktop.ID, "", first.NextCursor, 1, false)
+	if err != nil || last.NextCursor != -1 || len(last.Items) != 1 || last.Items[0].Name != "VoiceKitWavRunner" {
+		t.Fatalf("last page: %+v %v", last, err)
+	}
+	alias, err := s.ListMemoryConcepts(ctx, scope, desktop.ID, "voice_test", 0, 10, false)
+	if err != nil || alias.Total != 1 || len(alias.Items[0].Evidence) != 2 {
+		t.Fatalf("alias should find the whole display group: %+v %v", alias, err)
+	}
+	recent, err := s.ListMemoryConcepts(ctx, scope, desktop.ID, "voice_test", 0, 10, true)
+	if err != nil || recent.Total != 1 || recent.Items[0].RecentFactCount != 1 {
+		t.Fatalf("recent evidence should only count the new fact: %+v %v", recent, err)
+	}
+	graph, err := s.MemoryNeighborhood(ctx, scope, desktop.ID, variants[2].ID)
+	if err != nil || graph.Focus.ID != variants[2].ID || len(graph.Focus.Evidence) != 1 || graph.Focus.Evidence[0].FactID != prodFact.ID {
+		t.Fatalf("group changed graph identity: %+v %v", graph, err)
+	}
+}
+
+func TestRecentConceptWeightOnlyCountsCreationAndContentChanges(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	since := now.AddDate(0, 0, -30)
+	old := dreamTime(since.Add(-time.Second))
+	facts := map[string]Fact{
+		"created":   {ID: "created", Version: 1, CreatedAt: dreamTime(since)},
+		"edited":    {ID: "edited", Version: 3, CreatedAt: old, Content: "correction"},
+		"locked":    {ID: "locked", Version: 2, CreatedAt: old, Content: "same", Frozen: true},
+		"rechecked": {ID: "rechecked", Version: 2, CreatedAt: old, Content: "same", VerifiedAt: dreamTime(now)},
+		"untouched": {ID: "untouched", Version: 1, CreatedAt: old},
+	}
+	records := []MemoryVerificationRecord{
+		{CreatedAt: dreamTime(now), Entries: []VerificationEntry{{Changes: []VerificationChange{
+			{Before: &Fact{ID: "edited", Version: 1, Content: "old text"}, After: Fact{ID: "edited", Version: 2, Content: "correction"}},
+			{Before: &Fact{ID: "locked", Version: 1, Content: "same"}, After: facts["locked"]},
+			{Before: &Fact{ID: "rechecked", Version: 1, Content: "same"}, After: facts["rechecked"]},
+			{Before: &Fact{ID: "untouched", Version: 1}, After: Fact{ID: "untouched", Version: 2, Content: "not in this snapshot"}},
+		}}}},
+	}
+	got := recentlyChangedFacts(facts, records, since, now)
+	if len(got) != 2 || !got["created"] || !got["edited"] {
+		t.Fatalf("recent facts = %v", got)
 	}
 }

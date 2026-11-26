@@ -9,6 +9,18 @@ import (
 )
 
 func registerMemoryEntityRoutes(handle func(string, func(*http.Request, *workcontext.Store, workcontext.Scope) (any, error))) {
+	handle("GET /v1/work-contexts/{id}/memory/concepts", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
+		cursor, err := optionalEntityInt(r, "cursor", 0)
+		if err != nil {
+			return nil, err
+		}
+		limit, err := optionalEntityInt(r, "limit", 30)
+		if err != nil {
+			return nil, err
+		}
+		query := r.URL.Query()
+		return s.ListMemoryConcepts(r.Context(), scope, r.PathValue("id"), query.Get("q"), cursor, limit, query.Get("weight") == "recent")
+	})
 	handle("GET /v1/work-contexts/{id}/memory/entities", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		cursor, err := optionalEntityInt(r, "cursor", 0)
 		if err != nil {
@@ -26,6 +38,9 @@ func registerMemoryEntityRoutes(handle func(string, func(*http.Request, *workcon
 			return nil, fmt.Errorf("%w: %v", workcontext.ErrInvalid, err)
 		}
 		return s.SaveMemoryEntity(r.Context(), scope, r.PathValue("id"), input)
+	})
+	handle("GET /v1/work-contexts/{id}/memory/entities/{entityID}/neighbors", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
+		return s.MemoryNeighborhood(r.Context(), scope, r.PathValue("id"), r.PathValue("entityID"))
 	})
 	handle("GET /v1/work-contexts/{id}/memory/entity-relations", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		return s.ListEntityRelations(r.Context(), scope, r.PathValue("id"))

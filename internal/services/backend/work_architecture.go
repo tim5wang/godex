@@ -163,21 +163,29 @@ func architecturePreviewDelivery(desktopID, previewID string) protocol.DeliveryR
 	return protocol.DeliveryRef{Kind: deliveryArchitecturePreview, ResourceID: desktopID, ID: previewID}
 }
 
-// qualifyLegacyDesktopReceipts only interprets IDs issued by the desktop preview policy.
-func qualifyLegacyDesktopReceipts(summary *toolruntime.TaskCapabilitySummary) {
-	if summary.PolicyVersion != desktopArchitecturePolicy || summary.Authorization != "desktop_session_role" {
-		return
+// normalizeDesktopReceipts completes historical references when loading persisted turns.
+func normalizeDesktopReceipts(summary *toolruntime.TaskCapabilitySummary) *toolruntime.TaskCapabilitySummary {
+	if summary == nil || summary.PolicyVersion != desktopArchitecturePolicy || summary.Authorization != "desktop_session_role" {
+		return summary
 	}
 	id, ok := strings.CutPrefix(summary.Resource, "work_context://")
 	if !ok || id == "" {
-		return
+		return summary
 	}
-	for i := range summary.Receipts {
-		receipt := &summary.Receipts[i]
+	var normalized *toolruntime.TaskCapabilitySummary
+	for i, receipt := range summary.Receipts {
 		if receipt.Action == previewDesktopArchitecture && receipt.Status == "completed" && receipt.Ref != "" && receipt.Delivery == (protocol.DeliveryRef{}) {
-			receipt.Delivery = architecturePreviewDelivery(id, receipt.Ref)
+			if normalized == nil {
+				value := summary.Clone()
+				normalized = &value
+			}
+			normalized.Receipts[i].Delivery = architecturePreviewDelivery(id, receipt.Ref)
 		}
 	}
+	if normalized != nil {
+		return normalized
+	}
+	return summary
 }
 
 func architectureToolAction(action string) identity.Action {

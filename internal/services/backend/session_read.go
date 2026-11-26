@@ -26,7 +26,7 @@ func (s *Service) readSessionForOpen(id string) (*sessionOpenSnapshot, error) {
 	var cpErr error
 	if stored {
 		if data.Checkpoint != nil && len(data.Checkpoint.Manifest) > 0 && len(data.Checkpoint.State) > 0 {
-			cp, _, cpErr = decodeStoredSessionCheckpoint(id, data.Checkpoint)
+			cp, _, cpErr = decodeSessionCheckpoint(id, data.Checkpoint, false)
 		}
 	} else {
 		cp, _, cpErr = s.readFileSessionCheckpoint(id)
@@ -93,19 +93,9 @@ func (s *Service) readSessionForOpen(id string) (*sessionOpenSnapshot, error) {
 		}
 	}
 	out.Timeline = mergeTimelineEvents(out.Timeline, journal)
-	if stored && len(data.Graph) > 0 {
-		out.Graph = &sessiongraph.SessionGraph{}
-		if err := json.Unmarshal(data.Graph, out.Graph); err != nil {
-			return nil, err
-		}
-		out.Graph.EnsureMainBranch()
-	} else {
-		graph, _ := sessiongraph.NewStore(s.sessionGraphPath(id)).Load()
-		if graph == nil {
-			graph = &sessiongraph.SessionGraph{}
-		}
-		graph.EnsureMainBranch()
-		out.Graph = graph
+	out.Graph, err = s.decodeSessionGraph(id, data.Graph)
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }

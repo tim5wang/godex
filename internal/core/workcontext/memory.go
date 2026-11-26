@@ -72,11 +72,20 @@ type DreamCandidate struct {
 	SourceFactIDs []string `json:"source_fact_ids"`
 }
 
+type DreamEvidenceReview struct {
+	FactVersion int    `json:"fact_version,omitempty"`
+	FactID      string `json:"fact_id"`
+	Verdict     string `json:"verdict"`
+	Quote       string `json:"quote,omitempty"`
+	Reason      string `json:"reason"`
+}
+
 type DreamResult struct {
-	Summary    string           `json:"summary"`
-	Duplicates [][]string       `json:"duplicates,omitempty"`
-	Conflicts  [][]string       `json:"conflicts,omitempty"`
-	Candidates []DreamCandidate `json:"candidates,omitempty"`
+	EvidenceReviews []DreamEvidenceReview `json:"evidence_reviews,omitempty"`
+	Summary         string                `json:"summary"`
+	Duplicates      [][]string            `json:"duplicates,omitempty"`
+	Conflicts       [][]string            `json:"conflicts,omitempty"`
+	Candidates      []DreamCandidate      `json:"candidates,omitempty"`
 }
 
 // Skipped proposals remain auditable, but are never inserted as work knowledge.
@@ -261,12 +270,12 @@ func (s *Store) ConfigureDreamWithTimeout(ctx context.Context, scope Scope, id s
 // DueDreams is host-only. Unchanged desktops are filtered in SQL before any
 // job, conversation or model call is created. Expired leases can be recovered.
 func (s *Store) DueDreams(ctx context.Context, now time.Time) ([]DreamTarget, error) {
-	pilot, managed := s.factAuthorityFilter()
+	managed := s.managedFacts != nil
 	rows, err := s.db.QueryContext(ctx, `SELECT c.tenant_id,c.owner_id,c.id FROM wc_memory_state m JOIN wc_contexts c ON c.tenant_id=m.tenant_id AND c.id=m.context_id
  LEFT JOIN wc_fact_cutovers f ON f.tenant_id=c.tenant_id AND f.context_id=c.id AND f.phase<>'legacy'
- WHERE c.status='active' AND m.enabled=1 AND (m.source_seq>m.processed_seq OR m.rescan_cursor>=0 OR (f.id IS NOT NULL AND (f.id=? OR ?)))
- AND m.next_run_at<=? AND (m.run_id='' OR m.lease_until<=?) AND (f.id IS NULL OR (f.id=? OR ?) AND f.phase='gmem')
- ORDER BY m.next_run_at,c.id LIMIT 2`, pilot, managed, dreamTime(now), dreamTime(now), pilot, managed)
+ WHERE c.status='active' AND m.enabled=1 AND (m.source_seq>m.processed_seq OR m.rescan_cursor>=0 OR (f.id IS NOT NULL AND ?))
+ AND m.next_run_at<=? AND (m.run_id='' OR m.lease_until<=?) AND (f.id IS NULL OR ? AND f.phase='gmem')
+ ORDER BY m.next_run_at,c.id LIMIT 2`, managed, dreamTime(now), dreamTime(now), managed)
 	if err != nil {
 		return nil, err
 	}
@@ -488,20 +497,14 @@ func dreamRelatedFacts(ctx context.Context, tx *sql.Tx, tenant, id string, chang
 	if len(changed) == 0 {
 		return changed, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,context_id,title,content,kind,status,scope,subject,predicate,source,source_excerpt,source_revision,observed_at,verified_at,provenance,supersedes_id,memory_candidate_id,version,created_at,valid_until FROM wc_facts WHERE tenant_id=? AND context_id=? AND status NOT IN ('rejected','superseded','archived') ORDER BY created_at DESC,id LIMIT 64`, tenant, id)
+	rows, err := tx.QueryContext(ctx, `SELECT `+factColumns+`
+		FROM wc_facts WHERE tenant_id=? AND context_id=? AND status NOT IN ('rejected','superseded','archived')
+		ORDER BY created_at DESC,id LIMIT 64`, tenant, id)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var available []Fact
-	for rows.Next() {
-		f, err := scanFactRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		available = append(available, f)
-	}
-	if err := rows.Err(); err != nil {
+	available, err := readFactRows(rows)
+	if err != nil {
 		return nil, err
 	}
 	return appendRelatedDreamFacts(changed, available), nil
@@ -643,6 +646,7 @@ func validateDreamEvidence(in DreamInput, result DreamResult, load func(string) 
 		accepted = append(accepted, proposal)
 	}
 	result.Candidates = accepted
+	result.EvidenceReviews = validateDreamEvidenceReviews(result.EvidenceReviews, known, load)
 	return result, skipped, nil
 }
 

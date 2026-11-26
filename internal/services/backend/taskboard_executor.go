@@ -285,20 +285,6 @@ func (s *Service) ensureDispatchBaseline(ctx context.Context, session *sessionSt
 	return s.persistSession(session, s.now())
 }
 
-// projectRoot resolves the project's default root dir (its first work dir) for
-// backwards-compatible callers that only know the project id.
-func (e *TaskboardExecutor) projectRoot(projectID string) string {
-	for _, project := range e.ledger.ListProjects() {
-		if project.ID == projectID {
-			if len(project.WorkDirs) > 0 {
-				return project.WorkDirs[0]
-			}
-			return ""
-		}
-	}
-	return ""
-}
-
 // cardWorkDir resolves the work directory an execution session should be pinned
 // to: the card's explicit WorkDir when set (validated to belong to the
 // project), else the project's first work dir.

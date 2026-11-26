@@ -86,7 +86,11 @@ func TestDesktopCapabilitiesAutomaticallyResumePersistedPendingRevocation(t *tes
 		case <-time.After(3 * time.Second):
 			t.Fatal("persisted automatic resume did not start")
 		}
-		durable := turnRecordByID(restored.readSessionTurns(session.id), turnID)
+		checkpoint, ok, err := restored.readSessionCheckpoint(session.id)
+		if err != nil || !ok || checkpoint == nil {
+			t.Fatalf("read attempt checkpoint: present=%v, err=%v", ok, err)
+		}
+		durable := turnRecordByID(checkpoint.Turns, turnID)
 		if durable.AutoResume != automaticResumeAttempted || durable.Status != "running" {
 			t.Fatalf("model call started before the attempt was durable: %+v", durable)
 		}

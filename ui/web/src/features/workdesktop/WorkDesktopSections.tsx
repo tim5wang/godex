@@ -12,6 +12,12 @@ import {
   PlusOutlined,
   SearchOutlined,
 } from "@ant-design/icons";
+import { useQuery } from "@tanstack/react-query";
+import { useSettingsStore } from "../../store/settings";
+import { useNodeContextStore } from "../../store/nodeContext";
+import { workContextQueryKey } from "../../lib/apiWorkContext";
+import { getWorkMemoryVerifications } from "../../lib/apiWorkMemoryCuration";
+import { DesktopMemoryGraph } from "./DesktopMemoryGraph";
 import { InfoHint } from "./workDesktopHints";
 import { WorkEventEntry } from "./WorkEventEntry";
 import { AttentionInbox } from "./AttentionInbox";
@@ -64,6 +70,8 @@ function SectionHead(props: { icon: ReactNode; title: string; hint?: ReactNode; 
  */
 export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesktopData }) {
   const [showArchivedFacts, setShowArchivedFacts] = useState(false);
+  const [factStatus, setFactStatus] = useState("all");
+  const [focusedFact, setFocusedFact] = useState<{ contextId: string; id: string }>();
   // The architecture editor edits a whole DOCUMENT, so its open state lives here rather than
   // in the shared store: nothing else opens it, and a store-held modal would survive a stream
   // switch and then save onto the wrong stream.
@@ -86,6 +94,13 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
   const recallScope = useWorkDesktopStore((state) => state.recallScope);
   const setRecallScope = useWorkDesktopStore((state) => state.setRecallScope);
   const openConversation = useOpenWorkConversation();
+  const token = useSettingsStore((state) => state.token) || null;
+  const nodeID = useNodeContextStore((state) => state.nodeID);
+  const revisions = useQuery({
+    queryKey: workContextQueryKey(token, nodeID, "memory-verifications", contextId),
+    queryFn: () => getWorkMemoryVerifications(token, contextId!),
+    enabled: !!contextId && props.section === "knowledge",
+  });
 
   // The desktop's own boards need a selected desktop; the attention inbox does not
   // (it is cross-desktop by design), so it is the one board that renders without one.
@@ -114,10 +129,32 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
   }
 
   if (props.section === "knowledge") {
-    const visibleFacts = showArchivedFacts ? data.detail?.facts ?? facts : facts.filter((fact) => !["archived", "superseded", "rejected"].includes(fact.status));
+    const knownFacts = showArchivedFacts ? data.detail?.facts ?? facts : facts.filter((fact) => !["archived", "superseded", "rejected"].includes(fact.status));
+    const visibleFacts = knownFacts.filter((fact) =>
+      (!focusedFact || focusedFact.contextId !== contextId || focusedFact.id === fact.id) &&
+      (factStatus === "all" || (factStatus === "frozen" ? fact.frozen : fact.status === factStatus)) &&
+      (!showArchivedFacts || !recallQuery || [fact.title, fact.content, fact.source].some((text) => text.toLowerCase().includes(recallQuery.toLowerCase()))),
+    );
+    const history = new Map<string, NonNullable<Parameters<typeof KnowledgeCard>[0]["history"]>>();
+    for (const record of revisions.data ?? []) {
+      for (const entry of record.entries) {
+        for (const change of entry.changes ?? []) {
+          const items = history.get(change.after.id) ?? [];
+          items.push({ actor: record.actor_id || "", at: record.created_at, reason: entry.reason, ...change });
+          history.set(change.after.id, items);
+        }
+      }
+    }
     return (
       <div className="wd-stack">
         <WorkMemoryPanel contextId={contextId!} readOnly={readOnly} onChanged={data.invalidateDetail} facts={facts} />
+        <DesktopMemoryGraph key={contextId} contextId={contextId!} onFact={(factId) => {
+          setFocusedFact({ contextId: contextId!, id: factId });
+          setFactStatus("all");
+          setRecallScope("current");
+          setRecallQuery("");
+          setShowArchivedFacts(true);
+        }} />
         <SectionHead
           icon={<FileTextOutlined aria-hidden="true" />}
           title={tr("knowledge")}
@@ -131,19 +168,26 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
         <div className="wd-recall-tools">
           <Input prefix={<SearchOutlined aria-hidden="true" />} aria-label={tr("recallPlaceholder")} placeholder={tr("recallPlaceholder")} value={recallQuery} allowClear onChange={(event) => setRecallQuery(event.target.value)} />
           <Select aria-label={tr("recallScope")} value={recallScope} onChange={setRecallScope} options={[{ value: "current", label: tr("scopeCurrent") }, { value: "related", label: tr("scopeRelated") }, { value: "all", label: tr("scopeAll") }]} />
+          <Select aria-label={tr("factFilter")} value={factStatus} onChange={(status) => { setFactStatus(status); if (status === "archived") setShowArchivedFacts(true); }} options={[
+            { value: "all", label: tr("factAll") }, { value: "frozen", label: tr("factFrozen") },
+            ...["confirmed", "observed", "candidate", "stale", "archived"].map((value) => ({ value, label: trLabel("factStatus", value) })),
+          ]} />
+          {focusedFact?.contextId === contextId && <Button size="small" onClick={() => setFocusedFact(undefined)}>{tr("factClearFocus")}</Button>}
         </div>
         {recallResult.isLoading ? <Spin /> : visibleFacts.length ? visibleFacts.map((fact) => <KnowledgeCard
           key={fact.id}
           fact={fact}
           contextTitle={contexts.find((item) => item.id === fact.context_id)?.title}
           statusColor={factStatusColor[fact.status] ?? "default"}
-          readOnly={readOnly}
+          readOnly={readOnly || fact.context_id !== contextId}
           tr={tr}
           trLabel={trLabel}
           onAccept={(item: WorkFact, evidence) => data.reviewMutation.mutate({ factId: item.id, status: "confirmed", version: item.version, evidence })}
           onDismiss={(item: WorkFact) => data.reviewMutation.mutate({ factId: item.id, status: "rejected", version: item.version })}
           onPromote={(item: WorkFact) => data.promoteMutation.mutate(item.id)}
-          onArchive={(item: WorkFact) => data.reviewMutation.mutate({ factId: item.id, status: "archived", version: item.version })}
+          onArchive={fact.context_id === contextId ? (item) => data.reviewMutation.mutate({ factId: item.id, status: "archived", version: item.version }) : undefined}
+          history={history.get(fact.id)}
+          onEdit={(item, input) => data.factEditMutation.mutateAsync({ fact: item, input })}
         />) : <Empty description={tr("noChanges")} />}
       </div>
     );

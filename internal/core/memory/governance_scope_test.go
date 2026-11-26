@@ -65,7 +65,7 @@ func TestConsolidatorPreservesCandidateArrivingDuringCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := NewConsolidator(ConsolidatorOptions{Manager: m, AfterN: 1, OneShot: func(context.Context, string, string) (string, error) {
-		_, err := NewExtractor(NewManager(m.dir), "").ProposeCandidate(Candidate{Title: "concurrent", Summary: "concurrent", Content: "a new observation", Type: TypeProject, Source: "user"})
+		_, err := NewExtractor(NewManager(m.dir)).ProposeCandidate(Candidate{Title: "concurrent", Summary: "concurrent", Content: "a new observation", Type: TypeProject, Source: "user"})
 		return "DELETE 1", err
 	}})
 	if err := c.MaybeMaintain(context.Background()); err == nil {
@@ -81,7 +81,7 @@ func TestOriginRoundTripAndNewEvidenceVersionCanBePromoted(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManager(dir)
 	origin := &Origin{ContextID: "desktop-A", FactID: "fact-1", FactVersion: 2, Applicability: `{"os":"darwin"}`, SourceRevision: "sha256:abc", ObservedAt: "2026-11-12T01:00:00Z", VerifiedAt: "2026-11-12T02:00:00Z", ValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
-	extractor := NewExtractor(m, "")
+	extractor := NewExtractor(m)
 	proposal := Candidate{Title: "Vision OCR", Summary: "Vision OCR 方法", Content: "在该 mac 节点使用 Vision", Type: TypeWorkMethod, Source: "workcontext://desktop-A/fact-1", Origin: origin}
 	added, err := extractor.ProposeCandidate(proposal)
 	if err != nil || len(added) != 1 {
@@ -184,7 +184,7 @@ func TestLegacyImportDoesNotExposeWorkOrOtherOwner(t *testing.T) {
 
 func TestPromotionKeepsDistinctLineageWhenSameTitleIsRevised(t *testing.T) {
 	m := NewManager(t.TempDir())
-	extractor := NewExtractor(m, "")
+	extractor := NewExtractor(m)
 	var ids []string
 	for _, v := range []struct {
 		desktop string

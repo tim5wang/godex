@@ -109,7 +109,6 @@ func (s *Store) CreateFact(ctx context.Context, scope Scope, contextID string, i
 	if err := insertFactTx(ctx, tx, tenantID, ownerID, item); err != nil {
 		return Fact{}, err
 	}
-	indexFactTx(ctx, tx, tenantID, item)
 	if err := recordEventTx(ctx, tx, tenantID, contextID, "fact_created",
 		"新增事实："+item.Title, "store", "fact:"+item.ID, now); err != nil {
 		return Fact{}, err
@@ -191,11 +190,6 @@ func (s *Store) ReviewFact(ctx context.Context, scope Scope, contextID, factID s
 			return Fact{}, err
 		}
 	}
-	if status == "rejected" {
-		_, _ = tx.ExecContext(ctx, `DELETE FROM wc_facts_fts WHERE tenant_id=? AND fact_id=?`, tenantID, factID)
-	} else {
-		indexFactTx(ctx, tx, tenantID, item)
-	}
 	if err := recordEventTx(ctx, tx, tenantID, contextID, "fact_reviewed",
 		fmt.Sprintf("事实审阅：%s -> %s", item.Title, status), "store", fmt.Sprintf("fact_review:%s:%d", factID, item.Version), now); err != nil {
 		return Fact{}, err
@@ -231,6 +225,9 @@ func reviewTargetFacts(facts map[string]Fact, id string, review FactReview, stat
 }
 
 func reviewedFact(item Fact, review FactReview, status, now string) (Fact, error) {
+	if item.Frozen {
+		return Fact{}, errFrozenFact
+	}
 	if review.Source != nil {
 		item.Source = strings.TrimSpace(*review.Source)
 	}
@@ -351,28 +348,24 @@ func persistFactCandidate(ctx context.Context, tx *sql.Tx, tenant, id string, li
 // current (this context), related/direct (contexts reachable in one hop), or
 // all (every context owned by the caller). Results are ranked by term overlap.
 func (s *Store) Recall(ctx context.Context, scope Scope, contextID, rangeScope, query string) ([]Fact, error) {
-	return s.recall(ctx, scope, contextID, rangeScope, query, false, nil)
+	return s.recall(ctx, scope, contextID, rangeScope, query)
 }
 
 // RecallCurrent filters validity before ranking for automatic prompt injection.
 func (s *Store) RecallCurrent(ctx context.Context, scope Scope, contextID, query string) ([]Fact, error) {
-	return s.RecallCurrentObserved(ctx, scope, contextID, query, nil)
+	tenant, owner := scopeArgs(scope)
+	contextID = strings.TrimSpace(contextID)
+	if _, err := s.getContext(ctx, tenant, owner, contextID); err != nil {
+		return nil, err
+	}
+	return s.recallCurrentSnapshot(ctx, scope, contextID, query, nil)
 }
 
-// RecallCurrentObserved also supplies the eligible input from the exact
-// snapshot used for the result. The caller must treat it as read-only.
-func (s *Store) RecallCurrentObserved(ctx context.Context, scope Scope, contextID, query string, observed *RecallObservation) ([]Fact, error) {
-	return s.recall(ctx, scope, contextID, "current", query, true, observed)
-}
-
-func (s *Store) recall(ctx context.Context, scope Scope, contextID, rangeScope, query string, currentOnly bool, observed *RecallObservation) ([]Fact, error) {
+func (s *Store) recall(ctx context.Context, scope Scope, contextID, rangeScope, query string) ([]Fact, error) {
 	tenantID, ownerID := scopeArgs(scope)
 	contextID = strings.TrimSpace(contextID)
 	if _, err := s.getContext(ctx, tenantID, ownerID, contextID); err != nil {
 		return nil, err
-	}
-	if currentOnly {
-		return s.recallCurrentSnapshot(ctx, scope, contextID, query, nil, observed)
 	}
 	contextIDs, err := s.recallScopeContexts(ctx, tenantID, ownerID, contextID, rangeScope)
 	if err != nil {
@@ -385,14 +378,8 @@ func (s *Store) recall(ctx context.Context, scope Scope, contextID, rangeScope, 
 	if err != nil {
 		return nil, err
 	}
-	eligible := facts[:0]
-	for _, f := range facts {
-		if !currentOnly || f.Current(time.Now()) {
-			eligible = append(eligible, f)
-		}
-	}
 	if strings.TrimSpace(query) == "" {
-		return eligible, nil
+		return facts, nil
 	}
 	catalog := retrieval.Catalog{Groups: map[string]string{}}
 	for _, context := range contextIDs {
@@ -406,7 +393,7 @@ func (s *Store) recall(ctx context.Context, scope Scope, contextID, rangeScope, 
 			catalog.Groups[key] = value
 		}
 	}
-	return rankFacts(query, eligible, catalog), nil
+	return rankFacts(query, facts, catalog), nil
 }
 
 // --- helpers ---
@@ -502,27 +489,12 @@ func insertFactTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID string, ite
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO wc_facts(tenant_id, id, context_id, owner_id, title, content, kind, status, scope,
 			subject, predicate, source, source_excerpt, source_revision, observed_at, verified_at,
-			provenance, supersedes_id, memory_candidate_id, version, created_at, valid_until)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			provenance, supersedes_id, memory_candidate_id, version, created_at, valid_until, frozen)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		tenantID, item.ID, item.ContextID, ownerID, item.Title, item.Content, item.Kind, item.Status, item.Scope,
 		item.Subject, item.Predicate, item.Source, item.SourceExcerpt, item.SourceRevision, item.ObservedAt, item.VerifiedAt,
-		item.Provenance, item.SupersedesID, item.MemoryCandidateID, item.Version, item.CreatedAt, item.ValidUntil)
+		item.Provenance, item.SupersedesID, item.MemoryCandidateID, item.Version, item.CreatedAt, item.ValidUntil, item.Frozen)
 	return err
-}
-
-// indexFactTx refreshes the FTS projection for one fact. It is a rebuildable
-// projection, so a failure must not roll back the fact write and errors are
-// intentionally swallowed (mirrors indexContextTx).
-func indexFactTx(ctx context.Context, tx *sql.Tx, tenantID string, item Fact) {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM wc_facts_fts WHERE tenant_id=? AND fact_id=?`, tenantID, item.ID); err != nil {
-		return
-	}
-	text := indexingText(item.Title, item.Subject, item.Predicate, item.Content, item.Scope)
-	if text == "" {
-		return
-	}
-	_, _ = tx.ExecContext(ctx, `INSERT INTO wc_facts_fts(tenant_id, context_id, fact_id, text) VALUES(?, ?, ?, ?)`,
-		tenantID, item.ContextID, item.ID, text)
 }
 
 // validatedPredecessorTx loads the fact a new candidate supersedes and rejects
@@ -548,6 +520,9 @@ func validatePredecessor(predecessor Fact, input FactInput) error {
 	if strings.TrimSpace(input.Predicate) != strings.TrimSpace(predecessor.Predicate) {
 		return fmt.Errorf("%w: supersedes predicate must match the predecessor", ErrInvalid)
 	}
+	if predecessor.Frozen {
+		return errFrozenFact
+	}
 	if predecessor.Status == "rejected" {
 		return fmt.Errorf("%w: cannot supersede a rejected fact", ErrInvalid)
 	}
@@ -572,12 +547,14 @@ func supersedeFactTx(ctx context.Context, tx *sql.Tx, tenantID, contextID, prede
 	return nil
 }
 
+// factColumns matches the order expected by scanFactRow.
+const factColumns = `id, context_id, title, content, kind, status, scope, subject, predicate,
+	source, source_excerpt, source_revision, observed_at, verified_at,
+	provenance, supersedes_id, memory_candidate_id, version, created_at, valid_until, frozen`
+
 // getFactTx loads one fact scoped by tenant and context.
 func getFactTx(ctx context.Context, tx *sql.Tx, tenantID, contextID, factID string) (Fact, error) {
-	row := tx.QueryRowContext(ctx, `
-		SELECT id, context_id, title, content, kind, status, scope, subject, predicate,
-		       source, source_excerpt, source_revision, observed_at, verified_at,
-		       provenance, supersedes_id, memory_candidate_id, version, created_at, valid_until
+	row := tx.QueryRowContext(ctx, `SELECT `+factColumns+`
 		FROM wc_facts WHERE tenant_id=? AND context_id=? AND id=?`, tenantID, contextID, factID)
 	item, err := scanFactRow(row)
 	if err != nil {
@@ -613,15 +590,16 @@ func (s *Store) listFacts(ctx context.Context, scope Scope, contextID string) ([
 func listFactsFrom(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, tenantID, contextID string) ([]Fact, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT id, context_id, title, content, kind, status, scope, subject, predicate,
-		       source, source_excerpt, source_revision, observed_at, verified_at,
-		       provenance, supersedes_id, memory_candidate_id, version, created_at, valid_until
+	rows, err := db.QueryContext(ctx, `SELECT `+factColumns+`
 		FROM wc_facts WHERE tenant_id=? AND context_id=?
 		ORDER BY created_at DESC, id`, tenantID, contextID)
 	if err != nil {
 		return nil, err
 	}
+	return readFactRows(rows)
+}
+
+func readFactRows(rows *sql.Rows) ([]Fact, error) {
 	defer rows.Close()
 	out := []Fact{}
 	for rows.Next() {
@@ -640,7 +618,7 @@ func scanFactRow(scanner interface{ Scan(...any) error }) (Fact, error) {
 	err := scanner.Scan(&item.ID, &item.ContextID, &item.Title, &item.Content, &item.Kind, &item.Status,
 		&item.Scope, &item.Subject, &item.Predicate, &item.Source, &item.SourceExcerpt, &item.SourceRevision,
 		&item.ObservedAt, &item.VerifiedAt, &item.Provenance, &item.SupersedesID, &item.MemoryCandidateID,
-		&item.Version, &item.CreatedAt, &item.ValidUntil)
+		&item.Version, &item.CreatedAt, &item.ValidUntil, &item.Frozen)
 	if err != nil {
 		return Fact{}, err
 	}
@@ -663,10 +641,10 @@ func (f Fact) Current(now time.Time) bool {
 // these deadlines or count as new source evidence.
 func (s *Store) ExpireFacts(ctx context.Context, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE wc_facts SET status='stale',version=version+1
-		WHERE status IN ('confirmed','candidate','observed') AND valid_until<>'' AND julianday(valid_until)<=julianday(?)
+		WHERE frozen=0 AND status IN ('confirmed','candidate','observed') AND valid_until<>'' AND julianday(valid_until)<=julianday(?)
 		AND NOT EXISTS(SELECT 1 FROM wc_fact_cutovers c WHERE c.tenant_id=wc_facts.tenant_id
 			AND c.context_id=wc_facts.context_id AND c.phase<>'legacy')`, now.UTC().Format(time.RFC3339Nano))
-	if err != nil || (s.factAuthority == nil && s.managedFacts == nil) {
+	if err != nil || s.managedFacts == nil {
 		return err
 	}
 	targets, err := s.activeFactTargets(ctx, nil)
@@ -684,7 +662,7 @@ func (s *Store) expireTargetFacts(ctx context.Context, target factAuthorityTarge
 	_, err := s.changeTargetFacts(ctx, target.scope, target.desktop, target.operation, func(facts map[string]Fact) ([]Fact, error) {
 		var changes []Fact
 		for _, f := range facts {
-			if f.Status != "confirmed" && f.Status != "observed" && f.Status != "candidate" {
+			if f.Frozen || (f.Status != "confirmed" && f.Status != "observed" && f.Status != "candidate") {
 				continue
 			}
 			if deadline, err := time.Parse(time.RFC3339Nano, f.ValidUntil); err == nil && !now.Before(deadline) {

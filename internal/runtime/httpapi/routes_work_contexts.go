@@ -41,7 +41,7 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 				switch {
 				case errors.Is(err, workcontext.ErrNotFound), errors.Is(err, taskboard.ErrCardNotFound):
 					status = http.StatusNotFound
-				case errors.Is(err, workcontext.ErrArchitectureDenied), errors.Is(err, workcontext.ErrDesktopDraftDenied):
+				case errors.Is(err, workcontext.ErrArchitectureDenied), errors.Is(err, workcontext.ErrDesktopDraftDenied), errors.Is(err, workcontext.ErrMemoryCurationDenied):
 					status = http.StatusForbidden
 				case errors.Is(err, workcontext.ErrArchitectureRevisionRequired):
 					status = http.StatusPreconditionRequired
@@ -172,6 +172,7 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 		}
 		return s.ReviewFact(r.Context(), scope, id(r), r.PathValue("factID"), input)
 	})
+	handle("PATCH /v1/work-contexts/{id}/facts/{factID}/curation", curateWorkFact)
 	handle("GET /v1/work-contexts/{id}/recall", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		return s.Recall(r.Context(), scope, id(r), r.URL.Query().Get("scope"), r.URL.Query().Get("q"))
 	})
@@ -333,4 +334,16 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 		}
 		return map[string]any{"ok": true}, nil
 	})
+}
+
+func curateWorkFact(r *http.Request, store *workcontext.Store, scope workcontext.Scope) (any, error) {
+	principal, _ := PrincipalFromContext(r.Context())
+	if !principal.IsHumanOperator() {
+		return nil, workcontext.ErrMemoryCurationDenied
+	}
+	var input workcontext.HumanFactEdit
+	if err := decodeJSON(r, &input); err != nil {
+		return nil, fmt.Errorf("%w: %v", workcontext.ErrInvalid, err)
+	}
+	return store.EditMemoryFact(r.Context(), scope, strings.TrimSpace(r.PathValue("id")), r.PathValue("factID"), input)
 }

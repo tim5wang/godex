@@ -98,17 +98,6 @@ func TestReadFileToolSupportsLineOffsetAndLimit(t *testing.T) {
 		t.Fatalf("should not contain line5, got: %q", got)
 	}
 
-	// Backward compat: start_line
-	got, err = tool.Execute(context.Background(), map[string]interface{}{
-		"path":       "notes.txt",
-		"start_line": 4,
-	})
-	if err != nil {
-		t.Fatalf("read with start_line: %v", err)
-	}
-	if !strings.Contains(got, "     4\tline4") || !strings.Contains(got, "     5\tline5") {
-		t.Fatalf("expected lines 4-5, got: %q", got)
-	}
 }
 
 func TestWriteFileToolKeepsPathsInsideWorkspace(t *testing.T) {

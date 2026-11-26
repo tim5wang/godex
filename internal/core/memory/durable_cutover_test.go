@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 package memory
 
 import (
@@ -18,7 +16,7 @@ func TestDurableCutoverLifecycle(t *testing.T) {
 	owner := Owner{TenantID: "team-a", UserID: "alice"}
 	m := PersonalManager(base, owner)
 	save := SaveInput{Title: "Quartz rescue", Type: TypeWorkflow, Summary: "Offline rescue runbook", Content: "Quartz logs are in the offline vault"}
-	initial, err := m.Remember(save)
+	initial, err := NewScopedManager(base, m.Scope()).Remember(save)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +74,7 @@ func TestDurableCutoverLifecycle(t *testing.T) {
 	checked := false
 	reopened.SetOriginValidation(func(Origin) bool { return checked }, nil)
 	origin := &Origin{ContextID: "desk", FactID: "proof", FactVersion: 3, Applicability: "runbook"}
-	added, err := NewExtractor(reopened, "").ProposeCandidate(Candidate{Title: "Approved repair", Content: "Verified repair proof",
+	added, err := NewExtractor(reopened).ProposeCandidate(Candidate{Title: "Approved repair", Content: "Verified repair proof",
 		Summary: "Repair proof", Type: TypeWorkFact, Source: "workcontext://desk/facts/proof", Origin: origin})
 	if err != nil || len(added) != 1 {
 		t.Fatalf("proposal = %+v %v", added, err)
@@ -112,6 +110,45 @@ func TestDurableCutoverLifecycle(t *testing.T) {
 	}
 	if record, err := m.Get(accepted.ID); err != nil || record.Origin == nil || *record.Origin != *origin {
 		t.Fatalf("rolled-back record = %+v %v", record, err)
+	}
+}
+
+func TestFreshBoundMemoryUsesGmemAndHonorsRollback(t *testing.T) {
+	base := t.TempDir()
+	owner := Owner{TenantID: "team", UserID: "alice"}
+	save := SaveInput{Title: "First memory", Type: TypeWorkflow, Summary: "Verified runbook", Content: "Retain the verified runbook"}
+	for name, open := range map[string]func() *Manager{
+		"personal": func() *Manager { return PersonalManager(base, owner) },
+		"session":  func() *Manager { return BoundSessionManager(base, owner, "node", "session") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := open()
+			entry, err := m.Remember(save)
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker, err := m.durableMarker()
+			if err != nil || marker.Operation == uuid.Nil {
+				t.Fatalf("first write did not provision gmem: %+v %v", marker, err)
+			}
+			if row, err := open().Get(entry.ID); err != nil || row.Content != save.Content {
+				t.Fatalf("gmem record after reopen: %+v %v", row, err)
+			}
+			if _, err := m.RollbackDurable(marker.Operation); err != nil {
+				t.Fatal(err)
+			}
+			local := SaveInput{Title: "After rollback", Type: TypeWorkflow, Summary: "Rollback check", Content: "Continue in Markdown"}
+			entry, err = open().Remember(local)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(m.Dir(), entry.File)); err != nil {
+				t.Fatalf("post-rollback write did not persist in Markdown: %v", err)
+			}
+			if marker, err := m.durableMarker(); err != nil || marker.Operation != uuid.Nil {
+				t.Fatalf("rolled-back partition was provisioned again: %+v %v", marker, err)
+			}
+		})
 	}
 }
 

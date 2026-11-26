@@ -170,8 +170,7 @@ func (s *Service) newWorkContextTool(sessionID string, bindings ...workMemoryBin
 			}
 			out, err = store.SaveCheckpoint(ctx, scope, id, input.IfVersion, input.Checkpoint)
 		case "propose_fact":
-			input.Fact.Provenance = "derived"
-			out, err = store.CreateFact(ctx, scope, id, input.Fact)
+			out, err = proposeDesktopObservation(ctx, store, scope, id, input.Fact)
 		case "supersede":
 			// Replace an outdated fact by referencing it: the predecessor is only
 			// retired once the replacement is reviewed and confirmed, so this is a
@@ -207,4 +206,15 @@ func workContextToolProperties(base map[string]interface{}) map[string]interface
 		base[key] = value
 	}
 	return base
+}
+
+// Ordinary proposals enter as observations. A linked replacement retains the
+// explicit review boundary that protects its predecessor.
+func proposeDesktopObservation(ctx context.Context, store *workcontext.Store, scope workcontext.Scope, id string, input workcontext.FactInput) (workcontext.Fact, error) {
+	input.Provenance = "derived"
+	if strings.TrimSpace(input.SupersedesID) != "" {
+		return store.CreateFact(ctx, scope, id, input)
+	}
+	fact, _, err := store.CaptureObservation(ctx, scope, id, input)
+	return fact, err
 }

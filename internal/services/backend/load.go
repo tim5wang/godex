@@ -276,7 +276,7 @@ func (s *Service) readSessionFilesWithCheckpoint(sessionID string, checkpoint *s
 		}
 		if checkpoint != nil && manifest != nil && checkpoint.Manifest != nil &&
 			strings.TrimSpace(manifest.StateDigest) != strings.TrimSpace(checkpoint.Manifest.StateDigest) &&
-			!s.legacySessionFilesNewerThanCheckpoint(sessionID) {
+			!s.legacyFileNewerThanCheckpoint(sessionID, manifestFileName, stateFileName) {
 			return checkpoint.Manifest, checkpoint.State, nil
 		}
 		return manifest, state, nil
@@ -326,17 +326,41 @@ func (s *Service) decodeStoredSessionFiles(sessionID string, data sessionstore.S
 	if len(data.Manifest) == 0 || len(data.State) == 0 {
 		return nil, nil, nil
 	}
+	return decodeSessionFiles(sessionID, data.Manifest, data.State, false)
+}
+
+func decodeSessionFiles(sessionID string, manifestData, stateData []byte, requireDigest bool) (*SessionManifest, *agent.SessionState, error) {
 	var manifest SessionManifest
-	if err := json.Unmarshal(data.Manifest, &manifest); err != nil {
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
 		return nil, nil, newSessionCorruptError(sessionID, "decode %s: %v", manifestFileName, err)
 	}
 	var state agent.SessionState
-	if err := json.Unmarshal(data.State, &state); err != nil {
+	if err := json.Unmarshal(stateData, &state); err != nil {
 		return nil, nil, newSessionCorruptError(sessionID, "decode %s: %v", stateFileName, err)
 	}
 	expected := strings.TrimSpace(manifest.StateDigest)
-	if expected != "" && stateDigest(data.State) != expected {
+	if requireDigest && expected == "" {
+		return nil, nil, newSessionCorruptError(sessionID, "missing state_digest in %s", manifestFileName)
+	}
+	if expected != "" && stateDigest(stateData) != expected {
 		return nil, nil, newSessionCorruptError(sessionID, "state digest mismatch")
+	}
+	return &manifest, &state, nil
+}
+
+func decodeSessionListFiles(sessionID string, manifestData, stateData []byte, manifestExists, stateExists bool) (*SessionManifest, *agent.SessionState, error) {
+	var manifest SessionManifest
+	if manifestExists {
+		if err := json.Unmarshal(manifestData, &manifest); err != nil {
+			return nil, nil, newSessionCorruptError(sessionID, "decode %s: %v", manifestFileName, err)
+		}
+	}
+	if !stateExists {
+		return &manifest, nil, nil
+	}
+	var state agent.SessionState
+	if err := json.Unmarshal(stateData, &state); err != nil {
+		return nil, nil, newSessionCorruptError(sessionID, "decode %s: %v", stateFileName, err)
 	}
 	return &manifest, &state, nil
 }
@@ -346,27 +370,27 @@ func (s *Service) sessionGraphPath(sessionID string) string {
 }
 
 func (s *Service) loadSessionGraph(sessionID string) (*sessiongraph.SessionGraph, error) {
-	if data, ok, err := s.readSessionStoreData(context.Background(), sessionID); err != nil {
+	data, _, err := s.readSessionStoreData(context.Background(), sessionID)
+	if err != nil {
 		return nil, err
-	} else if ok && len(data.Graph) > 0 {
+	}
+	return s.decodeSessionGraph(sessionID, data.Graph)
+}
+
+func (s *Service) decodeSessionGraph(sessionID string, raw []byte) (*sessiongraph.SessionGraph, error) {
+	if len(raw) > 0 {
 		var graph sessiongraph.SessionGraph
-		if err := json.Unmarshal(data.Graph, &graph); err != nil {
+		if err := json.Unmarshal(raw, &graph); err != nil {
 			return nil, err
 		}
 		graph.EnsureMainBranch()
 		return &graph, nil
 	}
-	store := sessiongraph.NewStore(s.sessionGraphPath(sessionID))
-	graph, err := store.Load()
-	if err != nil {
+	graph, err := sessiongraph.NewStore(s.sessionGraphPath(sessionID)).Load()
+	if err != nil || graph == nil {
 		graph = &sessiongraph.SessionGraph{}
 	}
-	if graph == nil {
-		graph = &sessiongraph.SessionGraph{}
-	}
-	if _, ok := graph.Head(sessiongraph.MainBranchID); !ok {
-		graph.EnsureMainBranch()
-	}
+	graph.EnsureMainBranch()
 	return graph, nil
 }
 
@@ -506,21 +530,6 @@ func (s *Service) appendSessionGraphMerge(session *sessionState, job agent.Durab
 	return s.writeSessionGraph(session)
 }
 
-func (s *Service) legacySessionFilesNewerThanCheckpoint(sessionID string) bool {
-	dir := s.sessionDir(sessionID)
-	pointerInfo, err := os.Stat(filepath.Join(dir, checkpointPointerName))
-	if err != nil {
-		return false
-	}
-	for _, name := range []string{manifestFileName, stateFileName} {
-		info, err := os.Stat(filepath.Join(dir, name))
-		if err == nil && info.ModTime().After(pointerInfo.ModTime()) {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Service) readLegacySessionFiles(sessionID string) (*SessionManifest, *agent.SessionState, error) {
 	dir := s.sessionDir(sessionID)
 	manifestPath := filepath.Join(dir, manifestFileName)
@@ -545,42 +554,27 @@ func (s *Service) readLegacySessionFiles(sessionID string) (*SessionManifest, *a
 		return nil, nil, newSessionCorruptError(sessionID, "missing %s", missing)
 	}
 
-	var manifest *SessionManifest
-	if manifestExists {
-		var decoded SessionManifest
-		if err := json.Unmarshal(manifestData, &decoded); err != nil {
-			return nil, nil, newSessionCorruptError(sessionID, "decode %s: %v", manifestFileName, err)
-		}
-		manifest = &decoded
-	}
+	return decodeSessionFiles(sessionID, manifestData, stateData, true)
+}
 
-	var state *agent.SessionState
-	if stateExists {
-		var decoded agent.SessionState
-		if err := json.Unmarshal(stateData, &decoded); err != nil {
-			return nil, nil, newSessionCorruptError(sessionID, "decode %s: %v", stateFileName, err)
-		}
-		if manifest != nil {
-			expected := strings.TrimSpace(manifest.StateDigest)
-			actual := stateDigest(stateData)
-			if expected == "" {
-				return nil, nil, newSessionCorruptError(sessionID, "missing state_digest in %s", manifestFileName)
-			}
-			if actual != expected {
-				return nil, nil, newSessionCorruptError(sessionID, "state digest mismatch")
-			}
-		}
-		state = &decoded
+func (s *Service) readSessionListFiles(sessionID string) (*SessionManifest, *agent.SessionState, error) {
+	dir := s.sessionDir(sessionID)
+	manifestData, manifestExists, err := readOptionalFile(filepath.Join(dir, manifestFileName))
+	if err != nil {
+		return nil, nil, err
 	}
-
-	return manifest, state, nil
+	stateData, stateExists, err := readOptionalFile(filepath.Join(dir, stateFileName))
+	if err != nil {
+		return nil, nil, err
+	}
+	return decodeSessionListFiles(sessionID, manifestData, stateData, manifestExists, stateExists)
 }
 
 func (s *Service) readSessionCheckpoint(sessionID string) (*sessionCheckpointSnapshot, bool, error) {
 	if data, ok, err := s.readSessionStoreData(context.Background(), sessionID); err != nil {
 		return nil, false, err
 	} else if ok && data.Checkpoint != nil && len(data.Checkpoint.Manifest) > 0 && len(data.Checkpoint.State) > 0 {
-		return decodeStoredSessionCheckpoint(sessionID, data.Checkpoint)
+		return decodeSessionCheckpoint(sessionID, data.Checkpoint, false)
 	}
 	return s.readFileSessionCheckpoint(sessionID)
 }
@@ -600,105 +594,70 @@ func (s *Service) readFileSessionCheckpoint(sessionID string) (*sessionCheckpoin
 		return nil, true, newSessionCorruptError(sessionID, "invalid checkpoint pointer")
 	}
 	checkpointDir := filepath.Join(dir, checkpointsDirName, current)
-	manifestData, exists, err := readOptionalFile(filepath.Join(checkpointDir, manifestFileName))
-	if err != nil {
-		return nil, true, err
-	}
-	if !exists {
-		return nil, true, newSessionCorruptError(sessionID, "checkpoint missing %s", manifestFileName)
-	}
-	stateData, exists, err := readOptionalFile(filepath.Join(checkpointDir, stateFileName))
-	if err != nil {
-		return nil, true, err
-	}
-	if !exists {
-		return nil, true, newSessionCorruptError(sessionID, "checkpoint missing %s", stateFileName)
-	}
-
-	var manifest SessionManifest
-	if err := json.Unmarshal(manifestData, &manifest); err != nil {
-		return nil, true, newSessionCorruptError(sessionID, "decode checkpoint %s: %v", manifestFileName, err)
-	}
-	expected := strings.TrimSpace(manifest.StateDigest)
-	actual := stateDigest(stateData)
-	if expected == "" {
-		return nil, true, newSessionCorruptError(sessionID, "missing state_digest in checkpoint %s", manifestFileName)
-	}
-	if actual != expected {
-		return nil, true, newSessionCorruptError(sessionID, "checkpoint state digest mismatch")
-	}
-
-	var state agent.SessionState
-	if err := json.Unmarshal(stateData, &state); err != nil {
-		return nil, true, newSessionCorruptError(sessionID, "decode checkpoint %s: %v", stateFileName, err)
-	}
-
-	snapshot := &sessionCheckpointSnapshot{Manifest: &manifest, State: &state}
-	if data, exists, err := readOptionalFile(filepath.Join(checkpointDir, timelineFileName)); err != nil {
-		return nil, true, err
-	} else if exists {
-		var decoded []events.Event
-		if err := json.Unmarshal(data, &decoded); err != nil {
-			return nil, true, newSessionCorruptError(sessionID, "decode checkpoint %s: %v", timelineFileName, err)
+	var data sessionstore.CheckpointData
+	for _, file := range []struct {
+		name     string
+		raw      *json.RawMessage
+		required bool
+	}{
+		{manifestFileName, &data.Manifest, true},
+		{stateFileName, &data.State, true},
+		{timelineFileName, &data.Timeline, false},
+		{turnsFileName, &data.Turns, false},
+		{turnQueueFileName, &data.Queue, false},
+	} {
+		raw, exists, err := readOptionalFile(filepath.Join(checkpointDir, file.name))
+		if err != nil {
+			return nil, true, err
 		}
-		snapshot.Timeline = decoded
-	}
-	if data, exists, err := readOptionalFile(filepath.Join(checkpointDir, turnsFileName)); err != nil {
-		return nil, true, err
-	} else if exists {
-		var decoded []TurnRecord
-		if err := json.Unmarshal(data, &decoded); err != nil {
-			return nil, true, newSessionCorruptError(sessionID, "decode checkpoint %s: %v", turnsFileName, err)
+		if file.required && !exists {
+			return nil, true, newSessionCorruptError(sessionID, "checkpoint missing %s", file.name)
 		}
-		snapshot.Turns = normalizeTurnRecords(decoded)
+		*file.raw = raw
 	}
-	if data, exists, err := readOptionalFile(filepath.Join(checkpointDir, turnQueueFileName)); err != nil {
-		return nil, true, err
-	} else if exists {
-		var decoded []QueuedTurn
-		if err := json.Unmarshal(data, &decoded); err != nil {
-			return nil, true, newSessionCorruptError(sessionID, "decode checkpoint %s: %v", turnQueueFileName, err)
-		}
-		snapshot.Queue = normalizeQueuedTurns(decoded)
-	}
-	return snapshot, true, nil
+	return decodeSessionCheckpoint(sessionID, &data, true)
 }
 
-func decodeStoredSessionCheckpoint(sessionID string, cp *sessionstore.CheckpointData) (*sessionCheckpointSnapshot, bool, error) {
+func decodeSessionCheckpoint(sessionID string, data *sessionstore.CheckpointData, fromFiles bool) (*sessionCheckpointSnapshot, bool, error) {
 	var manifest SessionManifest
-	if err := json.Unmarshal(cp.Manifest, &manifest); err != nil {
+	if err := json.Unmarshal(data.Manifest, &manifest); err != nil {
 		return nil, true, newSessionCorruptError(sessionID, "decode checkpoint %s: %v", manifestFileName, err)
 	}
 	expected := strings.TrimSpace(manifest.StateDigest)
-	actual := stateDigest(cp.State)
-	if expected != "" && actual != expected {
+	if fromFiles && expected == "" {
+		return nil, true, newSessionCorruptError(sessionID, "missing state_digest in checkpoint %s", manifestFileName)
+	}
+	if expected != "" && stateDigest(data.State) != expected {
 		return nil, true, newSessionCorruptError(sessionID, "checkpoint state digest mismatch")
 	}
 	var state agent.SessionState
-	if err := json.Unmarshal(cp.State, &state); err != nil {
+	if err := json.Unmarshal(data.State, &state); err != nil {
 		return nil, true, newSessionCorruptError(sessionID, "decode checkpoint %s: %v", stateFileName, err)
 	}
 	snapshot := &sessionCheckpointSnapshot{Manifest: &manifest, State: &state}
-	if len(cp.Timeline) > 0 {
-		var timeline []events.Event
-		if err := json.Unmarshal(cp.Timeline, &timeline); err != nil {
-			return nil, true, newSessionCorruptError(sessionID, "decode checkpoint %s: %v", timelineFileName, err)
+	for _, file := range []struct {
+		name   string
+		raw    json.RawMessage
+		target any
+	}{
+		{timelineFileName, data.Timeline, &snapshot.Timeline},
+		{turnsFileName, data.Turns, &snapshot.Turns},
+		{turnQueueFileName, data.Queue, &snapshot.Queue},
+	} {
+		// A missing file is optional. An empty file is corrupt, while an
+		// empty SQLite column represents an absent checkpoint component.
+		if file.raw == nil || (!fromFiles && len(file.raw) == 0) {
+			continue
 		}
-		snapshot.Timeline = timeline
+		if err := json.Unmarshal(file.raw, file.target); err != nil {
+			return nil, true, newSessionCorruptError(sessionID, "decode checkpoint %s: %v", file.name, err)
+		}
 	}
-	if len(cp.Turns) > 0 {
-		var turns []TurnRecord
-		if err := json.Unmarshal(cp.Turns, &turns); err != nil {
-			return nil, true, newSessionCorruptError(sessionID, "decode checkpoint %s: %v", turnsFileName, err)
-		}
-		snapshot.Turns = normalizeTurnRecords(turns)
+	if len(data.Turns) > 0 {
+		snapshot.Turns = normalizeTurnRecords(snapshot.Turns)
 	}
-	if len(cp.Queue) > 0 {
-		var queue []QueuedTurn
-		if err := json.Unmarshal(cp.Queue, &queue); err != nil {
-			return nil, true, newSessionCorruptError(sessionID, "decode checkpoint %s: %v", turnQueueFileName, err)
-		}
-		snapshot.Queue = normalizeQueuedTurns(queue)
+	if len(data.Queue) > 0 {
+		snapshot.Queue = normalizeQueuedTurns(snapshot.Queue)
 	}
 	return snapshot, true, nil
 }
@@ -807,13 +766,19 @@ func (s *Service) readRootSessionTimeline(sessionID string) []events.Event {
 	return decoded
 }
 
-func (s *Service) legacyFileNewerThanCheckpoint(sessionID, name string) bool {
-	pointerInfo, err := os.Stat(filepath.Join(s.sessionDir(sessionID), checkpointPointerName))
+func (s *Service) legacyFileNewerThanCheckpoint(sessionID string, names ...string) bool {
+	dir := s.sessionDir(sessionID)
+	pointerInfo, err := os.Stat(filepath.Join(dir, checkpointPointerName))
 	if err != nil {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(s.sessionDir(sessionID), name))
-	return err == nil && info.ModTime().After(pointerInfo.ModTime())
+	for _, name := range names {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err == nil && info.ModTime().After(pointerInfo.ModTime()) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) readSessionEventJournal(sessionID string) []events.Event {
@@ -852,21 +817,6 @@ func decodeSessionEventJournalReader(reader *bufio.Reader) []events.Event {
 		}
 	}
 	return out
-}
-
-func (s *Service) readSessionTurns(sessionID string) []TurnRecord {
-	if checkpoint, ok, err := s.readSessionCheckpoint(sessionID); ok && err == nil && checkpoint != nil {
-		return checkpoint.Turns
-	}
-	data, exists, err := readOptionalFile(filepath.Join(s.sessionDir(sessionID), turnsFileName))
-	if err != nil || !exists {
-		return nil
-	}
-	var decoded []TurnRecord
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return nil
-	}
-	return normalizeTurnRecords(decoded)
 }
 
 func (s *Service) readSessionQueue(sessionID string) []QueuedTurn {

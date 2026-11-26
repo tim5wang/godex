@@ -1,7 +1,6 @@
 package tooling
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -717,19 +716,9 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
-func (e *WorkspaceExecutor) ReadFile(path string, limit int) (string, error) {
-	return e.ReadFileRange(path, limit, 0, 0, 0)
-}
-
-func (e *WorkspaceExecutor) ReadFileRange(path string, limit, offset, startLine, maxLines int) (string, error) {
+func (e *WorkspaceExecutor) readFileRange(path string, limit, offset int) (string, error) {
 	if offset < 0 {
 		return "", fmt.Errorf("offset must be non-negative")
-	}
-	if startLine < 0 {
-		return "", fmt.Errorf("start_line must be non-negative")
-	}
-	if offset > 0 && startLine > 0 {
-		return "", fmt.Errorf("use either offset or start_line, not both")
 	}
 
 	root := e.getFS()
@@ -781,52 +770,12 @@ func (e *WorkspaceExecutor) ReadFileRange(path string, limit, offset, startLine,
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
-	var reader io.Reader = file
-	if startLine > 1 {
-		lineReader := bufio.NewReader(file)
-		for line := 1; line < startLine; line++ {
-			if _, err := lineReader.ReadString('\n'); err != nil {
-				if err == io.EOF {
-					return "", nil
-				}
-				return "", err
-			}
-		}
-		reader = lineReader
-	} else if offset > 0 {
+	if offset > 0 {
 		if _, err := file.Seek(int64(offset), io.SeekStart); err != nil {
 			return "", err
 		}
 	}
-
-	// When max_lines is set, read line-by-line and cap at maxLines.
-	if maxLines > 0 {
-		var buf strings.Builder
-		lineReader := bufio.NewReader(reader)
-		for i := 0; i < maxLines; i++ {
-			line, err := lineReader.ReadString('\n')
-			if len(line) > 0 {
-				buf.WriteString(line)
-			}
-			if err != nil {
-				if err == io.EOF {
-					break
-				}
-				return "", err
-			}
-			// Byte limit still acts as a safety cap.
-			if limit > 0 && buf.Len() >= limit {
-				break
-			}
-		}
-		result := buf.String()
-		if limit > 0 && len(result) > limit {
-			result = result[:limit]
-		}
-		return result, nil
-	}
-
-	data, err := io.ReadAll(io.LimitReader(reader, int64(readLimit)+1))
+	data, err := io.ReadAll(io.LimitReader(file, int64(readLimit)+1))
 	if err != nil {
 		return "", err
 	}

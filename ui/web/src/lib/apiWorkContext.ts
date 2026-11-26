@@ -75,6 +75,8 @@ export interface WorkRelation {
 }
 
 export interface WorkFact {
+  frozen?: boolean;
+  recall?: { matched_terms?: string[]; matched_entities?: string[] };
   valid_until?: string;
   id: string;
   context_id: string;
@@ -588,7 +590,7 @@ export interface WorkMemoryRun {
   status: string;
   created_at: string;
   error?: string;
-  result?: { summary?: string; duplicates?: string[][]; conflicts?: string[][]; candidates?: Array<{ title: string; content: string }>; references?: Array<{ title: string; content: string; source_fact_ids: string[] }>; mutations?: Array<{ before: WorkFact; after_status: string; reason: string; canonical_id?: string }>; metrics?: { model: string; model_ms: number; input_bytes: number; timeout_seconds: number }; generated_fact_ids?: string[]; skipped_candidates?: Array<{ title: string; content: string; source_fact_ids: string[]; reason: string }> };
+  result?: { summary?: string; evidence_reviews?: Array<{ fact_id: string; fact_version: number; verdict: "supported" | "insufficient"; quote?: string; reason: string }>; duplicates?: string[][]; conflicts?: string[][]; candidates?: Array<{ title: string; content: string }>; references?: Array<{ title: string; content: string; source_fact_ids: string[] }>; mutations?: Array<{ before: WorkFact; after_status: string; reason: string; canonical_id?: string }>; metrics?: { model: string; model_ms: number; input_bytes: number; timeout_seconds: number }; generated_fact_ids?: string[]; skipped_candidates?: Array<{ title: string; content: string; source_fact_ids: string[]; reason: string }> };
 }
 
 export interface WorkMemoryIssue { id: string; facts: WorkFact[]; created_at: string }

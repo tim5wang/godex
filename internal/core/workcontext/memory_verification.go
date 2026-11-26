@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -29,6 +30,7 @@ type VerificationEvidence struct {
 }
 
 type VerificationOperation struct {
+	humanEdit   *HumanFactEdit
 	Action      string                 `json:"action"`
 	FactID      string                 `json:"fact_id,omitempty"`
 	IfVersion   int                    `json:"if_version,omitempty"`
@@ -57,6 +59,7 @@ type VerificationEntry struct {
 }
 
 type MemoryVerificationRecord struct {
+	ActorID   string              `json:"actor_id,omitempty"`
 	ID        string              `json:"id"`
 	SessionID string              `json:"session_id"`
 	TurnID    string              `json:"turn_id"`
@@ -67,11 +70,14 @@ type MemoryVerificationRecord struct {
 // ApplyMemoryVerification is one atomic batch. Authorization is host-owned in
 // the session tool adapter; all identities here are supplied by that adapter.
 func (s *Store) ApplyMemoryVerification(ctx context.Context, scope Scope, id, sessionID, turnID string, ops []VerificationOperation) (MemoryVerificationRecord, error) {
-	var record MemoryVerificationRecord
+	return s.applyMemoryVerification(ctx, scope, id, MemoryVerificationRecord{SessionID: sessionID, TurnID: turnID}, ops)
+}
+
+func (s *Store) applyMemoryVerification(ctx context.Context, scope Scope, id string, record MemoryVerificationRecord, ops []VerificationOperation) (MemoryVerificationRecord, error) {
 	if err := checkScopeWritable(scope); err != nil {
 		return record, err
 	}
-	if len(ops) == 0 || len(ops) > 16 || sessionID == "" || turnID == "" {
+	if len(ops) == 0 || len(ops) > 16 || (record.ActorID == "" && (record.SessionID == "" || record.TurnID == "")) {
 		return record, fmt.Errorf("%w: verification requires a task and 1..16 operations", ErrInvalid)
 	}
 	tenant, owner := scopeArgs(scope)
@@ -87,7 +93,7 @@ func (s *Store) ApplyMemoryVerification(ctx context.Context, scope Scope, id, se
 	if err != nil {
 		return record, err
 	}
-	record = MemoryVerificationRecord{ID: newID(), SessionID: sessionID, TurnID: turnID}
+	record.ID = newID()
 	if target != nil {
 		record, err = verifyAtCutover(ctx, tx, scope, id, operation, target, record, ops)
 	} else {
@@ -117,6 +123,9 @@ func verifyAtCutover(ctx context.Context, tx *sql.Tx, scope Scope, id, operation
 		}
 		issues := func() ([]MemoryIssue, error) { return memoryIssuesWithFacts(ctx, tx, tenant, id, load) }
 		err := planVerification(&record, id, ops, at, load, issues, func(entry VerificationEntry) error {
+			if err := guardFrozenVerification(entry, maps.Values(staged)); err != nil {
+				return err
+			}
 			for _, change := range entry.Changes {
 				staged[change.After.ID] = change.After
 			}
@@ -130,13 +139,21 @@ func applyLegacyVerification(ctx context.Context, tx *sql.Tx, tenant, owner, id 
 	load := func(key string) (Fact, error) { return getFactTx(ctx, tx, tenant, id, key) }
 	issues := func() ([]MemoryIssue, error) { return memoryIssuesTx(ctx, tx, tenant, id) }
 	if err := planVerification(&record, id, ops, time.Now().UTC(), load, issues, func(entry VerificationEntry) error {
+		if entry.Action != "human_edit" {
+			facts, err := listFactsFrom(ctx, tx, tenant, id)
+			if err != nil {
+				return err
+			}
+			if err := guardFrozenVerification(entry, slices.Values(facts)); err != nil {
+				return err
+			}
+		}
 		for _, change := range entry.Changes {
 			f := change.After
 			if change.Before == nil {
 				if err := insertFactTx(ctx, tx, tenant, owner, f); err != nil {
 					return err
 				}
-				indexFactTx(ctx, tx, tenant, f)
 			} else if err := writeVerifiedFact(ctx, tx, tenant, *change.Before, f); err != nil {
 				return err
 			}
@@ -191,6 +208,8 @@ func planVerificationOperation(id, auditID string, op VerificationOperation, now
 	}
 	var err error
 	switch op.Action {
+	case "human_edit":
+		entry.Changes, err = planHumanFactEdit(load, auditID, op, now)
 	case "confirm", "archive", "block", "replace":
 		entry.Changes, err = verifyOneFact(load, id, auditID, op, now)
 	case "merge", "resolve_conflict":
@@ -223,6 +242,9 @@ func persistVerificationRecord(ctx context.Context, tx *sql.Tx, tenant, id strin
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO wc_memory_verifications VALUES(?,?,?,?,?,?,?)`, record.ID, tenant, id, record.SessionID, record.TurnID, record.CreatedAt, string(raw)); err != nil {
 		return err
+	}
+	if record.ActorID != "" {
+		return recordEventTx(ctx, tx, tenant, id, "fact_reviewed", "人工修改事实", record.ActorID, "memory_verification:"+record.ID, record.CreatedAt)
 	}
 	return recordEventTx(ctx, tx, tenant, id, "fact_reviewed", fmt.Sprintf("Agent 深度核实：%d 项处理", len(record.Entries)),
 		"session://"+record.SessionID, "memory_verification:"+record.ID, record.CreatedAt)
@@ -271,7 +293,7 @@ func verifiedChange(before, after Fact) VerificationChange {
 }
 
 func writeVerifiedFact(ctx context.Context, tx *sql.Tx, tenant string, before, after Fact) error {
-	r, err := tx.ExecContext(ctx, `UPDATE wc_facts SET status=?,source=?,source_excerpt=?,source_revision=?,observed_at=?,verified_at=?,provenance=?,version=? WHERE tenant_id=? AND context_id=? AND id=? AND version=?`, after.Status, after.Source, after.SourceExcerpt, after.SourceRevision, after.ObservedAt, after.VerifiedAt, after.Provenance, after.Version, tenant, before.ContextID, before.ID, before.Version)
+	r, err := tx.ExecContext(ctx, `UPDATE wc_facts SET title=?,content=?,status=?,source=?,source_excerpt=?,source_revision=?,observed_at=?,verified_at=?,provenance=?,version=?,frozen=? WHERE tenant_id=? AND context_id=? AND id=? AND version=?`, after.Title, after.Content, after.Status, after.Source, after.SourceExcerpt, after.SourceRevision, after.ObservedAt, after.VerifiedAt, after.Provenance, after.Version, after.Frozen, tenant, before.ContextID, before.ID, before.Version)
 	if err != nil {
 		return err
 	}
@@ -282,12 +304,7 @@ func writeVerifiedFact(ctx context.Context, tx *sql.Tx, tenant string, before, a
 	if n != 1 {
 		return ErrConflict
 	}
-	if retiredDreamFact(after) {
-		_, err = tx.ExecContext(ctx, `DELETE FROM wc_facts_fts WHERE tenant_id=? AND fact_id=?`, tenant, after.ID)
-	} else {
-		indexFactTx(ctx, tx, tenant, after)
-	}
-	return err
+	return nil
 }
 
 func verifyOneFact(load func(string) (Fact, error), id, auditID string, op VerificationOperation, now time.Time) ([]VerificationChange, error) {
@@ -297,6 +314,9 @@ func verifyOneFact(load func(string) (Fact, error), id, auditID string, op Verif
 	}
 	if op.IfVersion <= 0 || f.Version != op.IfVersion {
 		return nil, ErrConflict
+	}
+	if f.Frozen {
+		return nil, errFrozenFact
 	}
 	after := f
 	if op.Action == "confirm" || op.Action == "replace" {
@@ -393,6 +413,9 @@ func verifyFactGroup(load func(string) (Fact, error), auditID string, op Verific
 		if op.Versions[key] <= 0 || f.Version != op.Versions[key] {
 			return nil, ErrConflict
 		}
+		if f.Frozen {
+			return nil, errFrozenFact
+		}
 		if retiredDreamFact(f) {
 			return nil, ErrConflict
 		}
@@ -429,6 +452,10 @@ func verifyFactGroup(load func(string) (Fact, error), auditID string, op Verific
 }
 
 func (s *Store) MemoryVerificationHistory(ctx context.Context, scope Scope, id, sessionID, turnID string) ([]MemoryVerificationRecord, error) {
+	return s.memoryVerificationHistory(ctx, scope, id, sessionID, turnID, "")
+}
+
+func (s *Store) memoryVerificationHistory(ctx context.Context, scope Scope, id, sessionID, turnID, since string) ([]MemoryVerificationRecord, error) {
 	tenant, owner := scopeArgs(scope)
 	if _, err := s.getContext(ctx, tenant, owner, id); err != nil {
 		return nil, err
@@ -460,12 +487,13 @@ func (s *Store) MemoryVerificationHistory(ctx context.Context, scope Scope, id, 
 	}
 	out := []MemoryVerificationRecord{}
 	filtered := sessionID != "" && turnID != ""
+	limited := !filtered && since == ""
 	for _, record := range pending {
-		if !filtered || record.SessionID == sessionID && record.TurnID == turnID {
+		if record.CreatedAt >= since && (!filtered || record.SessionID == sessionID && record.TurnID == turnID) {
 			out = append(out, record)
 		}
 	}
-	if !filtered && len(out) >= 50 {
+	if limited && len(out) >= 50 {
 		return out[:50], nil
 	}
 	q := `SELECT result_json FROM wc_memory_verifications WHERE tenant_id=? AND context_id=?`
@@ -474,8 +502,12 @@ func (s *Store) MemoryVerificationHistory(ctx context.Context, scope Scope, id, 
 		q += ` AND session_id=? AND turn_id=?`
 		args = append(args, sessionID, turnID)
 	}
+	if since != "" {
+		q += ` AND created_at>=?`
+		args = append(args, since)
+	}
 	q += ` ORDER BY rowid DESC`
-	if !filtered {
+	if limited {
 		q += ` LIMIT ?`
 		args = append(args, 50-len(out))
 	}
@@ -510,6 +542,32 @@ func requireVerificationPredecessor(load func(string) (Fact, error), f Fact, inc
 	}
 	if !retiredDreamFact(predecessor) && !included[predecessor.ID] {
 		return fmt.Errorf("%w: pending supersedes proposal requires merge including the predecessor and both versions before confirmation/replacement", ErrInvalid)
+	}
+	return nil
+}
+
+// A different fact ID cannot bypass the owner's choice for an exact claim or
+// for a claim with the same explicit identity and applicability.
+func guardFrozenVerification(entry VerificationEntry, facts iter.Seq[Fact]) error {
+	if entry.Action == "human_edit" {
+		return nil
+	}
+	for fact := range facts {
+		if !fact.Frozen {
+			continue
+		}
+		for _, change := range entry.Changes {
+			next := change.After
+			if next.ID == fact.ID || next.Status != "confirmed" ||
+				next.Kind != fact.Kind || dreamScopeKey(next.Scope) != dreamScopeKey(fact.Scope) {
+				continue
+			}
+			exact := strings.EqualFold(strings.Join(strings.Fields(next.Content), " "), strings.Join(strings.Fields(fact.Content), " "))
+			sameIdentity := next.Subject != "" && next.Predicate != "" && next.Subject == fact.Subject && next.Predicate == fact.Predicate
+			if exact || sameIdentity {
+				return errFrozenFact
+			}
+		}
 	}
 	return nil
 }

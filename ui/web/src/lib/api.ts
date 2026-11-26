@@ -124,7 +124,7 @@ export function listMemoryCandidates(token: string | null) {
 }
 
 export function listGlobalMemory(token: string | null, query = "") {
-  return request<MemoryRecord[]>(`/memory/legacy?q=${encodeURIComponent(query)}`, { method: "GET" }, token);
+  return request<MemoryRecord[]>(`/memory/global?q=${encodeURIComponent(query)}`, { method: "GET" }, token);
 }
 
 export function mineProjectMemory(token: string | null) {

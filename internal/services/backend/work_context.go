@@ -16,17 +16,17 @@ import (
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/platform/textutil"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
+	"github.com/tim5wang/godex/internal/services/memorymigration"
 )
 
-// WorkContexts owns the concrete local SQLite store; no second storage backend
-// or ORM is introduced until there is an actual second implementation.
+// WorkContexts opens desktop metadata and resolves each desktop's fact storage.
 func (s *Service) WorkContexts() (*workcontext.Store, error) {
 	s.workContextOnce.Do(func() {
 		if s.cfg == nil || strings.TrimSpace(s.cfg.StateDir) == "" {
 			s.workContextErr = fmt.Errorf("missing state directory")
 			return
 		}
-		s.workContextStore, s.workContextErr = openWorkContextStore(filepath.Join(s.cfg.StateDir, "work-contexts.sqlite"))
+		s.workContextStore, s.workContextErr = memorymigration.OpenManagedDesktopFacts(filepath.Join(s.cfg.StateDir, "work-contexts.sqlite"))
 	})
 	return s.workContextStore, s.workContextErr
 }
@@ -402,7 +402,7 @@ func (s *Service) ProposeWorkMemory(ctx context.Context, scope workcontext.Scope
 	content := fmt.Sprintf("主线：%s\n%s\n范围：%s\n观测时间：%s\n核实方式：%s\n来源：%s\n来源摘要：%s\n", detail.Context.Title, fact.Content, fact.Scope, fact.ObservedAt, fact.Provenance, fact.Source, fact.SourceExcerpt)
 	candidate := memory.Candidate{Origin: &memory.Origin{ContextID: id, FactID: fact.ID, FactVersion: fact.Version, Applicability: fact.Scope, SourceRevision: fact.SourceRevision, ObservedAt: fact.ObservedAt, VerifiedAt: fact.VerifiedAt, ValidUntil: fact.ValidUntil}, Title: fact.Title, Summary: truncateInline(fact.Content, 200), Content: content + fmt.Sprintf("来源事实版本：%d\n", fact.Version), Type: memory.TypeWorkFact, Source: source}
 	ownerCtx := memory.WithOwner(ctx, memory.Owner{TenantID: scope.TenantID, UserID: scope.OwnerID})
-	added, err := memory.NewExtractor(s.memoryManager(ownerCtx), "").ProposeCandidate(candidate)
+	added, err := memory.NewExtractor(s.memoryManager(ownerCtx)).ProposeCandidate(candidate)
 	if err != nil {
 		return fact, err
 	}

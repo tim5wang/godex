@@ -289,7 +289,26 @@ func TestWorkContextHTTPVerificationAuditIsOwnerScopedAndReadOnly(t *testing.T) 
 	if w := call("POST"); w.Code != 405 {
 		t.Fatal("write endpoint exposed", w.Code)
 	}
+	editPath := "/v1/work-contexts/" + c.ID + "/facts/" + f.ID + "/curation"
+	freeze := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("PATCH", editPath, bytes.NewBufferString(`{"if_version":2,"frozen":true,"reason":"retain evidence"}`)))
+		return w
+	}
+	if w := freeze(); w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"frozen":true`)) {
+		t.Fatal("freeze", w.Code, w.Body.String())
+	}
+	if w := call("GET"); w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"actor_id":"alice"`)) {
+		t.Fatal("owner audit", w.Code, w.Body.String())
+	}
+	principal = identity.NewPrincipal("tenant-a", "alice", "", identity.KindNode)
+	if w := freeze(); w.Code != 403 {
+		t.Fatal("runtime impersonated human curation", w.Code)
+	}
 	principal = identity.NewPrincipal("tenant-a", "bob", "", identity.KindUser, identity.EntitlementCenterExecution)
+	if w := freeze(); w.Code != 404 {
+		t.Fatal("freeze crossed owners", w.Code)
+	}
 	if w := call("GET"); w.Code != 404 {
 		t.Fatal("audit crossed owners", w.Code)
 	}

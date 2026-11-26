@@ -146,3 +146,29 @@ func TestSinglePassMemoryRecoversPersistedQueue(t *testing.T) {
 	s.sweepMemoryExtractions(context.Background(), store)
 	waitExtraction(t, s, c.ID, "completed")
 }
+
+func TestExplicitDesktopMemoryIsSavedInDefaultModeWithoutAnExtraModelCall(t *testing.T) {
+	cfg := newTestConfig(t)
+	s := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("收到")}}}})
+	desk := createDesktopTest(t, s, "explicit memory")
+	session := linkDesktopTest(t, s, desk.ID, "explicit memory")
+	var calls atomic.Int32
+	s.memoryExtract = func(context.Context, string, string) (string, error) {
+		calls.Add(1)
+		return `{"observations":[]}`, nil
+	}
+	out, err := s.Submit(desktopOwnerContext(), session.id, message.NewTextEnvelope(
+		message.SourceWeb, session.id, "user", "记住这个桌面决定：用 Go 编译", time.Now()))
+	if err != nil || out.Status != "completed" {
+		t.Fatal(out, err)
+	}
+	waitExtraction(t, s, desk.ID, "completed")
+	store, err := s.WorkContexts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := store.RecallCurrent(t.Context(), desktopTestScope(), desk.ID, "Go 编译")
+	if err != nil || len(facts) != 1 || facts[0].Content != "用 Go 编译" || calls.Load() != 0 {
+		t.Fatalf("explicit evidence missing or used an extraction model: %+v, %v, %d", facts, err, calls.Load())
+	}
+}

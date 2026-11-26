@@ -3081,6 +3081,24 @@ func TestWriteSessionCheckpointPrunesAndOmitsTimeline(t *testing.T) {
 	if _, ok, err := service.readSessionCheckpoint(sessionID); !ok || err != nil {
 		t.Fatalf("expected checkpoint readable without timeline, ok=%v err=%v", ok, err)
 	}
+	for _, entry := range entries {
+		if err := os.WriteFile(filepath.Join(checkpointsDir, entry.Name(), timelineFileName), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok, err := service.readSessionCheckpoint(sessionID); !ok || !errors.Is(err, ErrSessionCorrupt) {
+		t.Fatalf("expected an empty timeline file to fail validation, ok=%v err=%v", ok, err)
+	}
+}
+
+func TestCheckpointDigestAndOptionalColumns(t *testing.T) {
+	data := &sessionstore.CheckpointData{Manifest: []byte(`{}`), State: []byte(`{}`), Timeline: []byte{}}
+	if snapshot, ok, err := decodeSessionCheckpoint("session", data, false); !ok || err != nil || snapshot.Timeline != nil {
+		t.Fatalf("expected SQLite snapshot with absent digest and timeline, ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := decodeSessionCheckpoint("session", data, true); !ok || !errors.Is(err, ErrSessionCorrupt) {
+		t.Fatalf("expected a file snapshot without digest to fail validation, ok=%v err=%v", ok, err)
+	}
 }
 
 func TestOpenSessionRejectsLegacyStateDigestMismatch(t *testing.T) {

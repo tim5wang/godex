@@ -1,10 +1,9 @@
-//go:build gmem_probe
-
 package memorymigration
 
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,7 +28,11 @@ func TestDesktopCutoverCaptureRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			trial := cutoverTrial{store: legacy, scope: scope, desktop: desk.ID, operation: uuid.NewString(), directory: t.TempDir()}
+			trial := managedTrial(managedDesktopRoot(filepath.Dir(path)), scope, desk.ID, uuid.NewString())
+			if err := os.MkdirAll(trial.directory, 0700); err != nil {
+				t.Fatal(err)
+			}
+			trial.store = legacy
 			prepared, err := trial.prepare(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -39,7 +42,7 @@ func TestDesktopCutoverCaptureRecovery(t *testing.T) {
 			}
 			openPilot := func() *workcontext.Store {
 				t.Helper()
-				s, err := workcontext.OpenWithFactAuthority(path, scope, desk.ID, trial.operation, trial)
+				s, err := OpenManagedDesktopFacts(path)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -125,6 +128,13 @@ func TestDesktopCutoverCaptureRecovery(t *testing.T) {
 			if current, err := pilot.Fact(ctx, scope, desk.ID, replacement.ID); err != nil || current != replacement || !current.Current(time.Now()) {
 				t.Fatalf("audit differs from confirmed replacement: %v %v", current, err)
 			}
+			freeze := true
+			locked, err := pilot.EditMemoryFact(ctx, scope, desk.ID, replacement.ID, workcontext.HumanFactEdit{
+				Frozen: &freeze, IfVersion: replacement.Version, Reason: "Preserve verified reference",
+			})
+			if err != nil || !locked.Frozen || !locked.Current(time.Now()) {
+				t.Fatalf("curation in gmem: %+v %v", locked, err)
+			}
 			if err := pilot.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -160,6 +170,45 @@ func TestDesktopCutoverCaptureRecovery(t *testing.T) {
 			if err != nil || len(verificationHistory) != 1 || verificationHistory[0].ID != verified.ID ||
 				verificationHistory[0].Entries[1].Changes[1].After != replacement {
 				t.Fatalf("verification receipt lost by %s: %+v %v", action, verificationHistory, err)
+			}
+			current, err := reopened.Fact(ctx, scope, desk.ID, replacement.ID)
+			if err != nil || current != locked {
+				t.Fatalf("lock lost after %s: %+v %v", action, current, err)
+			}
+			if _, err := reopened.ReviewFact(ctx, scope, desk.ID, locked.ID, workcontext.FactReview{Status: "archived", IfVersion: locked.Version}); !errors.Is(err, workcontext.ErrConflict) {
+				t.Fatalf("frozen fact accepted review after %s: %v", action, err)
+			}
+			reverted, err := reopened.EditMemoryFact(ctx, scope, desk.ID, locked.ID, workcontext.HumanFactEdit{Undo: true, IfVersion: locked.Version, Reason: "Undo freeze"})
+			if err != nil || reverted.Frozen || reverted.Version != locked.Version+1 {
+				t.Fatalf("audit-based undo after %s: %+v %v", action, reverted, err)
+			}
+			explicit := workcontext.ExtractionSource{ID: "user", Kind: "user_statement", Interactive: true,
+				Text: "记住这个桌面决定：使用 src/client.go", SHA256: strings.Repeat("c", 64)}
+			addition := workcontext.ExtractionJob{ContextID: desk.ID, SessionID: "s", TurnID: "explicit",
+				Sources: []workcontext.ExtractionSource{explicit}}
+			if queued, err := reopened.EnqueueMemoryExtraction(ctx, scope, addition); err != nil || !queued {
+				t.Fatalf("queue explicit memory after %s: %v %v", action, queued, err)
+			}
+			claimed, err = reopened.ClaimMemoryExtraction(ctx, scope, desk.ID, time.Now())
+			if err != nil || claimed == nil {
+				t.Fatalf("claim explicit memory: %+v %v", claimed, err)
+			}
+			direct, ok := workcontext.ExplicitDesktopMemory(explicit)
+			if !ok {
+				t.Fatal("explicit request was not recognized")
+			}
+			if err := reopened.FinishMemoryExtraction(ctx, scope, *claimed, workcontext.ExtractionResult{
+				Observations: []workcontext.ExtractedObservation{direct},
+			}, nil); err != nil {
+				t.Fatalf("confirm explicit after %s: %v", action, err)
+			}
+			currentFacts, err := reopened.RecallCurrent(ctx, scope, desk.ID, "src/client.go")
+			if err != nil || len(currentFacts) != 1 || currentFacts[0].Content != direct.Content || currentFacts[0].Provenance != "human_report" {
+				t.Fatalf("confirmed memory not recallable after %s: %+v %v", action, currentFacts, err)
+			}
+			entities, err := reopened.ListMemoryEntities(ctx, scope, desk.ID, "client.go", 0, 10)
+			if err != nil || len(entities.Items) == 0 || !entities.Items[0].Active {
+				t.Fatalf("current fact not visible in the concept browser: %+v %v", entities, err)
 			}
 			if again, added, err := reopened.CreateObservation(ctx, scope, desk.ID, remember); err != nil || added || again != archived {
 				t.Fatalf("remember dedup key lost on %s: %+v %v %v", action, again, added, err)

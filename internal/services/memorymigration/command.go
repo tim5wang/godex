@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 // Package memorymigration projects frozen GoDex memory into disposable gmem databases.
 package memorymigration
 

@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 package memory
 
 import (
@@ -52,7 +50,7 @@ func newGmemDurable(dir string, marker durableMarker) gmemDurable {
 	}
 }
 
-func openDurableAuthority(dir string, marker durableMarker) (durableAuthority, error) {
+func openDurableAuthority(dir string, marker durableMarker) (*gmemDurable, error) {
 	target := newGmemDurable(dir, marker)
 	info, err := os.Lstat(target.path)
 	if err != nil {
@@ -61,7 +59,7 @@ func openDurableAuthority(dir string, marker durableMarker) (durableAuthority, e
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("memory: active gmem database must be a private regular file")
 	}
-	return target, nil
+	return &target, nil
 }
 
 func (a gmemDurable) tx(use func(context.Context, store.Store) error) error {

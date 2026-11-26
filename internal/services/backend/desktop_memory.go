@@ -11,7 +11,6 @@ import (
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/events"
-	"github.com/tim5wang/godex/internal/platform/logger"
 	"github.com/tim5wang/godex/internal/platform/retrieval"
 	"github.com/tim5wang/godex/internal/platform/textutil"
 )
@@ -57,9 +56,6 @@ type desktopMemory struct {
 
 func (s *Service) personalMemory(owner memory.Owner) *memory.Manager {
 	manager := memory.PersonalManager(s.cfg.MemoryDir, owner)
-	if err := memory.ImportLegacyPreferences(s.cfg.MemoryDir, owner, manager); err != nil {
-		logger.Warnf("legacy preference migration: %v", err)
-	}
 	store, err := s.WorkContexts()
 	if err != nil {
 		manager.SetOriginValidation(func(memory.Origin) bool { return false }, func() string { return "unavailable" })
@@ -200,7 +196,10 @@ func desktopFactMatchesQuery(f workcontext.Fact, query string) bool {
 	return false
 }
 func (w *desktopMemory) Remember(input memory.SaveInput) (*memory.Entry, error) {
-	// Remember in a bound conversation records a proposal, never global truth.
+	return w.remember(input, false)
+}
+
+func (w *desktopMemory) remember(input memory.SaveInput, background bool) (*memory.Entry, error) {
 	source := strings.TrimSpace(input.Source)
 	if source == "" {
 		source = "session://" + w.sessionID
@@ -209,7 +208,11 @@ func (w *desktopMemory) Remember(input memory.SaveInput) (*memory.Entry, error) 
 	if !input.ExpiresAt.IsZero() {
 		expiry = input.ExpiresAt.Format(time.RFC3339Nano)
 	}
-	f, _, err := w.store.CreateObservation(context.Background(), w.binding.Scope, w.binding.ContextID, workcontext.FactInput{ValidUntil: expiry, Title: input.Title, Content: input.Content, Kind: desktopMemoryKind(input.Type), Scope: `{"work_context":"` + w.binding.ContextID + `"}`, Source: source, Provenance: "derived"})
+	capture := w.store.CreateObservation
+	if background {
+		capture = w.store.CaptureObservation
+	}
+	f, _, err := capture(context.Background(), w.binding.Scope, w.binding.ContextID, workcontext.FactInput{ValidUntil: expiry, Title: input.Title, Content: input.Content, Kind: desktopMemoryKind(input.Type), Scope: `{"work_context":"` + w.binding.ContextID + `"}`, Source: source, Provenance: "derived"})
 	if err != nil {
 		return nil, err
 	}
@@ -302,10 +305,8 @@ func (s desktopMemoryStrategy) Capture(messages []protocol.Message) ([]memory.Ca
 		return nil, nil
 	}
 	candidates := memory.ExtractCandidates(messages)
-	for _, c := range candidates {
-		if _, err := s.writer.Remember(memory.SaveInput{Title: c.Title, Summary: c.Summary, Content: c.Content, Type: c.Type, Source: "session://" + s.writer.sessionID}); err != nil {
-			return nil, err
-		}
+	if err := s.captureProposals(candidates); err != nil {
+		return nil, err
 	}
 	return candidates, nil
 }
@@ -315,7 +316,7 @@ func (s desktopMemoryStrategy) captureProposals(candidates []memory.Candidate) e
 		return nil
 	}
 	for _, c := range candidates {
-		if _, err := s.writer.Remember(memory.SaveInput{Title: c.Title, Summary: c.Summary, Content: c.Content, Type: c.Type, Source: "session://" + s.writer.sessionID}); err != nil {
+		if _, err := s.writer.remember(memory.SaveInput{Title: c.Title, Summary: c.Summary, Content: c.Content, Type: c.Type, Source: "session://" + s.writer.sessionID}, true); err != nil {
 			return err
 		}
 	}

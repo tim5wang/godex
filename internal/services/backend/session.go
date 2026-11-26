@@ -828,8 +828,7 @@ func (s *Service) ListSessions(ctx context.Context, filter SessionListFilter) ([
 }
 
 // readSessionListManifest uses a store's metadata-only path when available.
-// Falling back to the full repair-aware loader preserves compatibility with
-// custom stores and damaged legacy sessions.
+// The file fallback only decodes listing metadata and is not a runtime load.
 func (s *Service) readSessionListManifest(ctx context.Context, sessionID string) (*SessionManifest, error) {
 	if s.storeErr != nil {
 		return nil, s.storeErr
@@ -848,33 +847,6 @@ func (s *Service) readSessionListManifest(ctx context.Context, sessionID string)
 	}
 	manifest, _, err := s.readSessionListFiles(sessionID)
 	return manifest, err
-}
-
-func (s *Service) readSessionListFiles(sessionID string) (*SessionManifest, *agent.SessionState, error) {
-	manifest, state, err := s.readSessionFiles(sessionID)
-	if err == nil || manifest != nil {
-		return manifest, state, err
-	}
-	data, exists, readErr := readOptionalFile(filepath.Join(s.sessionDir(sessionID), manifestFileName))
-	if readErr != nil || !exists {
-		return nil, nil, readErr
-	}
-	var legacyManifest SessionManifest
-	if decodeErr := json.Unmarshal(data, &legacyManifest); decodeErr != nil {
-		return nil, nil, newSessionCorruptError(sessionID, "decode %s: %v", manifestFileName, decodeErr)
-	}
-	stateData, stateExists, readErr := readOptionalFile(filepath.Join(s.sessionDir(sessionID), stateFileName))
-	if readErr != nil {
-		return nil, nil, readErr
-	}
-	if !stateExists {
-		return &legacyManifest, nil, nil
-	}
-	var legacyState agent.SessionState
-	if decodeErr := json.Unmarshal(stateData, &legacyState); decodeErr != nil {
-		return nil, nil, newSessionCorruptError(sessionID, "decode %s: %v", stateFileName, decodeErr)
-	}
-	return &legacyManifest, &legacyState, nil
 }
 
 // DeleteSession permanently removes one persisted session and its attachments.

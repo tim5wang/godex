@@ -4,7 +4,7 @@ import { mockBackend } from "./fixtures";
 test("opens global memory separately from the personal memory board", async ({ page }) => {
   await mockBackend(page);
   let globalRequests = 0;
-  await page.route("**/api/memory/legacy?*", (route) => {
+  await page.route("**/api/memory/global?*", (route) => {
     globalRequests++;
     return route.fulfill({
       json: [{ id: "global-note", title: "Instance runbook", summary: "Setup notes", content: "Setup details", type: "project" }],

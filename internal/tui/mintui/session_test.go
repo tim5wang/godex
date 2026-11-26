@@ -391,12 +391,12 @@ func TestCtxPctFormatsAsIntegerK(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := ctxPct(tools.ContextInspection{
-				TokenEstimate:      c.used,
-				TotalTokenEstimate: c.total,
-			})
+			got := ctxPctWithThreshold(tools.ContextInspection{
+				TokenEstimate:     c.used,
+				CompressThreshold: c.total,
+			}, 0)
 			if got != c.want {
-				t.Fatalf("ctxPct(used=%d, total=%d) = %q, want %q", c.used, c.total, got, c.want)
+				t.Fatalf("ctxPctWithThreshold(used=%d, threshold=%d) = %q, want %q", c.used, c.total, got, c.want)
 			}
 		})
 	}
@@ -407,8 +407,8 @@ func TestCtxPctFormatsAsIntegerK(t *testing.T) {
 // context budget yet, instead of rendering a misleading
 // "0k/0k 0%" string.
 func TestCtxPctEmptyWhenTotalZero(t *testing.T) {
-	if got := ctxPct(tools.ContextInspection{}); got != "" {
-		t.Fatalf("ctxPct() with zero total = %q, want empty string", got)
+	if got := ctxPctWithThreshold(tools.ContextInspection{}, 0); got != "" {
+		t.Fatalf("ctxPctWithThreshold() with zero total = %q, want empty string", got)
 	}
 }
 

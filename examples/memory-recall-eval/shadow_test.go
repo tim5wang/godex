@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 package main
 
 import (
@@ -34,6 +32,7 @@ func TestDurableRuntimeRecallParity(t *testing.T) {
 		"session":  memory.BoundSessionManager(base, owner, "eval-node", "eval-session"),
 	} {
 		t.Run(name, func(t *testing.T) {
+			legacy := memory.NewScopedManager(base, manager.Scope())
 			for _, raw := range data.Records {
 				r := evalRecordDefaults(raw)
 				if r.Desktop != "primary" || r.Status == "observed" || r.Status == "verification_blocked" {
@@ -43,13 +42,13 @@ func TestDurableRuntimeRecallParity(t *testing.T) {
 				if r.Expired {
 					deadline = time.Unix(1, 0)
 				}
-				entry, err := manager.Remember(memory.SaveInput{Title: r.Title, Summary: r.Content, Content: r.Content,
+				entry, err := legacy.Remember(memory.SaveInput{Title: r.Title, Summary: r.Content, Content: r.Content,
 					Type: evalMemoryType(r.Kind), Source: "fixture://" + r.ID, ExpiresAt: deadline})
 				if err != nil {
 					t.Fatal(err)
 				}
 				if r.Status == "archived" || r.Status == "superseded" || r.Status == "rejected" {
-					if _, err := manager.Archive(memory.ForgetInput{File: entry.File}); err != nil {
+					if _, err := legacy.Archive(memory.ForgetInput{File: entry.File}); err != nil {
 						t.Fatal(err)
 					}
 				}

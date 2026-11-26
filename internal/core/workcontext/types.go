@@ -139,6 +139,7 @@ type Delegation struct {
 	CreatedAt string `json:"created_at"`
 }
 type Fact struct {
+	Frozen            bool               `json:"frozen,omitempty"`
 	Recall            *retrieval.Signals `json:"recall,omitempty"`
 	ValidUntil        string             `json:"valid_until,omitempty"`
 	ID                string             `json:"id"`

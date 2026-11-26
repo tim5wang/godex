@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 package memorymigration
 
 import (
@@ -45,7 +43,8 @@ func TestMigrationFrozenSnapshotAndResume(t *testing.T) {
 	writeFile(t, filepath.Join(memRoot, "MEMORY.md"), []byte("- [历史知识](old.md) - user - 旧格式\n"))
 	legacyBody := []byte("# 历史知识\n\nType: user\n\n旧工作区秘密\n")
 	writeFile(t, filepath.Join(memRoot, "old.md"), legacyBody)
-	personal := memory.PersonalManager(memRoot, memory.Owner{TenantID: "tenant-a", UserID: "alice"})
+	owner := memory.PersonalManager(memRoot, memory.Owner{TenantID: "tenant-a", UserID: "alice"})
+	personal := memory.NewScopedManager(memRoot, owner.Scope())
 	first := remember(t, personal, "来源一", "织女服务采用短期令牌", "source-a")
 	second := remember(t, personal, "来源二", "织女服务采用短期令牌", "source-b")
 	expired := at.Add(-time.Minute)
@@ -61,7 +60,8 @@ func TestMigrationFrozenSnapshotAndResume(t *testing.T) {
 	}
 	writeFile(t, personal.CandidatesPath(), []byte(`[{"content":"pendingonly"}]`))
 	writeFile(t, personal.SuppressionsPath(), []byte(`[{"fingerprint":"cleanup-marker"}]`))
-	sensitive := memory.PersonalManager(memRoot, memory.Owner{TenantID: "tenant-b", UserID: "alice"})
+	sensitiveOwner := memory.PersonalManager(memRoot, memory.Owner{TenantID: "tenant-b", UserID: "alice"})
+	sensitive := memory.NewScopedManager(memRoot, sensitiveOwner.Scope())
 	remember(t, sensitive, "敏感", "sensitiveonly", "tenant-b")
 	session := memory.NewScopedManager(memRoot, scope.Session("web-chat"))
 	remember(t, session, "会话", "sessiononly", "turn-1")

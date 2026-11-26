@@ -20,12 +20,11 @@ import (
 )
 
 const (
-	CandidatesFileName       = "candidates.json"
-	legacyCandidatesFileName = "memory_candidates.json"
-	suppressionsFileName     = "candidate_suppressions.json"
-	candidateSuppressionTTL  = 30 * 24 * time.Hour
-	maxInsightBridgeAdds     = 4
-	maxTimelineBridgeAdds    = 2
+	CandidatesFileName      = "candidates.json"
+	suppressionsFileName    = "candidate_suppressions.json"
+	candidateSuppressionTTL = 30 * 24 * time.Hour
+	maxInsightBridgeAdds    = 4
+	maxTimelineBridgeAdds   = 2
 
 	// maxProposedCandidateTitleRunes bounds an externally proposed candidate
 	// title so a single proposal cannot flood the inbox with a wall of text.
@@ -75,76 +74,17 @@ type CandidateSuppression struct {
 // directly into the durable memory store.
 type Extractor struct {
 	manager *Manager
-	tempDir string
 }
 
 // NewExtractor creates a new turn-end memory extractor.
-func NewExtractor(manager *Manager, tempDir string) *Extractor {
-	return &Extractor{manager: manager, tempDir: tempDir}
-}
-
-// SuggestionsPath returns the on-disk path for pending memory suggestions.
-func (e *Extractor) SuggestionsPath() string {
-	if e == nil || e.manager == nil {
-		return ""
-	}
-	return e.manager.CandidatesPath()
-}
-
-func (e *Extractor) legacySuggestionsPath() string {
-	if e == nil || strings.TrimSpace(e.tempDir) == "" {
-		return ""
-	}
-	return filepath.Join(e.tempDir, legacyCandidatesFileName)
+func NewExtractor(manager *Manager) *Extractor {
+	return &Extractor{manager: manager}
 }
 
 // Capture extracts and stores new memory candidates, deduping against existing
 // durable memory and previously suggested candidates.
 func (e *Extractor) Capture(messages []protocol.Message) ([]Candidate, error) {
-	if e == nil || e.manager == nil {
-		return nil, nil
-	}
-	if err := e.manager.ensureStore(); err != nil {
-		return nil, err
-	}
-
-	candidates := extractCandidatesFromMessages(messages)
-	return e.captureCandidates(candidates)
-}
-
-func (e *Extractor) loadCandidates() ([]Candidate, bool, error) {
-	current, err := e.manager.ListCandidates()
-	if err != nil {
-		return nil, false, err
-	}
-
-	legacyPath := e.legacySuggestionsPath()
-	if strings.TrimSpace(legacyPath) == "" {
-		return current, false, nil
-	}
-	legacy, err := LoadCandidates(legacyPath)
-	if os.IsNotExist(err) {
-		return current, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	combined := append(append([]Candidate{}, current...), legacy...)
-	return dedupeCandidates(combined), true, nil
-}
-
-func (e *Extractor) writeCandidates(candidates []Candidate) error {
-	if err := e.manager.writeCandidates(candidates); err != nil {
-		return err
-	}
-	legacyPath := e.legacySuggestionsPath()
-	if strings.TrimSpace(legacyPath) == "" {
-		return nil
-	}
-	if err := os.Remove(legacyPath); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return e.captureCandidates(extractCandidatesFromMessages(messages))
 }
 
 func (e *Extractor) loadSuppressions() ([]CandidateSuppression, bool, error) {
@@ -298,7 +238,7 @@ func (e *Extractor) captureCandidates(candidates []Candidate) ([]Candidate, erro
 		}
 	}
 
-	stored, migratedLegacy, err := e.loadCandidates()
+	stored, err := e.manager.ListCandidates()
 	if err != nil {
 		return nil, err
 	}
@@ -350,11 +290,12 @@ func (e *Extractor) captureCandidates(candidates []Candidate) ([]Candidate, erro
 		}
 		added = append(added, candidate)
 	}
-	if len(added) == 0 && !migratedLegacy && !prunedSuppressions {
+	if len(added) > 0 {
+		if err := e.manager.writeCandidates(stored); err != nil {
+			return nil, err
+		}
+	} else if !prunedSuppressions {
 		return nil, nil
-	}
-	if err := e.writeCandidates(stored); err != nil {
-		return nil, err
 	}
 	if prunedSuppressions {
 		if err := e.manager.writeSuppressions(suppressions); err != nil {

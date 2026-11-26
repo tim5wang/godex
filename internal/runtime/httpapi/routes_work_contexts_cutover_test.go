@@ -1,5 +1,3 @@
-//go:build gmem_probe
-
 package httpapi
 
 import (
@@ -34,7 +32,6 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	cfg.BaseURL = upstream.URL
 	path := filepath.Join(cfg.StateDir, "work-contexts.sqlite")
-	t.Setenv("GODEX_GMEM_FACT_CUTOVER", "")
 	legacy, err := workcontext.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +51,10 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 	}
 
 	op := uuid.NewString()
-	dir := filepath.Join(t.TempDir(), "trial")
+	dir := filepath.Join(cfg.StateDir, "gmem-dev", "desktops")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	migrate := func(action string, options ...string) []byte {
 		t.Helper()
 		args := append([]string{"cutover", action, "-desktop-db", path, "-trial-dir", dir, "-operation", op,
@@ -73,13 +73,6 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 	if err := json.Unmarshal(migrate("prepare"), &prepared); err != nil || prepared.Projection.MappingHash == "" {
 		t.Fatalf("prepare: %+v, %v", prepared, err)
 	}
-	config, err := json.Marshal(map[string]string{
-		"tenant_id": scope.TenantID, "owner_id": scope.OwnerID, "desktop_id": pilot.ID, "operation_id": op, "trial_dir": dir,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GODEX_GMEM_FACT_CUTOVER", string(config))
 
 	principal := func(tenant, owner string) identity.Principal {
 		return identity.NewPrincipal(tenant, owner, "", identity.KindUser, identity.EntitlementCenterExecution)
@@ -161,6 +154,16 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 		call(actor, "POST", base+"/organize", map[string]bool{"force": true}, 404, nil)
 	}
 	call(alice, "POST", "/v1/work-contexts/"+other.ID+"/facts", input, 200, nil)
+	var fresh workcontext.Context
+	call(alice, "POST", "/v1/work-contexts", workcontext.ContextInput{Title: "fresh gmem"}, 200, &fresh)
+	var freshFact workcontext.Fact
+	call(alice, "POST", "/v1/work-contexts/"+fresh.ID+"/facts", input, 200, &freshFact)
+	if visible, err := s.Fact(ctx, scope, fresh.ID, freshFact.ID); err != nil || visible.ID != freshFact.ID {
+		t.Fatalf("fresh fact unavailable through managed storage: %+v, %v", visible, err)
+	}
+	if _, err := legacy.Facts(ctx, scope, fresh.ID); err == nil {
+		t.Fatal("fresh desktop did not start with a gmem authority")
+	}
 	owner := memory.Owner{TenantID: scope.TenantID, UserID: scope.OwnerID}
 	personal := memory.PersonalManager(cfg.MemoryDir, owner)
 	personalOp := uuid.New()

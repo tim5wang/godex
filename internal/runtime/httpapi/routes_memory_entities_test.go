@@ -52,6 +52,16 @@ func TestMemoryEntityHTTPDirectoryWritesAndOwnerIsolation(t *testing.T) {
 	}
 	var e workcontext.MemoryEntity
 	_ = json.Unmarshal(w.Body.Bytes(), &e)
+	parentInput := workcontext.EntityInput{Kind: "project", Name: "图片工具", FactID: f.ID, FactVersion: f.Version, Reason: "curated parent"}
+	w = call("POST", base+"entities", parentInput)
+	var parent workcontext.MemoryEntity
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &parent) != nil || parent.ID == "" {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	relation := workcontext.EntityRelationInput{FromID: e.ID, ToID: parent.ID, Kind: "part_of", FactID: f.ID, FactVersion: f.Version, Reason: "curated relation"}
+	if w = call("POST", base+"entity-relations", relation); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
 	w = call("GET", base+"entities?q=vision_ocr", nil)
 	if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(e.ID)) || !bytes.Contains(w.Body.Bytes(), []byte(`"evidence"`)) {
 		t.Fatal(w.Code, w.Body.String())

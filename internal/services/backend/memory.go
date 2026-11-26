@@ -3,20 +3,11 @@ package backend
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/tim5wang/godex/internal/core/insights"
 	"github.com/tim5wang/godex/internal/core/memory"
 )
-
-// MemoryDigestResult is the output of an auditable memory digest run.
-type MemoryDigestResult struct {
-	Candidates []memory.Candidate `json:"candidates"`
-	Report     string             `json:"report"`
-	ReportPath string             `json:"report_path,omitempty"`
-}
 
 func (s *Service) memoryManager(contexts ...context.Context) *memory.Manager {
 	if len(contexts) > 0 {
@@ -122,48 +113,40 @@ func (s *Service) RestoreMemoryAudit(ctx context.Context, auditID, target string
 // MineProjectMemoryCandidates scans high-signal project docs and turns them
 // into reviewed memory candidates.
 func (s *Service) MineProjectMemoryCandidates(ctx context.Context) ([]memory.Candidate, error) {
-	extractor := memory.NewExtractor(s.memoryManager(ctx), "")
+	extractor := memory.NewExtractor(s.memoryManager(ctx))
 	return extractor.CaptureProjectDocs(s.cfg.WorkspaceDir)
 }
 
 // DigestMemory analyzes transcript/candidate signals and adds reviewable memory
 // candidates without writing durable memory directly.
-func (s *Service) DigestMemory(ctx context.Context) (MemoryDigestResult, error) {
+func (s *Service) DigestMemory(ctx context.Context) (memory.DigestResult, error) {
 	if owner, ok := memory.OwnerFromContext(ctx); ok && (owner.TenantID != "" || owner.UserID != "local-operator") {
-		return MemoryDigestResult{}, fmt.Errorf("use desktop-scoped Dream to organize work memory")
+		return memory.DigestResult{}, fmt.Errorf("use desktop-scoped Dream to organize work memory")
 	}
 	analyze := s.analyze
 	if analyze == nil {
 		analyze = func(input insights.Input) (*insights.Report, error) {
-			return insights.NewAnalyzer(s.cfg.TranscriptsDir, s.cfg.TempDir, s.cfg.MemoryDir).Analyze(input)
+			return insights.NewAnalyzer(s.cfg.TranscriptsDir, s.cfg.MemoryDir).Analyze(input)
 		}
 	}
 	report, err := analyze(insights.Input{})
 	if err != nil {
-		return MemoryDigestResult{}, err
+		return memory.DigestResult{}, err
 	}
-	extractor := memory.NewExtractor(s.memoryManager(ctx), "")
-	added, err := extractor.CaptureInsightsReport(report)
+	result, err := s.memoryManager(ctx).CaptureDigest(report)
 	if err != nil {
-		return MemoryDigestResult{}, err
+		return memory.DigestResult{}, err
 	}
-	markdown := report.Markdown()
-	result := MemoryDigestResult{Candidates: added, Report: markdown}
 	if strings.TrimSpace(s.cfg.TempDir) != "" {
-		path := filepath.Join(s.cfg.TempDir, "memory-digest-latest.md")
-		if err := os.MkdirAll(s.cfg.TempDir, 0755); err == nil {
-			if writeErr := os.WriteFile(path, []byte(markdown), 0644); writeErr == nil {
-				result.ReportPath = path
-			}
-		}
+		_ = result.WriteReport(s.cfg.TempDir)
 	}
 	return result, nil
 }
 
-// ListLegacyMemory is explicit operator-only history; it is never a recall fallback.
-func (s *Service) ListLegacyMemory(ctx context.Context, opts memory.SearchOptions) ([]memory.StoredMemory, error) {
+// ListGlobalMemory exposes the local operator’s global memory on explicit request.
+func (s *Service) ListGlobalMemory(ctx context.Context, opts memory.SearchOptions) ([]memory.StoredMemory, error) {
 	if owner, ok := memory.OwnerFromContext(ctx); ok && (owner.TenantID != "" || owner.UserID != "local-operator") {
-		return nil, fmt.Errorf("legacy memory belongs to the local operator")
+		return nil, fmt.Errorf("global memory belongs to the local operator")
 	}
 	return memory.NewManager(s.cfg.MemoryDir).Search(opts)
 }

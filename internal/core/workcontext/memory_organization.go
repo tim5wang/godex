@@ -46,6 +46,7 @@ func dreamModelInput(in DreamInput) string {
 		Kind       string `json:"kind"`
 		Status     string `json:"status"`
 		Source     string `json:"source"`
+		Evidence   string `json:"source_excerpt,omitempty"`
 		ObservedAt string `json:"observed_at,omitempty"`
 		ValidUntil string `json:"valid_until,omitempty"`
 		Truncated  bool   `json:"truncated,omitempty"`
@@ -57,7 +58,7 @@ func dreamModelInput(in DreamInput) string {
 			continue
 		}
 		modelSources = append(modelSources, f)
-		facts = append(facts, modelFact{f.ID, textutil.TruncateRunes(f.Title, 120), textutil.TruncateRunes(f.Content, 600), f.Kind, f.Status, textutil.TruncateRunes(f.Source, 120), f.ObservedAt, f.ValidUntil, len([]rune(f.Content)) > 600 || len([]rune(f.Title)) > 120})
+		facts = append(facts, modelFact{f.ID, textutil.TruncateRunes(f.Title, 120), textutil.TruncateRunes(f.Content, 600), f.Kind, f.Status, textutil.TruncateRunes(f.Source, 120), dreamReviewExcerpt(f), f.ObservedAt, f.ValidUntil, len([]rune(f.Content)) > 600 || len([]rune(f.Title)) > 120})
 	}
 	groups := dreamScopeGroups(modelSources)
 	for i := range groups {
@@ -79,6 +80,45 @@ func dreamModelInput(in DreamInput) string {
 	return string(raw)
 }
 
+// Shadow reviews have a bounded excerpt and cannot mutate a fact. The same
+// excerpt is used for rendering and validation so a model cannot cite hidden text.
+func dreamReviewExcerpt(f Fact) string {
+	if f.Frozen || (f.Status != "observed" && f.Status != "candidate") || !strings.HasPrefix(f.Source, "extraction://") ||
+		len([]rune(f.Content)) > 600 || len([]rune(f.Title)) > 120 {
+		return ""
+	}
+	return textutil.TruncateRunes(strings.TrimSpace(f.SourceExcerpt), 280)
+}
+
+func validateDreamEvidenceReviews(reviews []DreamEvidenceReview, known map[string]Fact, load func(string) (Fact, error)) []DreamEvidenceReview {
+	var valid []DreamEvidenceReview
+	seen := map[string]bool{}
+	for _, review := range reviews[:min(6, len(reviews))] {
+		fact := known[review.FactID]
+		excerpt := dreamReviewExcerpt(fact)
+		review.Quote = strings.TrimSpace(review.Quote)
+		review.Reason = strings.TrimSpace(review.Reason)
+		if excerpt == "" || seen[review.FactID] || review.Reason == "" || len([]rune(review.Reason)) > 300 {
+			continue
+		}
+		if review.Verdict != "supported" && review.Verdict != "insufficient" {
+			continue
+		}
+		if (review.Verdict == "supported" && review.Quote == "") ||
+			(review.Quote != "" && !strings.Contains(excerpt, review.Quote)) {
+			continue
+		}
+		current, err := load(review.FactID)
+		if err != nil || current.Version != fact.Version {
+			continue
+		}
+		seen[review.FactID] = true
+		review.FactVersion = fact.Version
+		valid = append(valid, review)
+	}
+	return valid
+}
+
 func retiredDreamFact(f Fact) bool {
 	return f.Status == "archived" || f.Status == "superseded" || f.Status == "rejected"
 }
@@ -96,14 +136,7 @@ func changeDreamStatus(ctx context.Context, tx *sql.Tx, tenant string, f Fact, s
 	if n != 1 {
 		return m, ErrConflict
 	}
-	f.Status = status
-	f.Version++
-	if retiredDreamFact(f) {
-		_, err = tx.ExecContext(ctx, `DELETE FROM wc_facts_fts WHERE tenant_id=? AND fact_id=?`, tenant, f.ID)
-	} else {
-		indexFactTx(ctx, tx, tenant, f)
-	}
-	return m, err
+	return m, nil
 }
 
 func sameDreamApplicability(a, b Fact) bool {
@@ -113,7 +146,7 @@ func sameDreamApplicability(a, b Fact) bool {
 // Never merge incomplete model projections, competing confirmations, or facts
 // already proposed for personal promotion. Canonical content is not rewritten.
 func canMergeDreamFacts(a, b Fact, semantic bool) bool {
-	if retiredDreamFact(a) || retiredDreamFact(b) || !sameDreamApplicability(a, b) || a.Status == "stale" || b.Status == "stale" || a.Status == "verification_blocked" || b.Status == "verification_blocked" || a.MemoryCandidateID != "" || b.MemoryCandidateID != "" {
+	if a.Frozen || b.Frozen || retiredDreamFact(a) || retiredDreamFact(b) || !sameDreamApplicability(a, b) || a.Status == "stale" || b.Status == "stale" || a.Status == "verification_blocked" || b.Status == "verification_blocked" || a.MemoryCandidateID != "" || b.MemoryCandidateID != "" {
 		return false
 	}
 	if !semantic {
@@ -160,7 +193,7 @@ func planDreamOrganization(facts map[string]Fact, result DreamResult, now time.T
 	sort.Strings(ids)
 	for _, id := range ids {
 		f := facts[id]
-		if retiredDreamFact(f) || f.MemoryCandidateID != "" {
+		if f.Frozen || retiredDreamFact(f) || f.MemoryCandidateID != "" {
 			continue
 		}
 		reason := ""
@@ -186,7 +219,7 @@ func planDreamOrganization(facts map[string]Fact, result DreamResult, now time.T
 	// Ordinary observations remain explicitly unverified, without requiring a
 	// separate approval task for every captured sentence.
 	for _, id := range ids {
-		if facts[id].Status == "candidate" {
+		if !facts[id].Frozen && facts[id].Status == "candidate" {
 			change(id, "observed", "observation", "")
 		}
 	}

@@ -175,6 +175,8 @@ go test ./internal/services/backend -run 'TestBoundDesktopReview|TestDesktopFlow
 
 ## G01 gmem 内嵌验收
 
+以下 G01 至 G05 章节记录当时的试验及验收命令。现行构建已默认内嵌 gmem，在线影子召回与单桌面试点环境变量已移除。迁移后的桌面通过迁移回执解析索引和存储，个人与会话分区通过各自的切换标记解析。
+
 试验以 `gmem_probe` 标签编译，通过宿主注入 fake LLM。GoDex 先校验认证 owner 和桌面归属，再按 tenant、owner、desktop 的组合选独立 SQLite 文件。个人库使用 gmem `user` scope，桌面库使用 `project` scope。默认构建的依赖与二进制检查均未出现 gmem 包。试验路径使用临时数据库。
 
 | 验证项 | 结果 |

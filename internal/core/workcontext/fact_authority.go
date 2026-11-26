@@ -28,11 +28,6 @@ type FactAuthority interface {
 // A nil CaptureChanges callback reads a previously committed extraction only.
 type CaptureChanges func(facts map[string]Fact, keys map[string]string, at time.Time) (changes []Fact, newKeys map[string]string, result ExtractionResult, err error)
 
-type scopedFactAuthority struct {
-	tenant, owner, desktop, operation string
-	target                            FactAuthority
-}
-
 // ManagedFactAuthorities resolves committed partitions and provisions empty
 // stores for newly created desktops before their metadata becomes visible.
 type ManagedFactAuthorities struct {
@@ -45,19 +40,14 @@ type factAuthorityTarget struct {
 	desktop, operation string
 }
 
-func (s *Store) factAuthorityFilter() (string, bool) {
-	if s.factAuthority != nil {
-		return s.factAuthority.operation, false
-	}
-	return "", s.managedFacts != nil
-}
-
 func (s *Store) activeFactTargets(ctx context.Context, scope *Scope) ([]factAuthorityTarget, error) {
-	operation, all := s.factAuthorityFilter()
+	if s.managedFacts == nil {
+		return nil, nil
+	}
 	query := `SELECT m.tenant_id,m.owner_id,m.context_id,m.id FROM wc_fact_cutovers m
 		JOIN wc_contexts c ON c.tenant_id=m.tenant_id AND c.owner_id=m.owner_id AND c.id=m.context_id
-		WHERE m.phase='gmem' AND (m.id=? OR ?)`
-	args := []any{operation, all}
+		WHERE m.phase='gmem'`
+	var args []any
 	if scope != nil {
 		tenant, owner := scopeArgs(*scope)
 		query += ` AND m.tenant_id=? AND m.owner_id=?`
@@ -127,15 +117,10 @@ func (s *Store) useTargetFacts(ctx context.Context, scope Scope, id, operation s
 }
 
 func (s *Store) authorityFor(scope Scope, id, operation string) FactAuthority {
-	if s.managedFacts != nil {
-		return s.managedFacts.Resolve(scope, id, operation)
-	}
-	tenant, owner := scopeArgs(scope)
-	a := s.factAuthority
-	if a == nil || a.tenant != tenant || a.owner != owner || a.desktop != id || a.operation != operation {
+	if s.managedFacts == nil {
 		return nil
 	}
-	return a.target
+	return s.managedFacts.Resolve(scope, id, operation)
 }
 
 func (s *Store) changeTargetFacts(ctx context.Context, scope Scope, id, operation string, change func(map[string]Fact) ([]Fact, error)) ([]Fact, error) {
@@ -146,17 +131,6 @@ func (s *Store) changeTargetFacts(ctx context.Context, scope Scope, id, operatio
 		return err
 	})
 	return facts, err
-}
-
-func requireLegacyFacts(ctx context.Context, db rowQueryer, tenant, owner, id string) error {
-	operation, _, err := activeFactCutover(ctx, db, tenant, owner, id)
-	if err != nil {
-		return err
-	}
-	if operation != "" {
-		return fmt.Errorf("%w: operation requires the legacy fact authority", ErrConflict)
-	}
-	return nil
 }
 
 // CheckFactWrites checks admission before a workflow writes to the personal

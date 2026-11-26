@@ -320,7 +320,7 @@ func pauseDesktopCapabilityTurn(t *testing.T, cfg *config.Config) (context.Conte
 }
 
 func TestLegacyDesktopReceiptQualifiesOnlyCompletedPreviews(t *testing.T) {
-	record := TurnRecord{Capabilities: &toolruntime.TaskCapabilitySummary{
+	record := TurnRecord{ID: "old-turn", Capabilities: &toolruntime.TaskCapabilitySummary{
 		Resource: "work_context://desktop", PolicyVersion: "desktop-architecture/v1", Authorization: "desktop_session_role",
 		Receipts: []toolruntime.TaskCapabilityReceipt{
 			{Action: previewDesktopArchitecture, Status: "completed", Ref: "saved"},
@@ -328,7 +328,7 @@ func TestLegacyDesktopReceiptQualifiesOnlyCompletedPreviews(t *testing.T) {
 			{Action: readDesktopArchitecture, Status: "completed", Ref: "read"},
 		},
 	}}
-	cloned := cloneTurnRecord(record)
+	cloned := normalizeTurnRecords([]TurnRecord{record})[0]
 	if cloned.Capabilities.Receipts[0].Delivery != architecturePreviewDelivery("desktop", "saved") ||
 		cloned.Capabilities.Receipts[1].Delivery.ID != "" || cloned.Capabilities.Receipts[2].Delivery.ID != "" ||
 		record.Capabilities.Receipts[0].Delivery.ID != "" {

@@ -392,6 +392,7 @@ type Service struct {
 	workContextStore    *workcontext.Store
 	workContextErr      error
 	workContextBridgeMu sync.Mutex
+	workContextOpener   func(string) (*workcontext.Store, error)
 	employeeMu          sync.Mutex
 	dreamMu             sync.Mutex
 	dreamCtx            context.Context

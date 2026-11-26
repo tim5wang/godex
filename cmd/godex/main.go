@@ -38,6 +38,7 @@ import (
 	"github.com/tim5wang/godex/internal/services/backend"
 	"github.com/tim5wang/godex/internal/services/commands"
 	"github.com/tim5wang/godex/internal/services/evalharness"
+	"github.com/tim5wang/godex/internal/services/memorymigration"
 	"github.com/tim5wang/godex/internal/services/metering"
 	"github.com/tim5wang/godex/internal/services/noderegistry"
 	"github.com/tim5wang/godex/internal/services/relay"
@@ -168,6 +169,7 @@ func main() {
 	commandService := commands.NewService(cfg)
 	commandService.SetDoctor(manager.Doctor)
 	service := backend.NewService(cfg, shared, commandService)
+	service.SetWorkContextOpener(memorymigration.OpenManagedDesktopFacts)
 	// Taskboard plugin (需求池 #1): host-authoritative cross-session task
 	// board. Ledger + plugin activation are process-level; executions run
 	// as durable subagents from live sessions. The plugin's HTTP surface is

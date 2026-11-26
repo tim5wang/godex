@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,8 +18,22 @@ import (
 	"github.com/tim5wang/godex/internal/platform/logger"
 	"github.com/tim5wang/godex/internal/platform/textutil"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
-	"github.com/tim5wang/godex/internal/services/memorymigration"
 )
+
+// SetWorkContextOpener installs the runtime fact authority adapter. This keeps
+// offline migration command parsing out of the backend dependency graph.
+func (s *Service) SetWorkContextOpener(opener func(string) (*workcontext.Store, error)) {
+	if s == nil {
+		return
+	}
+	if opener == nil {
+		return
+	}
+	s.workContextOnce = sync.Once{}
+	s.workContextStore = nil
+	s.workContextErr = nil
+	s.workContextOpener = opener
+}
 
 // WorkContexts opens desktop metadata and resolves each desktop's fact storage.
 func (s *Service) WorkContexts() (*workcontext.Store, error) {
@@ -28,7 +43,11 @@ func (s *Service) WorkContexts() (*workcontext.Store, error) {
 			return
 		}
 		path := filepath.Join(s.cfg.StateDir, "work-contexts.sqlite")
-		s.workContextStore, s.workContextErr = memorymigration.OpenManagedDesktopFacts(path)
+		if s.workContextOpener != nil {
+			s.workContextStore, s.workContextErr = s.workContextOpener(path)
+		} else {
+			s.workContextStore, s.workContextErr = workcontext.Open(path)
+		}
 		if s.workContextErr == nil {
 			logger.Infof("work context storage opened path=%s fact_authority=gmem", path)
 		}

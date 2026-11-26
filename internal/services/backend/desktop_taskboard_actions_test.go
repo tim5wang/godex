@@ -328,6 +328,9 @@ func TestDesktopTaskboardReconcileClosesUnacceptedDispatch(t *testing.T) {
 				if err := service.ensureDispatchBaseline(ctx, session); err != nil {
 					t.Fatal(err)
 				}
+				if err := service.persistSession(session, service.now()); err != nil {
+					t.Fatal(err)
+				}
 				host := &taskboard.HostRef{SessionID: worker.SessionID, TurnID: session.nextTurnID(service.now())}
 				reserved, _, err := ledger.StartExecutionAtVersion(task.Card.ID, "reserved", worker.SessionID, "taskboard", host, plan.Version)
 				if err != nil {

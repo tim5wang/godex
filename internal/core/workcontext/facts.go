@@ -574,15 +574,15 @@ func (s *Store) listFacts(ctx context.Context, scope Scope, contextID string) ([
 	if _, err := getContextTx(ctx, tx, tenant, owner, contextID); err != nil {
 		return nil, err
 	}
-	operation, phase, err := activeFactCutover(ctx, tx, tenant, owner, contextID)
+	lifecycle, err := readFactLifecycle(ctx, tx, tenant, owner, contextID)
 	if err != nil {
 		return nil, err
 	}
-	if phase == FactCutoverGmem {
+	if lifecycle.Gmem() {
 		if err := tx.Rollback(); err != nil {
 			return nil, err
 		}
-		return s.targetFacts(ctx, scope, contextID, operation)
+		return s.targetFacts(ctx, scope, contextID, lifecycle.Operation)
 	}
 	return listFactsFrom(ctx, tx, tenant, contextID)
 }

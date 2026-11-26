@@ -86,11 +86,6 @@ func (s *Store) initializeManagedFacts(ctx context.Context, tx *sql.Tx, tenant, 
 	return err
 }
 
-func activeFactCutover(ctx context.Context, db rowQueryer, tenant, owner, id string) (string, string, error) {
-	state, err := readFactLifecycle(ctx, db, tenant, owner, id)
-	return state.Operation, state.Phase, err
-}
-
 func (s *Store) targetFacts(ctx context.Context, scope Scope, id, operation string) ([]Fact, error) {
 	var facts []Fact
 	err := s.useTargetFacts(ctx, scope, id, operation, false, func(target FactAuthority, receipt FactCutover, baseline []Fact) error {

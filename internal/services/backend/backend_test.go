@@ -4685,7 +4685,7 @@ func TestTimelineEventKeyDistinguishesKindsAtSameInstant(t *testing.T) {
 	at := time.Unix(100, 0).UTC()
 	a := events.Event{SessionID: "s", TurnID: "t", Type: events.EventSnapshotReady, Timestamp: at}
 	b := events.Event{SessionID: "s", TurnID: "t", Type: events.EventTurnCompleted, Timestamp: at}
-	if timelineEventKey(a) == timelineEventKey(b) {
+	if sessionstore.EventKey(a) == sessionstore.EventKey(b) {
 		t.Fatal("expected distinct keys for different event kinds at the same instant")
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
+	"github.com/tim5wang/godex/internal/services/taskboardexecution"
 )
 
 // newTestTaskboardExecutor wires a backend Service with a fresh taskboard
@@ -302,7 +303,7 @@ func TestExecutionPromptResearchSplit(t *testing.T) {
 			OpenQuestions: []string{"确认 UpdateCard 是否同步写入 research 字段"},
 		},
 	}
-	prompt := executionPrompt(card, "/workspace")
+	prompt := taskboardexecution.Prompt(card, "/workspace")
 
 	for _, want := range []string{"### 已由 PJM 验证（不必重复排查）", "### 执行时需自行验证的开放点"} {
 		if !strings.Contains(prompt, want) {
@@ -325,7 +326,7 @@ func TestExecutionPromptResearchSplit(t *testing.T) {
 // emit the (misleading) verified/open-points sections — so the executor never
 // sees a stale/unpopulated block on cards that were not pre-investigated.
 func TestExecutionPromptWithoutResearch(t *testing.T) {
-	prompt := executionPrompt(taskboard.Card{ID: "t-y", Title: "plain"}, "")
+	prompt := taskboardexecution.Prompt(taskboard.Card{ID: "t-y", Title: "plain"}, "")
 	if strings.Contains(prompt, "### 已由 PJM 验证") || strings.Contains(prompt, "### 执行时需自行验证的开放点") {
 		t.Errorf("prompt should not show research sections on a card without research:\n%s", prompt)
 	}

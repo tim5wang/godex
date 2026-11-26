@@ -16,6 +16,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/services/backend"
+	"github.com/tim5wang/godex/internal/services/gmemruntime"
 	"github.com/tim5wang/godex/internal/services/memorymigration"
 )
 
@@ -80,6 +81,7 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 	alice := principal(scope.TenantID, scope.OwnerID)
 	open := func() (*backend.Service, *http.ServeMux) {
 		service := backend.NewService(cfg, nil, nil)
+		service.SetWorkContextOpener(gmemruntime.OpenManagedDesktopFacts)
 		mux := http.NewServeMux()
 		registerWorkContextRoutes(mux, service, func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

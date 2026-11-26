@@ -1,4 +1,4 @@
-package backend
+package workattention
 
 import (
 	"context"
@@ -104,7 +104,7 @@ const (
 	AttentionKindCheckpointQuestion = "checkpoint_question"
 )
 
-// AttentionEntry is ONE entry inside a grouped row.
+// Entry is ONE entry inside a grouped row.
 //
 // It exists so a verdict can be scoped to a single entry ("ignore this one, not all
 // three") without weakening the group-level verbs. Key is the per-entry action key, or
@@ -112,7 +112,7 @@ const (
 // blockers/open questions are free text inside the checkpoint, so they can only be
 // acted on as a group, and pretending otherwise (a title hash) would silently detach
 // the verdict the moment the text is edited.
-type AttentionEntry struct {
+type Entry struct {
 	Key    string `json:"key,omitempty"`
 	Title  string `json:"title"`
 	Detail string `json:"detail,omitempty"`
@@ -124,8 +124,8 @@ type AttentionEntry struct {
 	Action *workcontext.AttentionAction `json:"action,omitempty"`
 }
 
-// AttentionItem is one actionable line in the inbox.
-type AttentionItem struct {
+// Item is one actionable line in the inbox.
+type Item struct {
 	Kind         string `json:"kind"`
 	Priority     string `json:"priority"`
 	ContextID    string `json:"context_id"`
@@ -151,7 +151,7 @@ type AttentionItem struct {
 	// the row actually collapsed more than one. They are what makes a per-entry verdict
 	// possible: the row's own verbs still cover the whole group, and each entry can be
 	// ruled on by itself. Empty for a single-entry row, where the two are the same thing.
-	Entries []AttentionEntry `json:"entries,omitempty"`
+	Entries []Entry `json:"entries,omitempty"`
 	// EntityID is the underlying record id (plan item / fact / card) used to derive a
 	// per-entry key. It is internal: the wire shape exposes Entries instead, so clients
 	// cannot mistake it for an action key.
@@ -164,11 +164,11 @@ type AttentionItem struct {
 	Action *workcontext.AttentionAction `json:"action,omitempty"`
 }
 
-// AttentionMetrics is the attention ledger: how much of the day's notification
+// Metrics is the attention ledger: how much of the day's notification
 // budget has been spent, and how much unread work is open. It is computed from
 // data the inbox already reads, so showing it costs no extra query and no second
 // source of truth.
-type AttentionMetrics struct {
+type Metrics struct {
 	// NudgesToday is how many notifications the sweep has delivered to this owner
 	// since local midnight. The caps are reported alongside it so the number is
 	// readable as "N of M" rather than as a bare figure with no scale.
@@ -192,22 +192,22 @@ type AttentionMetrics struct {
 	CompletedToday int `json:"completed_today"`
 }
 
-// DeferredAttention is a row the owner has already ruled on (snoozed until later,
+// Deferred is a row the owner has already ruled on (snoozed until later,
 // or dismissed with a reason), together with the decision that deferred it.
 //
 // Deferred rows are reported rather than dropped: a suggestion that silently
 // disappears is indistinguishable from a bug, and the reason a whole group was
 // dismissed is exactly the context needed to undo it.
-type DeferredAttention struct {
-	Item   AttentionItem               `json:"item"`
+type Deferred struct {
+	Item   Item                        `json:"item"`
 	Action workcontext.AttentionAction `json:"action"`
 }
 
-// AttentionView is the inbox plus per-stream unread counts, so the desktop wall
+// View is the inbox plus per-stream unread counts, so the desktop wall
 // can show a badge for every stream from the same request.
-type AttentionView struct {
-	Items  []AttentionItem `json:"items"`
-	Unread map[string]int  `json:"unread"`
+type View struct {
+	Items  []Item         `json:"items"`
+	Unread map[string]int `json:"unread"`
 	// Aged names the streams whose unread changes have gone stale (see
 	// unreadAgingAfter). The count is still reported in Unread; this only tells the
 	// UI to render it as a muted summary rather than an alert.
@@ -216,28 +216,28 @@ type AttentionView struct {
 	// dismissed with a reason). They are reported rather than dropped so a deferred
 	// item is visibly deferred instead of looking like it vanished, and so the
 	// reason can be read back when undoing it.
-	Deferred    []DeferredAttention `json:"deferred"`
-	Counts      map[string]int      `json:"counts"`
-	Metrics     AttentionMetrics    `json:"metrics"`
-	GeneratedAt string              `json:"generated_at"`
+	Deferred    []Deferred     `json:"deferred"`
+	Counts      map[string]int `json:"counts"`
+	Metrics     Metrics        `json:"metrics"`
+	GeneratedAt string         `json:"generated_at"`
 }
 
-// NudgeNotifier delivers a notification to one owner's browsers. Narrow on
+// Notifier delivers a notification to one owner's browsers. Narrow on
 // purpose: the backend owns what to say and when, the push service owns how.
-type NudgeNotifier interface {
+type Notifier interface {
 	NotifyOwner(ctx context.Context, owner, title, body string) (int, error)
 }
 
-// SetNudgeNotifier wires the push transport. Nil disables pushes while leaving
+// SetNotifier wires the push transport. Nil disables pushes while leaving
 // the inbox and the event recording fully working, so a center without push
 // configured still gets the desktop wall and the inbox.
-func (s *Service) SetNudgeNotifier(notifier NudgeNotifier) {
+func (s *Runtime) SetNotifier(notifier Notifier) {
 	s.nudgeMu.Lock()
 	defer s.nudgeMu.Unlock()
 	s.nudgeNotifier = notifier
 }
 
-func (s *Service) notifier() NudgeNotifier {
+func (s *Runtime) notifier() Notifier {
 	s.nudgeMu.Lock()
 	defer s.nudgeMu.Unlock()
 	return s.nudgeNotifier
@@ -250,7 +250,7 @@ func (s *Service) notifier() NudgeNotifier {
 // the inbox projection reads: the "is this wake time in the future?" validation here
 // and the "is this snooze still in force?" check on read would otherwise be able to
 // disagree about what "now" is.
-func (s *Service) RecordAttentionAction(ctx context.Context, scope workcontext.Scope, contextID string, input workcontext.AttentionActionInput) (workcontext.AttentionAction, error) {
+func (s *Runtime) RecordAttentionAction(ctx context.Context, scope workcontext.Scope, contextID string, input workcontext.AttentionActionInput) (workcontext.AttentionAction, error) {
 	store, err := s.WorkContexts()
 	if err != nil {
 		return workcontext.AttentionAction{}, err
@@ -273,30 +273,30 @@ func (s *Service) RecordAttentionAction(ctx context.Context, scope workcontext.S
 // What it deliberately does NOT surface is any signal that cannot be attributed to
 // (tenant, owner) — see the design doc §AE1 on flow runs, which are excluded for
 // isolation reasons, not for scope reasons.
-func (s *Service) AttentionInbox(ctx context.Context, scope workcontext.Scope) (AttentionView, error) {
+func (s *Runtime) AttentionInbox(ctx context.Context, scope workcontext.Scope) (View, error) {
 	store, err := s.WorkContexts()
 	if err != nil {
-		return AttentionView{}, err
+		return View{}, err
 	}
 	now := s.now()
 
 	delegations, err := s.delegationAttention(ctx, store, scope)
 	if err != nil {
-		return AttentionView{}, err
+		return View{}, err
 	}
 	facts, err := s.factAttention(ctx, store, scope)
 	if err != nil {
-		return AttentionView{}, err
+		return View{}, err
 	}
 	plans, err := s.planAttention(ctx, store, scope, now)
 	if err != nil {
-		return AttentionView{}, err
+		return View{}, err
 	}
 	checkpoints, err := s.checkpointAttention(ctx, store, scope)
 	if err != nil {
-		return AttentionView{}, err
+		return View{}, err
 	}
-	items := make([]AttentionItem, 0, len(delegations)+len(facts)+len(plans)+len(checkpoints))
+	items := make([]Item, 0, len(delegations)+len(facts)+len(plans)+len(checkpoints))
 	items = append(items, delegations...)
 	items = append(items, facts...)
 	items = append(items, plans...)
@@ -306,7 +306,7 @@ func (s *Service) AttentionInbox(ctx context.Context, scope workcontext.Scope) (
 	// dependency on each stream.
 	leverage, err := store.DownstreamBlockedCounts(ctx, scope)
 	if err != nil {
-		return AttentionView{}, err
+		return View{}, err
 	}
 	items = groupAttention(items)
 	// Every row's identity is stamped in ONE place (right after grouping) rather
@@ -323,18 +323,18 @@ func (s *Service) AttentionInbox(ctx context.Context, scope workcontext.Scope) (
 	// no scheduled task can be missed — the row simply reappears once due.
 	actions, err := store.AttentionActionIndex(ctx, scope)
 	if err != nil {
-		return AttentionView{}, err
+		return View{}, err
 	}
 	active, deferred := applyAttentionActions(items, actions, now)
 	sortAttention(active, leverage)
 
 	unread, err := store.UnreadCounts(ctx, scope)
 	if err != nil {
-		return AttentionView{}, err
+		return View{}, err
 	}
 	aged, err := s.agedUnreadStreams(ctx, store, scope, now)
 	if err != nil {
-		return AttentionView{}, err
+		return View{}, err
 	}
 	counts := map[string]int{}
 	for _, item := range active {
@@ -342,18 +342,18 @@ func (s *Service) AttentionInbox(ctx context.Context, scope workcontext.Scope) (
 	}
 	metrics, err := s.attentionMetrics(ctx, store, scope, now, unread, aged, len(deferred))
 	if err != nil {
-		return AttentionView{}, err
+		return View{}, err
 	}
-	return AttentionView{Items: active, Unread: unread, Aged: aged, Deferred: deferred, Counts: counts, Metrics: metrics, GeneratedAt: now.UTC().Format(time.RFC3339Nano)}, nil
+	return View{Items: active, Unread: unread, Aged: aged, Deferred: deferred, Counts: counts, Metrics: metrics, GeneratedAt: now.UTC().Format(time.RFC3339Nano)}, nil
 }
 
 // attentionMetrics builds the attention ledger from data already read above, plus
 // one cheap count of today's delivered nudges. A failed count degrades to zero
 // spent rather than failing the whole inbox: the inbox is the useful part and a
 // missing ledger must not take it down.
-func (s *Service) attentionMetrics(ctx context.Context, store *workcontext.Store, scope workcontext.Scope,
-	now time.Time, unread map[string]int, aged map[string]bool, deferred int) (AttentionMetrics, error) {
-	metrics := AttentionMetrics{
+func (s *Runtime) attentionMetrics(ctx context.Context, store *workcontext.Store, scope workcontext.Scope,
+	now time.Time, unread map[string]int, aged map[string]bool, deferred int) (Metrics, error) {
+	metrics := Metrics{
 		OwnerCap:     attentionDailyCap,
 		PerStreamCap: attentionPerStreamDailyCap,
 		AgedStreams:  len(aged),
@@ -384,7 +384,7 @@ func (s *Service) attentionMetrics(ctx context.Context, store *workcontext.Store
 // agedUnreadStreams reports which streams have unread changes older than their own
 // aging threshold. A stream with NO unread is never aged: there is nothing to demote,
 // and reporting it would put a permanent grey marker on quiet streams.
-func (s *Service) agedUnreadStreams(ctx context.Context, store *workcontext.Store, scope workcontext.Scope, now time.Time) (map[string]bool, error) {
+func (s *Runtime) agedUnreadStreams(ctx context.Context, store *workcontext.Store, scope workcontext.Scope, now time.Time) (map[string]bool, error) {
 	newest, err := store.NewestUnreadEventAt(ctx, scope)
 	if err != nil {
 		return nil, err
@@ -414,7 +414,7 @@ func (s *Service) agedUnreadStreams(ctx context.Context, store *workcontext.Stor
 // events, clamped to [unreadAgingFloor, unreadAgingCeiling]. Streams with too little
 // history get no entry here and the caller falls back to the fixed threshold, because a
 // threshold derived from one or two strides is noise that would jump between reads.
-func (s *Service) agingThresholds(ctx context.Context, store *workcontext.Store, scope workcontext.Scope) (map[string]time.Duration, error) {
+func (s *Runtime) agingThresholds(ctx context.Context, store *workcontext.Store, scope workcontext.Scope) (map[string]time.Duration, error) {
 	stamps, err := store.RecentEventStamps(ctx, scope, unreadAgingLookback, 2000)
 	if err != nil {
 		return nil, err
@@ -484,7 +484,7 @@ func medianDuration(values []time.Duration) time.Duration {
 // delegationAttention collects delegated cards: the ones awaiting a human, and the
 // ones whose card has vanished. A card waiting on a person is the one class that
 // blocks progress until someone acts, so it is always high priority.
-func (s *Service) delegationAttention(ctx context.Context, store *workcontext.Store, scope workcontext.Scope) ([]AttentionItem, error) {
+func (s *Runtime) delegationAttention(ctx context.Context, store *workcontext.Store, scope workcontext.Scope) ([]Item, error) {
 	ledger := s.TaskboardLedger()
 	if ledger == nil {
 		return nil, nil
@@ -493,14 +493,14 @@ func (s *Service) delegationAttention(ctx context.Context, store *workcontext.St
 	if err != nil {
 		return nil, err
 	}
-	items := []AttentionItem{}
+	items := []Item{}
 	for _, link := range delegations {
 		card, getErr := ledger.GetCard(link.CardID)
 		if getErr != nil || card.Deleted {
 			// The card is gone. The detail view reports source_missing, but a link
 			// nobody can resolve is itself something the user must decide about, so
 			// it appears as its own state instead of silently vanishing.
-			items = append(items, AttentionItem{
+			items = append(items, Item{
 				Kind: AttentionKindDelegationMissing, Priority: AttentionNormal,
 				ContextID: link.ContextID, ContextTitle: link.ContextTitle,
 				Title: link.Title, Detail: "委派卡已丢失", Tab: "delegations",
@@ -513,7 +513,7 @@ func (s *Service) delegationAttention(ctx context.Context, store *workcontext.St
 		if card.Status != taskboard.StatusInReview {
 			continue
 		}
-		items = append(items, AttentionItem{
+		items = append(items, Item{
 			Kind: AttentionKindDelegationReview, Priority: AttentionHigh,
 			ContextID: link.ContextID, ContextTitle: link.ContextTitle,
 			Title: card.Title, Detail: "等待验收", Tab: "tasks", EntityID: card.ID,
@@ -524,14 +524,14 @@ func (s *Service) delegationAttention(ctx context.Context, store *workcontext.St
 
 // factAttention collects facts still awaiting review. "candidate" is the only
 // fact state that needs a person; the others are terminal for triage purposes.
-func (s *Service) factAttention(ctx context.Context, store *workcontext.Store, scope workcontext.Scope) ([]AttentionItem, error) {
+func (s *Runtime) factAttention(ctx context.Context, store *workcontext.Store, scope workcontext.Scope) ([]Item, error) {
 	facts, err := store.ListCandidateFacts(ctx, scope, 200)
 	if err != nil {
 		return nil, err
 	}
-	items := []AttentionItem{}
+	items := []Item{}
 	for _, fact := range facts {
-		items = append(items, AttentionItem{
+		items = append(items, Item{
 			Kind: AttentionKindFactReview, Priority: AttentionNormal,
 			ContextID: fact.ContextID, ContextTitle: fact.ContextTitle,
 			Title: fact.Title, Detail: "待审核事实", Tab: "knowledge", EntityID: fact.ID,
@@ -544,12 +544,12 @@ func (s *Service) factAttention(ctx context.Context, store *workcontext.Store, s
 // blocked. A blocked item is included whether or not it carries a due date: it is
 // stuck either way, and "stuck with no date" is exactly the case a reminder is
 // for.
-func (s *Service) planAttention(ctx context.Context, store *workcontext.Store, scope workcontext.Scope, now time.Time) ([]AttentionItem, error) {
+func (s *Runtime) planAttention(ctx context.Context, store *workcontext.Store, scope workcontext.Scope, now time.Time) ([]Item, error) {
 	todos, err := store.ListOpenPlanTodos(ctx, scope, 200)
 	if err != nil {
 		return nil, err
 	}
-	items := []AttentionItem{}
+	items := []Item{}
 	for _, todo := range todos {
 		// A blocked item is reported once, as blocked: ListOpenPlanTodos cannot
 		// filter it out (it exists for deadlines) and a blocked item with a date
@@ -559,14 +559,14 @@ func (s *Service) planAttention(ctx context.Context, store *workcontext.Store, s
 		}
 		switch workcontext.DueStateOf(todo.DueAt, now, dueSoonWindow) {
 		case workcontext.DueOverdue:
-			items = append(items, AttentionItem{
+			items = append(items, Item{
 				Kind: AttentionKindTodoOverdue, Priority: AttentionNormal,
 				ContextID: todo.ContextID, ContextTitle: todo.ContextTitle,
 				Title: todo.Text, Detail: "已过期", DueAt: todo.DueAt, Tab: "plan",
 				EntityID: todo.ID,
 			})
 		case workcontext.DueSoon:
-			items = append(items, AttentionItem{
+			items = append(items, Item{
 				Kind: AttentionKindTodoSoon, Priority: AttentionLow,
 				ContextID: todo.ContextID, ContextTitle: todo.ContextTitle,
 				Title: todo.Text, Detail: "即将到期", DueAt: todo.DueAt, Tab: "plan",
@@ -579,7 +579,7 @@ func (s *Service) planAttention(ctx context.Context, store *workcontext.Store, s
 		return nil, err
 	}
 	for _, todo := range blocked {
-		items = append(items, AttentionItem{
+		items = append(items, Item{
 			Kind: AttentionKindTodoBlocked, Priority: AttentionNormal,
 			ContextID: todo.ContextID, ContextTitle: todo.ContextTitle,
 			Title: todo.Text, Detail: "计划项受阻", DueAt: todo.DueAt, Tab: "plan",
@@ -593,12 +593,12 @@ func (s *Service) planAttention(ctx context.Context, store *workcontext.Store, s
 // questions. They are the user's explicit "this is not resolved" markers, so they
 // belong in the same list as deadlines rather than only inside one stream's
 // overview card.
-func (s *Service) checkpointAttention(ctx context.Context, store *workcontext.Store, scope workcontext.Scope) ([]AttentionItem, error) {
+func (s *Runtime) checkpointAttention(ctx context.Context, store *workcontext.Store, scope workcontext.Scope) ([]Item, error) {
 	streams, err := store.List(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
-	items := []AttentionItem{}
+	items := []Item{}
 	for _, stream := range streams {
 		// List returns archived streams too; an archived stream is read-only and
 		// must not ask for attention.
@@ -618,13 +618,13 @@ func (s *Service) checkpointAttention(ctx context.Context, store *workcontext.St
 
 // appendCheckpointList adds one line per non-blank entry, honouring the overall
 // cap: these lists grow for the life of a stream and the inbox is a triage view.
-func appendCheckpointList(items []AttentionItem, stream workcontext.Context, list []string, kind, priority, detail string) []AttentionItem {
+func appendCheckpointList(items []Item, stream workcontext.Context, list []string, kind, priority, detail string) []Item {
 	for _, entry := range list {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
 		}
-		items = append(items, AttentionItem{
+		items = append(items, Item{
 			Kind: kind, Priority: priority,
 			ContextID: stream.ID, ContextTitle: stream.Title,
 			Title: entry, Detail: detail, Tab: "overview",
@@ -645,12 +645,12 @@ func appendCheckpointList(items []AttentionItem, stream workcontext.Context, lis
 // keys), which is what makes "ignore this one, not all three" possible. A row of one
 // keeps no entry list: the row and the entry are the same thing there, and a
 // one-element list would only be a second way to say the same sentence.
-func groupAttention(items []AttentionItem) []AttentionItem {
+func groupAttention(items []Item) []Item {
 	type groupKey struct{ kind, contextID string }
 	index := map[groupKey]int{}
-	out := make([]AttentionItem, 0, len(items))
-	entryOf := func(item AttentionItem) AttentionEntry {
-		return AttentionEntry{
+	out := make([]Item, 0, len(items))
+	entryOf := func(item Item) Entry {
+		return Entry{
 			Key:   workcontext.AttentionEntryKeyFor(item.Kind, item.ContextID, item.EntityID),
 			Title: item.Title, Detail: item.Detail, DueAt: item.DueAt,
 		}
@@ -699,9 +699,9 @@ func groupAttention(items []AttentionItem) []AttentionItem {
 // A row leaves the list only when ALL of its entries are deferred. Otherwise it stays
 // with what is left, because dropping a row whose first entry was ignored would hide
 // the siblings the user never ruled on.
-func applyAttentionActions(items []AttentionItem, actions map[string]workcontext.AttentionAction, now time.Time) ([]AttentionItem, []DeferredAttention) {
-	active := make([]AttentionItem, 0, len(items))
-	deferred := []DeferredAttention{}
+func applyAttentionActions(items []Item, actions map[string]workcontext.AttentionAction, now time.Time) ([]Item, []Deferred) {
+	active := make([]Item, 0, len(items))
+	deferred := []Deferred{}
 	for _, item := range items {
 		groupAction, hasGroupAction := actions[item.ItemKey]
 
@@ -718,12 +718,12 @@ func applyAttentionActions(items []AttentionItem, actions map[string]workcontext
 				active = append(active, claimed)
 				continue
 			}
-			deferred = append(deferred, DeferredAttention{Item: item, Action: groupAction})
+			deferred = append(deferred, Deferred{Item: item, Action: groupAction})
 			continue
 		}
 
 		// A grouped row: partition its entries by whether each one is deferred.
-		remaining := []AttentionEntry{}
+		remaining := []Entry{}
 		for _, entry := range item.Entries {
 			verdict := groupAction
 			hasVerdict := hasGroupAction
@@ -747,8 +747,8 @@ func applyAttentionActions(items []AttentionItem, actions map[string]workcontext
 			}
 			// A deferred entry is reported as its own line: the verdict applied to that
 			// one entry, and folding it into the row's copy would lose which entry it was.
-			deferred = append(deferred, DeferredAttention{
-				Item: AttentionItem{
+			deferred = append(deferred, Deferred{
+				Item: Item{
 					Kind: item.Kind, Priority: item.Priority,
 					ContextID: item.ContextID, ContextTitle: item.ContextTitle,
 					Title: entry.Title, Detail: entry.Detail, DueAt: entry.DueAt,
@@ -812,7 +812,7 @@ func earlierDue(dueA, dueB string) bool {
 // are blocked on this one), then the earliest due time, then a stable tiebreak so
 // the order does not jitter between polls. Overdue sorts before merely-soon
 // because a passed deadline is the more urgent fact.
-func sortAttention(items []AttentionItem, leverage map[string]int) {
+func sortAttention(items []Item, leverage map[string]int) {
 	rank := map[string]int{AttentionHigh: 0, AttentionNormal: 1, AttentionLow: 2}
 	sort.SliceStable(items, func(i, j int) bool {
 		ri, rj := rank[items[i].Priority], rank[items[j].Priority]
@@ -841,7 +841,7 @@ func sortAttention(items []AttentionItem, leverage map[string]int) {
 // StartAttentionSweep launches the background progress/nudge pass. It is
 // idempotent, and it shares the service's process lock: two runtimes on one
 // state directory would double-notify.
-func (s *Service) StartAttentionSweep(ctx context.Context) error {
+func (s *Runtime) StartAttentionSweep(ctx context.Context) error {
 	if s == nil {
 		return fmt.Errorf("backend service unavailable")
 	}
@@ -862,7 +862,7 @@ func (s *Service) StartAttentionSweep(ctx context.Context) error {
 }
 
 // StopAttentionSweep cancels the sweep and waits for its pass to finish.
-func (s *Service) StopAttentionSweep(ctx context.Context) {
+func (s *Runtime) StopAttentionSweep(ctx context.Context) {
 	s.attentionMu.Lock()
 	cancel := s.attentionCancel
 	done := s.attentionDone
@@ -885,7 +885,7 @@ func (s *Service) StopAttentionSweep(ctx context.Context) {
 	}
 }
 
-func (s *Service) runAttentionSweep(ctx context.Context, done chan struct{}) {
+func (s *Runtime) runAttentionSweep(ctx context.Context, done chan struct{}) {
 	defer close(done)
 	ticker := time.NewTicker(attentionSweepInterval)
 	defer ticker.Stop()
@@ -904,7 +904,7 @@ func (s *Service) runAttentionSweep(ctx context.Context, done chan struct{}) {
 // sweepAttentionOnce walks every owner's streams: records card progress as
 // events (so the wall's unread badge is honest without opening the stream) and
 // pushes the subset that needs a human.
-func (s *Service) sweepAttentionOnce(ctx context.Context) {
+func (s *Runtime) sweepAttentionOnce(ctx context.Context) {
 	store, err := s.WorkContexts()
 	if err != nil {
 		return
@@ -926,7 +926,12 @@ func (s *Service) sweepAttentionOnce(ctx context.Context) {
 	}
 }
 
-func (s *Service) sweepScope(ctx context.Context, store *workcontext.Store, scope workcontext.Scope) {
+// SweepOnce runs one complete reconciliation pass for tests and explicit callers.
+func (s *Runtime) SweepOnce(ctx context.Context) {
+	s.sweepAttentionOnce(ctx)
+}
+
+func (s *Runtime) sweepScope(ctx context.Context, store *workcontext.Store, scope workcontext.Scope) {
 	now := s.now()
 	ledger := s.TaskboardLedger()
 
@@ -978,7 +983,7 @@ func (s *Service) sweepScope(ctx context.Context, store *workcontext.Store, scop
 			// delegation loop actually closes: it is the lead's job to retry, re-brief or
 			// escalate. Deduplicated per execution+reason inside the helper, so a hung
 			// run does not re-wake on every sweep.
-			s.wakeLeadOnExecutionTrouble(ctx, store, scope, link, card, now)
+			s.executionTrouble(ctx, store, scope, link, card, now)
 		}
 	}
 
@@ -1038,7 +1043,7 @@ func (s *Service) sweepScope(ctx context.Context, store *workcontext.Store, scop
 // inbox identities (group key "{kind}:{context_id}", entry key "{kind}:{context_id}:{entityID}")
 // and the sweep must respect a verdict the user applied from the inbox rather than
 // inventing a second, event-shaped identity for the same thing.
-func (s *Service) pushNudge(ctx context.Context, store *workcontext.Store, scope workcontext.Scope,
+func (s *Runtime) pushNudge(ctx context.Context, store *workcontext.Store, scope workcontext.Scope,
 	now time.Time, kind, contextID, dedup, itemKind, entityID, title, body string,
 	actions map[string]workcontext.AttentionAction) {
 	// Same resolution order as the inbox (entry verdict beats group verdict), so a row
@@ -1076,7 +1081,7 @@ func (s *Service) pushNudge(ctx context.Context, store *workcontext.Store, scope
 // an owner-level budget, whichever stream happens to have the most due items
 // consumes it and the other streams never speak. Both limits are applied here,
 // BEFORE the event is recorded — see pushNudge on why that ordering matters.
-func (s *Service) pushAllowed(ctx context.Context, store *workcontext.Store, scope workcontext.Scope, contextID string, now time.Time) bool {
+func (s *Runtime) pushAllowed(ctx context.Context, store *workcontext.Store, scope workcontext.Scope, contextID string, now time.Time) bool {
 	if inQuietHours(now) {
 		return false
 	}

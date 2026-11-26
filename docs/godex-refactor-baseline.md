@@ -96,6 +96,14 @@ python3 scripts/measure_local_startup.py "$dist_dir/godex-v1.6.0-mac-apple/godex
 
 `make verify` 通过 Go 测试、静态检查、文档构建、Web 测试及路由体积门禁。发布包通过本机空状态启动、自身节点发现、代理元数据和文件列表冒烟。`make release` 的四个平台包通过校验。GoDex 采用 MIT 许可证。归档同时校验 `LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。声明从对应平台的实际 Go 依赖和 Vite 构建输出生成。npm 包缺项按锁定版本补齐，`bezier-js` 保留作者和上游 MIT 声明并附 SPDX 标准条款，`format` 保留锁定版本的版权行和作者链接的 MIT 条款。`min-tui v0.5.13` 保留锁定源码 README 的 MIT 声明并附 SPDX 标准条款。当前 Go 依赖缺项为 `agent-local-voice-engine` 的上游授权材料。独立 `react` 包已提供 GoDex 和 Go 许可证。
 
+## 2026-11-27 重构收尾门禁
+
+`internal/services/backend` 的非测试 Go 源码为 18,966 行，架构测试预算从 21,990 收紧到 19,000。`internal/core/workcontext` 为 11,085 行，低于 11,100 行预算。`cmd/godex` 的 `go list -deps` 结果不含离线迁移包。
+
+本批把 Project Ledger、桌面注意力、gmem 运行时、Taskboard 执行提示和观测、Timeline/compaction、安全审计、包质量统计、LongTask 视图、上下文诊断摘要与员工模板策略按领域抽出。`domain_package_test.go` 要求这些包不反向依赖产品 backend，并对兼容适配器设置独立行数上限。会话 checkpoint 摘要、journal 合并、重放键和身份去重改由 `sessionstore` 共用实现。
+
+验证使用 Go 1.26.4、darwin/arm64，运行指定的架构、ToolRuntime、backend、HTTP API、gmem/迁移、所有新增领域包、sessionstore 和 `cmd/godex` 包集。测试和 `go vet` 均通过。会话重载、事件重放游标和 journal 去重专项用例通过。全仓 `go test ./... -count=1` 也作为补充检查执行，不以忽略目录中的 fixture 代替上述明确包集。
+
 | 平台 | GoDex 二进制字节 | 较 A03 增幅 |
 | --- | ---: | ---: |
 | Linux x86-64 | 81,957,026 | 1.45% |

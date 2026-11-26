@@ -76,7 +76,7 @@ func (s *Store) CreateFact(ctx context.Context, scope Scope, contextID string, i
 	if _, err := requireEditableContextTx(ctx, tx, tenantID, ownerID, contextID); err != nil {
 		return Fact{}, err
 	}
-	lifecycle, err := readFactLifecycle(ctx, tx, tenantID, ownerID, contextID)
+	lifecycle, err := readFactPhase(ctx, tx, tenantID, ownerID, contextID)
 	if err != nil {
 		return Fact{}, err
 	}
@@ -142,7 +142,7 @@ func (s *Store) ReviewFact(ctx context.Context, scope Scope, contextID, factID s
 	if _, err := requireEditableContextTx(ctx, tx, tenantID, ownerID, contextID); err != nil {
 		return Fact{}, err
 	}
-	lifecycle, err := readFactLifecycle(ctx, tx, tenantID, ownerID, contextID)
+	lifecycle, err := readFactPhase(ctx, tx, tenantID, ownerID, contextID)
 	if err != nil {
 		return Fact{}, err
 	}
@@ -574,7 +574,7 @@ func (s *Store) listFacts(ctx context.Context, scope Scope, contextID string) ([
 	if _, err := getContextTx(ctx, tx, tenant, owner, contextID); err != nil {
 		return nil, err
 	}
-	lifecycle, err := readFactLifecycle(ctx, tx, tenant, owner, contextID)
+	lifecycle, err := readFactPhase(ctx, tx, tenant, owner, contextID)
 	if err != nil {
 		return nil, err
 	}

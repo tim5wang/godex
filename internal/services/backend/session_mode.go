@@ -3,8 +3,6 @@ package backend
 import (
 	"context"
 	"strings"
-
-	"github.com/tim5wang/godex/internal/domain/events"
 )
 
 // SessionMode returns the session creation mode currently pinned on the
@@ -27,11 +25,15 @@ func (s *Service) SessionMode(ctx context.Context, sessionID string) (string, er
 // preset to the live agent, and persists the session so a reload restores the
 // same mode. The session must already be open (OpenSession first).
 func (s *Service) SetSessionMode(ctx context.Context, sessionID, mode string) error {
-	_ = ctx
 	session, err := s.requireSession(sessionID)
 	if err != nil {
 		return err
 	}
+	release, err := session.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	mode = strings.TrimSpace(mode)
 	if mode == "default" {
 		mode = ""
@@ -51,17 +53,5 @@ func (s *Service) SetSessionMode(ctx context.Context, sessionID, mode string) er
 		agentRef.ApplySessionMode(mode)
 	}
 	now := s.now()
-	if err := s.persistSession(session, now); err != nil {
-		return err
-	}
-	session.events.Emit(events.Event{
-		SessionID: session.id,
-		Type:      events.EventSnapshotReady,
-		Timestamp: now,
-		Payload: events.SnapshotPayload{
-			UpdatedAt: now,
-			Running:   false,
-		},
-	})
-	return nil
+	return s.publishSessionConfigurationChange(session, now)
 }

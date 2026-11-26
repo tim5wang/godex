@@ -2043,20 +2043,14 @@ func TestRememberMemoryToolPersistsEntryAndUpdatesIndex(t *testing.T) {
 		t.Fatalf("expected saved status, got %q", result)
 	}
 
-	indexData, err := os.ReadFile(filepath.Join(a.cfg.MemoryDir, memory.EntrypointName))
+	rows, err := a.memoryMgr.Search(memory.SearchOptions{Query: "Testing Workflow", Status: memory.StatusAll})
 	if err != nil {
-		t.Fatalf("read memory index: %v", err)
+		t.Fatalf("search saved memory: %v", err)
 	}
-	if got := string(indexData); !strings.Contains(got, "[Testing Workflow](testing_workflow.md) - workflow - Run go test ./... after runtime changes.") {
-		t.Fatalf("expected index to contain saved entry, got %q", got)
-	}
-
-	fileData, err := os.ReadFile(filepath.Join(a.cfg.MemoryDir, "testing_workflow.md"))
-	if err != nil {
-		t.Fatalf("read memory file: %v", err)
-	}
-	if got := string(fileData); !strings.Contains(got, "Run go test ./... and go test -race ./... when runtime code changes.") {
-		t.Fatalf("expected memory file to contain saved content, got %q", got)
+	if len(rows) != 1 || rows[0].Title != "Testing Workflow" ||
+		rows[0].Summary != "Run go test ./... after runtime changes." ||
+		!strings.Contains(rows[0].Content, "Run go test ./... and go test -race ./... when runtime code changes.") {
+		t.Fatalf("saved memory was not readable through its authority: %+v", rows)
 	}
 }
 

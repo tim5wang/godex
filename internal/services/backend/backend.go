@@ -23,6 +23,7 @@ import (
 	"github.com/tim5wang/godex/internal/pluginrt"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/services/commands"
+	"github.com/tim5wang/godex/internal/services/workattention"
 	"github.com/tim5wang/godex/internal/sessiongraph"
 	"github.com/tim5wang/godex/internal/sessionstore"
 	"github.com/tim5wang/godex/internal/toolruntime"
@@ -393,6 +394,7 @@ type Service struct {
 	workContextErr      error
 	workContextBridgeMu sync.Mutex
 	workContextOpener   func(string) (*workcontext.Store, error)
+	attentionRT         *workattention.Runtime
 	employeeMu          sync.Mutex
 	dreamMu             sync.Mutex
 	dreamCtx            context.Context
@@ -409,11 +411,6 @@ type Service struct {
 	// Attention sweep: records delegated-card progress as events even when nobody
 	// is looking at the desktop, and pushes the subset that needs a human. The
 	// notifier is optional so a center without Web Push still gets the inbox.
-	attentionMu     sync.Mutex
-	attentionCancel context.CancelFunc
-	attentionDone   chan struct{}
-	nudgeMu         sync.Mutex
-	nudgeNotifier   NudgeNotifier
 
 	flowRunsMu sync.Mutex
 	flowRuns   map[agent.FlowRunRef]struct{}

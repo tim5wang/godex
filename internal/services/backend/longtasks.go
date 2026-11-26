@@ -71,16 +71,9 @@ func (s *Service) MintuiGetLongTask(ctx context.Context, sessionID, workflowID s
 // today, so we delegate to CancelLongTaskAll which cancels
 // every in-flight node under the workflow.
 func (s *Service) MintuiCancelLongTask(ctx context.Context, sessionID, workflowID string) error {
-	session, err := s.requireSession(sessionID)
-	if err != nil {
-		return err
-	}
-	release, err := session.acquire(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
-	_, err = session.agent.CancelLongTaskAll(agent.WithSubagentEvents(ctx, session.id, "", session.events), workflowID)
+	_, err := mutateLongTask(s, ctx, sessionID, func(runCtx context.Context, session *sessionState, _ string) (agent.LongTaskView, error) {
+		return session.agent.CancelLongTaskAll(runCtx, workflowID)
+	}, false)
 	return err
 }
 
@@ -131,20 +124,10 @@ func (s *Service) MintuiLookupLongTask(ctx context.Context, sessionID, commit, l
 // MintuiRollbackLongTaskStory rolls back a longtask story and
 // returns the result in the mintui projection.
 func (s *Service) MintuiRollbackLongTaskStory(ctx context.Context, sessionID, workflowID, nodeID, reason string) (LongTaskRollbackResult, error) {
-	session, err := s.requireSession(sessionID)
+	result, err := mutateLongTask(s, ctx, sessionID, func(runCtx context.Context, session *sessionState, _ string) (agent.LongTaskRollbackResult, error) {
+		return session.agent.RollbackLongTaskStory(runCtx, workflowID, nodeID, reason)
+	}, true)
 	if err != nil {
-		return LongTaskRollbackResult{}, err
-	}
-	release, err := session.acquire(ctx)
-	if err != nil {
-		return LongTaskRollbackResult{}, err
-	}
-	defer release()
-	result, err := session.agent.RollbackLongTaskStory(agent.WithSubagentEvents(ctx, session.id, "", session.events), workflowID, nodeID, reason)
-	if err != nil {
-		return LongTaskRollbackResult{}, err
-	}
-	if err := s.persistSession(session, s.now()); err != nil {
 		return LongTaskRollbackResult{}, err
 	}
 	return projectRollbackResult(result), nil
@@ -153,24 +136,14 @@ func (s *Service) MintuiRollbackLongTaskStory(ctx context.Context, sessionID, wo
 // MintuiGCLongTaskArtifacts sweeps old longtask artifacts and
 // returns the result in the mintui projection.
 func (s *Service) MintuiGCLongTaskArtifacts(ctx context.Context, sessionID, workflowID string, olderThanSeconds int, apply bool) (LongTaskGCSweepResult, error) {
-	session, err := s.requireSession(sessionID)
-	if err != nil {
-		return LongTaskGCSweepResult{}, err
-	}
-	release, err := session.acquire(ctx)
-	if err != nil {
-		return LongTaskGCSweepResult{}, err
-	}
-	defer release()
 	olderThan := time.Time{}
 	if olderThanSeconds > 0 {
 		olderThan = s.now().Add(-time.Duration(olderThanSeconds) * time.Second)
 	}
-	result, err := session.agent.SweepLongTaskArtifacts(workflowID, olderThan, apply)
+	result, err := mutateLongTask(s, ctx, sessionID, func(_ context.Context, session *sessionState, _ string) (agent.LongTaskGCSweepResult, error) {
+		return session.agent.SweepLongTaskArtifacts(workflowID, olderThan, apply)
+	}, true)
 	if err != nil {
-		return LongTaskGCSweepResult{}, err
-	}
-	if err := s.persistSession(session, s.now()); err != nil {
 		return LongTaskGCSweepResult{}, err
 	}
 	return projectGCSweepResult(result), nil
@@ -178,109 +151,39 @@ func (s *Service) MintuiGCLongTaskArtifacts(ctx context.Context, sessionID, work
 
 // CreateLongTask creates a durable LongTask and backing workflow.
 func (s *Service) CreateLongTask(ctx context.Context, sessionID string, args agent.LongTaskArgs) (agent.LongTaskView, error) {
-	session, err := s.requireSession(sessionID)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	release, err := session.acquire(ctx)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	defer release()
-	result, err := session.agent.CreateLongTask(sessionID, args)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	if err := s.persistSession(session, s.now()); err != nil {
-		return agent.LongTaskView{}, err
-	}
-	return result, nil
+	return mutateLongTask(s, ctx, sessionID, func(_ context.Context, session *sessionState, runSessionID string) (agent.LongTaskView, error) {
+		return session.agent.CreateLongTask(runSessionID, args)
+	}, true)
 }
 
 // RunLongTask drives a durable LongTask.
 func (s *Service) RunLongTask(ctx context.Context, sessionID, workflowID string, args agent.LongTaskArgs) (agent.LongTaskView, error) {
-	session, err := s.requireSession(sessionID)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	release, err := session.acquire(ctx)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	defer release()
-	result, err := session.agent.RunLongTask(agent.WithSubagentEvents(ctx, session.id, "", session.events), workflowID, args)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	if err := s.persistSession(session, s.now()); err != nil {
-		return agent.LongTaskView{}, err
-	}
-	return result, nil
+	return mutateLongTask(s, ctx, sessionID, func(runCtx context.Context, session *sessionState, _ string) (agent.LongTaskView, error) {
+		return session.agent.RunLongTask(runCtx, workflowID, args)
+	}, true)
 }
 
 // CancelLongTask cancels one LongTask workflow node.
 func (s *Service) CancelLongTask(ctx context.Context, sessionID, workflowID, nodeID string) (agent.LongTaskView, error) {
-	session, err := s.requireSession(sessionID)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	release, err := session.acquire(ctx)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	defer release()
-	result, err := session.agent.CancelLongTask(agent.WithSubagentEvents(ctx, session.id, "", session.events), workflowID, nodeID)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	if err := s.persistSession(session, s.now()); err != nil {
-		return agent.LongTaskView{}, err
-	}
-	return result, nil
+	return mutateLongTask(s, ctx, sessionID, func(runCtx context.Context, session *sessionState, _ string) (agent.LongTaskView, error) {
+		return session.agent.CancelLongTask(runCtx, workflowID, nodeID)
+	}, true)
 }
 
 // CancelLongTaskAll cascades a cancel across every story in a longtask.
 // Used by `godex longtask cancel --all` and the matching HTTP body
 // `{"cancel_all": true}`.
 func (s *Service) CancelLongTaskAll(ctx context.Context, sessionID, workflowID string) (agent.LongTaskView, error) {
-	session, err := s.requireSession(sessionID)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	release, err := session.acquire(ctx)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	defer release()
-	result, err := session.agent.CancelLongTaskAll(agent.WithSubagentEvents(ctx, session.id, "", session.events), workflowID)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	if err := s.persistSession(session, s.now()); err != nil {
-		return agent.LongTaskView{}, err
-	}
-	return result, nil
+	return mutateLongTask(s, ctx, sessionID, func(runCtx context.Context, session *sessionState, _ string) (agent.LongTaskView, error) {
+		return session.agent.CancelLongTaskAll(runCtx, workflowID)
+	}, true)
 }
 
 // FinalizeLongTaskStory validates, merges, and commits one completed LongTask story node.
 func (s *Service) FinalizeLongTaskStory(ctx context.Context, sessionID, workflowID, nodeID string) (agent.LongTaskView, error) {
-	session, err := s.requireSession(sessionID)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	release, err := session.acquire(ctx)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	defer release()
-	result, err := session.agent.FinalizeLongTaskStory(agent.WithSubagentEvents(ctx, session.id, "", session.events), workflowID, nodeID)
-	if err != nil {
-		return agent.LongTaskView{}, err
-	}
-	if err := s.persistSession(session, s.now()); err != nil {
-		return agent.LongTaskView{}, err
-	}
-	return result, nil
+	return mutateLongTask(s, ctx, sessionID, func(runCtx context.Context, session *sessionState, _ string) (agent.LongTaskView, error) {
+		return session.agent.FinalizeLongTaskStory(runCtx, workflowID, nodeID)
+	}, true)
 }
 
 // LookupLongTask is the commit-hash reverse-lookup entry point.
@@ -314,23 +217,9 @@ func (s *Service) LookupLongTask(ctx context.Context, sessionID, commit, longtas
 // so a misbehaving client cannot bypass the cap by talking
 // directly to the HTTP API.
 func (s *Service) RollbackLongTaskStory(ctx context.Context, sessionID, workflowID, nodeID, reason string) (agent.LongTaskRollbackResult, error) {
-	session, err := s.requireSession(sessionID)
-	if err != nil {
-		return agent.LongTaskRollbackResult{}, err
-	}
-	release, err := session.acquire(ctx)
-	if err != nil {
-		return agent.LongTaskRollbackResult{}, err
-	}
-	defer release()
-	result, err := session.agent.RollbackLongTaskStory(agent.WithSubagentEvents(ctx, session.id, "", session.events), workflowID, nodeID, reason)
-	if err != nil {
-		return agent.LongTaskRollbackResult{}, err
-	}
-	if err := s.persistSession(session, s.now()); err != nil {
-		return agent.LongTaskRollbackResult{}, err
-	}
-	return result, nil
+	return mutateLongTask(s, ctx, sessionID, func(runCtx context.Context, session *sessionState, _ string) (agent.LongTaskRollbackResult, error) {
+		return session.agent.RollbackLongTaskStory(runCtx, workflowID, nodeID, reason)
+	}, true)
 }
 
 // GCLongTaskArtifacts drives the explicit lazy GC for longtask
@@ -338,25 +227,41 @@ func (s *Service) RollbackLongTaskStory(ctx context.Context, sessionID, workflow
 // (T12 default); only an explicit --older-than triggers deletes,
 // and --apply is the only path that mutates disk.
 func (s *Service) GCLongTaskArtifacts(ctx context.Context, sessionID, workflowID string, olderThanSeconds int, apply bool) (agent.LongTaskGCSweepResult, error) {
-	session, err := s.requireSession(sessionID)
-	if err != nil {
-		return agent.LongTaskGCSweepResult{}, err
-	}
-	release, err := session.acquire(ctx)
-	if err != nil {
-		return agent.LongTaskGCSweepResult{}, err
-	}
-	defer release()
 	olderThan := time.Time{}
 	if olderThanSeconds > 0 {
 		olderThan = s.now().Add(-time.Duration(olderThanSeconds) * time.Second)
 	}
-	result, err := session.agent.SweepLongTaskArtifacts(workflowID, olderThan, apply)
+	return mutateLongTask(s, ctx, sessionID, func(_ context.Context, session *sessionState, _ string) (agent.LongTaskGCSweepResult, error) {
+		return session.agent.SweepLongTaskArtifacts(workflowID, olderThan, apply)
+	}, true)
+}
+
+// mutateLongTask owns the resident-session gate, subagent event propagation and
+// optional checkpoint shared by durable LongTask commands. The callback runs
+// while the gate is held so the command observes one stable session state.
+func mutateLongTask[T any](
+	s *Service,
+	ctx context.Context,
+	sessionID string,
+	mutate func(context.Context, *sessionState, string) (T, error),
+	persist bool,
+) (T, error) {
+	var zero T
+	session, err := s.requireSession(sessionID)
 	if err != nil {
-		return agent.LongTaskGCSweepResult{}, err
+		return zero, err
+	}
+	release, err := session.acquire(ctx)
+	if err != nil {
+		return zero, err
+	}
+	defer release()
+	result, err := mutate(agent.WithSubagentEvents(ctx, session.id, "", session.events), session, sessionID)
+	if err != nil || !persist {
+		return result, err
 	}
 	if err := s.persistSession(session, s.now()); err != nil {
-		return agent.LongTaskGCSweepResult{}, err
+		return zero, err
 	}
 	return result, nil
 }

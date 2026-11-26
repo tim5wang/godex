@@ -16,7 +16,6 @@ import (
 	"github.com/tim5wang/godex/internal/tools"
 )
 
-const architectureAuditCategory = "architecture_operation"
 const deliveryArchitecturePreview = "architecture_preview"
 
 // RunWorkArchitecture runs an interactive operation as the principal already

@@ -60,7 +60,7 @@ func migrateDevMemory(ctx context.Context, cfg *config.Config, out io.Writer) er
 		return err
 	}
 	path := filepath.Join(cfg.StateDir, "work-contexts.sqlite")
-	source, err := OpenManagedDesktopFacts(path)
+	source, err := workcontext.Open(path)
 	if err != nil {
 		return err
 	}
@@ -87,8 +87,7 @@ func migrateDevMemory(ctx context.Context, cfg *config.Config, out io.Writer) er
 	}
 	root := managedDesktopRoot(cfg.StateDir)
 	for i, desktop := range desktops {
-		trial := managedTrial(root, desktop.Scope, desktop.Desktop, desktop.Operation)
-		trial.store = source
+		trial := cutoverTrial{store: source, scope: desktop.Scope, desktop: desktop.Desktop, operation: desktop.Operation, directory: filepath.Join(root, desktop.Operation)}
 		if err := migrateDevDesktop(ctx, &trial); err != nil {
 			return fmt.Errorf("migrate desktop %s: %w", desktop.Desktop, err)
 		}

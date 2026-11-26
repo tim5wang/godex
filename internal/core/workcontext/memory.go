@@ -203,7 +203,7 @@ func (s *Store) Fact(ctx context.Context, scope Scope, contextID, factID string)
 	if _, err := getContextTx(ctx, tx, tenant, owner, contextID); err != nil {
 		return Fact{}, err
 	}
-	lifecycle, err := readFactLifecycle(ctx, tx, tenant, owner, contextID)
+	lifecycle, err := readFactPhase(ctx, tx, tenant, owner, contextID)
 	if err != nil {
 		return Fact{}, err
 	}

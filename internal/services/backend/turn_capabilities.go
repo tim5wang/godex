@@ -62,7 +62,7 @@ func (s *Service) runTurnWithCapabilities(ctx context.Context, session *sessionS
 	var previous *toolruntime.TaskCapabilitySummary
 	if mode == capabilitiesResume {
 		record, err := session.getTurnRecord(options.TurnID)
-		if err != nil || record.Capabilities == nil || record.Capabilities.IsActionRevoked("") {
+		if err != nil || record.Capabilities == nil || record.Capabilities.ScopeRevoked() {
 			return session.agent.RunWithOptions(ctx, options)
 		}
 		previous = record.Capabilities

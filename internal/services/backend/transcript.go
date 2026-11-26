@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/tim5wang/godex/internal/contracts/protocol"
+	"github.com/tim5wang/godex/internal/platform/workspacepath"
+	"github.com/tim5wang/godex/internal/services/contextinspection"
 )
 
 // ErrTranscriptNotFound marks a transcript archive ref that is unknown to the
@@ -49,7 +51,7 @@ func (s *Service) ownsTranscriptRef(session *sessionState, target string) bool {
 	if session == nil || session.agent == nil {
 		return false
 	}
-	roots := uniqueTranscriptRefs(session.agent.TranscriptRefs())
+	roots := contextinspection.UniqueTranscriptRefs(session.agent.TranscriptRefs())
 	if slices.Contains(roots, target) {
 		return true
 	}
@@ -100,10 +102,5 @@ func (s *Service) readTranscriptArchiveFile(ref string) ([]protocol.Message, err
 }
 
 func validTranscriptRef(ref string) bool {
-	return ref != "" &&
-		ref != "." &&
-		ref != ".." &&
-		filepath.Base(ref) == ref &&
-		!filepath.IsAbs(ref) &&
-		!strings.ContainsAny(ref, `/\`)
+	return workspacepath.ValidFileRef(ref)
 }

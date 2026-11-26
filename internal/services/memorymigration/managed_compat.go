@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/services/memorytarget"
 )
 
 func managedDesktopRoot(stateDir string) string {
@@ -16,6 +17,7 @@ func managedTrial(root string, scope workcontext.Scope, id, operation string) cu
 	return cutoverTrial{scope: scope, desktop: id, operation: operation, directory: filepath.Join(root, operation)}
 }
 
+// OpenManagedDesktopFacts remains for offline compatibility tests only.
 func OpenManagedDesktopFacts(path string) (*workcontext.Store, error) {
 	root := managedDesktopRoot(filepath.Dir(path))
 	if err := ensurePrivateDir(filepath.Dir(root)); err != nil {
@@ -30,7 +32,7 @@ func OpenManagedDesktopFacts(path string) (*workcontext.Store, error) {
 			if err != nil || parsed == uuid.Nil || parsed.String() != operation {
 				return nil
 			}
-			return managedTrial(root, scope, id, operation)
+			return memorytarget.New(scope, id, operation, filepath.Join(root, operation))
 		},
 		Initialize: func(ctx context.Context, scope workcontext.Scope, id string, receipt workcontext.FactCutover) (string, error) {
 			trial := managedTrial(root, scope, id, receipt.ID)

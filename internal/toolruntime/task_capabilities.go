@@ -57,6 +57,11 @@ func (s TaskCapabilitySummary) IsActionRevoked(name string) bool {
 	return s.State == "revoked" || slices.Contains(s.RevokedActions, name)
 }
 
+// ScopeRevoked reports whether the whole task was explicitly revoked. A normal
+// release is closed for execution but may still be resumed in the same turn or
+// continue a Step conversation's selected read actions.
+func (s TaskCapabilitySummary) ScopeRevoked() bool { return s.State == "revoked" }
+
 func (s TaskCapabilitySummary) IsOpenAction(name string) bool {
 	return s.IsOpen() && !s.IsActionRevoked(name)
 }
@@ -132,7 +137,7 @@ type TaskCapabilities struct {
 // discovery and projection. The caller supplies the current authorization.
 func (s *TaskCapabilities) Resume(previous TaskCapabilitySummary) bool {
 	if previous.Resource != s.summary.Resource || previous.PolicyVersion != s.summary.PolicyVersion ||
-		previous.Authorization != s.summary.Authorization || previous.IsActionRevoked("") ||
+		previous.Authorization != s.summary.Authorization || previous.ScopeRevoked() ||
 		previous.CallLimit <= 0 || previous.CallsStarted < 0 || previous.CallsStarted > previous.CallLimit {
 		return false
 	}

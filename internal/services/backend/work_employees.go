@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
+	"github.com/tim5wang/godex/internal/services/workemployee"
 )
 
 type EmployeeRunView struct {
@@ -34,47 +34,31 @@ func (s *Service) CreateWorkEmployee(ctx context.Context, scope workcontext.Scop
 	if err != nil {
 		return workcontext.Employee{}, err
 	}
-	spec.Name = strings.TrimSpace(spec.Name)
-	spec.Task = strings.TrimSpace(spec.Task)
-	spec.TemplateID = strings.TrimSpace(spec.TemplateID)
-	spec.ProjectID = strings.TrimSpace(spec.ProjectID)
-	if spec.Name == "" || len(spec.Name) > 160 || spec.Task == "" || len(spec.Task) > 8000 ||
-		spec.RunBudget < 1 || spec.RunBudget > 50 || (spec.EverySeconds != 0 && (spec.EverySeconds < 60 || spec.EverySeconds > 604800)) {
-		return workcontext.Employee{}, fmt.Errorf("%w: name, task, 1–50 runs and an optional interval of 60–604800 seconds", workcontext.ErrInvalid)
-	}
-	input := WorkDelegationInput{Title: spec.Name, RequestID: "employee", Acceptance: append([]string(nil), spec.Acceptance...)}
-	if err := normalizeWorkDelegationInput(&input); err != nil {
+	spec, err = workemployee.NormalizeSpec(spec)
+	if err != nil {
 		return workcontext.Employee{}, err
 	}
-	spec.Acceptance = input.Acceptance
 	ledger := s.TaskboardLedger()
-	if ledger == nil || spec.ProjectID == "" || !slices.ContainsFunc(ledger.ListProjects(), func(p taskboard.Project) bool { return p.ID == spec.ProjectID }) {
+	if ledger == nil || !projectExists(ledger.ListProjects(), spec.ProjectID) {
 		return workcontext.Employee{}, fmt.Errorf("%w: select an existing project", workcontext.ErrInvalid)
 	}
 	template, _, err := s.ValidateAgentTemplate(spec.TemplateID)
-	if err != nil || !employeeTemplateAllowed(template) {
+	if err != nil {
 		return workcontext.Employee{}, fmt.Errorf("%w: select an explicit GoDex task template with supported tools", workcontext.ErrInvalid)
 	}
-	spec.TemplateRevision = templates.TemplateRevision(template)
-	spec.Tools = append([]string{"taskboard"}, template.Tools...)
-	slices.Sort(spec.Tools)
-	spec.Tools = slices.Compact(spec.Tools)
+	if spec, err = workemployee.PinTemplate(spec, template); err != nil {
+		return workcontext.Employee{}, err
+	}
 	return store.CreateEmployee(ctx, scope, desktopID, spec, s.now())
 }
 
-func employeeTemplateAllowed(template templates.AgentTemplate) bool {
-	if template.ID == "" || template.ID == templates.BuiltinDefault || templates.NormalizeEngineID(template.Engine) != templates.EngineDefault ||
-		len(template.Bundles)+len(template.Packages)+len(template.MCPServers)+len(template.Skills) != 0 {
-		return false
-	}
-	return !slices.ContainsFunc(template.Tools, func(tool string) bool {
-		switch tool {
-		case "bash", "edit_file", "find", "glob", "grep", "ls", "read_file", "taskboard", "todo_list", "todo_write", "write_file":
-			return false
-		default:
+func projectExists(projects []taskboard.Project, projectID string) bool {
+	for _, project := range projects {
+		if project.ID == projectID {
 			return true
 		}
-	})
+	}
+	return false
 }
 
 func (s *Service) WorkEmployee(ctx context.Context, scope workcontext.Scope, desktopID string) (EmployeeView, error) {
@@ -169,8 +153,7 @@ func (s *Service) employeeAwaitingOutcome(ctx context.Context, store *workcontex
 	}
 	for _, run := range runs {
 		view := s.employeeRunView(ctx, employee, run)
-		switch view.Status {
-		case "reserved", "running", "pending_approval", "interrupted":
+		if workemployee.AwaitingOutcome(view.Status) {
 			return true
 		}
 	}
@@ -215,7 +198,7 @@ func (s *Service) dispatchEmployeeRun(ctx context.Context, store *workcontext.St
 	return store.LinkEmployeeRun(ctx, employee, run.ID, run.CardID)
 }
 
-func employeeExecutionID(runID string) string { return "exec-employee-" + runID }
+func employeeExecutionID(runID string) string { return workemployee.ExecutionID(runID) }
 
 func (s *Service) employeeRunView(ctx context.Context, employee workcontext.Employee, run workcontext.EmployeeRun) EmployeeRunView {
 	view := EmployeeRunView{EmployeeRun: run, Status: "reserved"}

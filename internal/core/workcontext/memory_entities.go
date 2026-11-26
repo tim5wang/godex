@@ -110,7 +110,7 @@ func getEntityTx(ctx context.Context, tx *sql.Tx, tenant, id, key string) (Memor
 // gmem evidence and saving its metadata in the caller's transaction.
 func (s *Store) entityProofTx(ctx context.Context, tx *sql.Tx, scope Scope, id, factID string) (Fact, error) {
 	tenant, owner := scopeArgs(scope)
-	lifecycle, err := readFactLifecycle(ctx, tx, tenant, owner, id)
+	lifecycle, err := readFactPhase(ctx, tx, tenant, owner, id)
 	if err != nil {
 		return Fact{}, err
 	}
@@ -742,7 +742,7 @@ func (s *Store) browseMemoryEntities(ctx context.Context, scope Scope, id string
 		return nil, nil, err
 	}
 	tenant, owner := scopeArgs(scope)
-	lifecycle, err := readFactLifecycle(ctx, s.db, tenant, owner, id)
+	lifecycle, err := readFactPhase(ctx, s.db, tenant, owner, id)
 	if err != nil || !lifecycle.Gmem() {
 		return entities, facts, err
 	}

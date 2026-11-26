@@ -41,7 +41,7 @@ func (s *Store) RecallCurrentWithDiagnostics(ctx context.Context, scope Scope, i
 
 func (s *Store) recallCurrentSnapshot(ctx context.Context, scope Scope, id, query string, trace *retrieval.Diagnostics) ([]Fact, error) {
 	tenant, owner := scopeArgs(scope)
-	lifecycle, err := readFactLifecycle(ctx, s.db, tenant, owner, id)
+	lifecycle, err := readFactPhase(ctx, s.db, tenant, owner, id)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func (s *Store) recallCurrentSnapshot(ctx context.Context, scope Scope, id, quer
 	}
 	// A concurrent update or first-time mention rebuild must not label an old
 	// snapshot with a new revision. Such a read is simply not cached.
-	lifecycleAfter, err := readFactLifecycle(ctx, s.db, tenant, owner, id)
+	lifecycleAfter, err := readFactPhase(ctx, s.db, tenant, owner, id)
 	if err != nil {
 		return nil, err
 	}

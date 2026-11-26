@@ -9,6 +9,7 @@ import (
 	"github.com/tim5wang/godex/internal/domain/security"
 	"sort"
 	"strings"
+	"time"
 )
 
 func (s *Service) Models(ctx context.Context, sessionID string) (ModelsView, error) {
@@ -36,11 +37,15 @@ func (s *Service) Models(ctx context.Context, sessionID string) (ModelsView, err
 // for a session. The value is a raw ACP config value (e.g. "high") that the
 // ACP harness forwards via session config "reasoning_effort". Empty clears it.
 func (s *Service) SetSessionACPAgentReasoningEffort(ctx context.Context, sessionID, effort string) (ModelsView, error) {
-	_ = ctx
 	session, err := s.requireSession(sessionID)
 	if err != nil {
 		return ModelsView{}, err
 	}
+	release, err := session.acquire(ctx)
+	if err != nil {
+		return ModelsView{}, err
+	}
+	defer release()
 	effort = strings.TrimSpace(effort)
 	session.mu.Lock()
 	session.acpReasoningEffort = effort
@@ -49,19 +54,9 @@ func (s *Service) SetSessionACPAgentReasoningEffort(ctx context.Context, session
 	acpModel := strings.TrimSpace(session.acpModel)
 	session.mu.Unlock()
 	now := s.now()
-	if err := s.persistSession(session, now); err != nil {
+	if err := s.publishSessionConfigurationChange(session, now); err != nil {
 		return ModelsView{}, err
 	}
-	session.events.Emit(events.Event{
-		SessionID: session.id,
-		Type:      events.EventSnapshotReady,
-		Timestamp: now,
-		Payload: events.SnapshotPayload{
-			UpdatedAt: now,
-			Running:   false,
-		},
-	})
-	_ = s.writeSessionTimeline(session)
 	return s.modelsView(sessionProfileID, reasoningEffort, acpModel, effort), nil
 }
 
@@ -69,11 +64,15 @@ func (s *Service) SetSessionACPAgentReasoningEffort(ctx context.Context, session
 // value is a raw ACP model id (e.g. `["ais","llm-gateway--deepseek-v4-flash"]`)
 // that the ACP harness forwards via session config "model". Empty clears it.
 func (s *Service) SetSessionACPAgentModel(ctx context.Context, sessionID, model string) (ModelsView, error) {
-	_ = ctx
 	session, err := s.requireSession(sessionID)
 	if err != nil {
 		return ModelsView{}, err
 	}
+	release, err := session.acquire(ctx)
+	if err != nil {
+		return ModelsView{}, err
+	}
+	defer release()
 	model = strings.TrimSpace(model)
 	session.mu.Lock()
 	session.acpModel = model
@@ -82,19 +81,9 @@ func (s *Service) SetSessionACPAgentModel(ctx context.Context, sessionID, model 
 	acpReasoningEffort := strings.TrimSpace(session.acpReasoningEffort)
 	session.mu.Unlock()
 	now := s.now()
-	if err := s.persistSession(session, now); err != nil {
+	if err := s.publishSessionConfigurationChange(session, now); err != nil {
 		return ModelsView{}, err
 	}
-	session.events.Emit(events.Event{
-		SessionID: session.id,
-		Type:      events.EventSnapshotReady,
-		Timestamp: now,
-		Payload: events.SnapshotPayload{
-			UpdatedAt: now,
-			Running:   false,
-		},
-	})
-	_ = s.writeSessionTimeline(session)
 	return s.modelsView(sessionProfileID, reasoningEffort, model, acpReasoningEffort), nil
 }
 
@@ -105,11 +94,15 @@ func (s *Service) SetSessionModelProfile(ctx context.Context, sessionID, profile
 
 // SetSessionModelProfileWithReasoning persists and applies a session-specific model profile plus optional reasoning effort override.
 func (s *Service) SetSessionModelProfileWithReasoning(ctx context.Context, sessionID, profileID, reasoningEffort string) (ModelsView, error) {
-	_ = ctx
 	session, err := s.requireSession(sessionID)
 	if err != nil {
 		return ModelsView{}, err
 	}
+	release, err := session.acquire(ctx)
+	if err != nil {
+		return ModelsView{}, err
+	}
+	defer release()
 	profile, ok := s.cfg.ModelProfileByID(profileID)
 	if !ok {
 		return ModelsView{}, fmt.Errorf("model profile not found: %s", profileID)
@@ -128,7 +121,7 @@ func (s *Service) SetSessionModelProfileWithReasoning(ctx context.Context, sessi
 	session.mu.Unlock()
 	session.agent.ApplyModelProfile(appliedProfile)
 	now := s.now()
-	if err := s.persistSession(session, now); err != nil {
+	if err := s.publishSessionConfigurationChange(session, now); err != nil {
 		return ModelsView{}, err
 	}
 	s.appendSecurityEvent(security.SecurityEvent{
@@ -145,17 +138,27 @@ func (s *Service) SetSessionModelProfileWithReasoning(ctx context.Context, sessi
 			"reasoning_effort": reasoningEffort,
 		},
 	})
+	return s.modelsView(sessionProfileID, reasoningEffort, acpModel, acpReasoningEffort), nil
+}
+
+// publishSessionConfigurationChange commits a session-level configuration
+// mutation and then publishes the same idle snapshot to both live clients and
+// the replayable session timeline.
+func (s *Service) publishSessionConfigurationChange(session *sessionState, updatedAt time.Time) error {
+	if err := s.persistSession(session, updatedAt); err != nil {
+		return err
+	}
 	session.events.Emit(events.Event{
 		SessionID: session.id,
 		Type:      events.EventSnapshotReady,
-		Timestamp: now,
+		Timestamp: updatedAt,
 		Payload: events.SnapshotPayload{
-			UpdatedAt: now,
+			UpdatedAt: updatedAt,
 			Running:   false,
 		},
 	})
 	_ = s.writeSessionTimeline(session)
-	return s.modelsView(sessionProfileID, reasoningEffort, acpModel, acpReasoningEffort), nil
+	return nil
 }
 
 func (s *Service) modelsView(sessionProfileID, reasoningEffort, acpModel, acpReasoningEffort string) ModelsView {

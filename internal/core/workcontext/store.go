@@ -871,24 +871,6 @@ func scanContextRow(scanner interface{ Scan(...any) error }) (Context, error) {
 	}, nil
 }
 
-// rowScanner dereferences a nullable sql.NullString into a plain string.
-func nullToString(ns sql.NullString) string {
-	if ns.Valid {
-		return ns.String
-	}
-	return ""
-}
-
-// isForeignKeyErr reports whether err is a SQLite constraint violation.
-func isConstraintErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "constraint failed") || strings.Contains(msg, "unique constraint") ||
-		strings.Contains(msg, "foreign key constraint")
-}
-
 // notFound wraps sql.ErrNoRows as ErrNotFound.
 func notFound(err error) error {
 	if errors.Is(err, sql.ErrNoRows) {

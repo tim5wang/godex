@@ -1,4 +1,4 @@
-package backend
+package workattention
 
 import (
 	"context"
@@ -68,7 +68,7 @@ func inDigestCatchUpWindow(now time.Time) bool {
 // were never lost — pushAllowed runs BEFORE the event is recorded, so a blocked reminder
 // stays unrecorded and simply retries. The digest exists so that the retries arrive as ONE
 // page at the end of the quiet window instead of as a burst.
-func (s *Service) digestDue(ctx context.Context, store *workcontext.Store, scope workcontext.Scope, now time.Time) bool {
+func (s *Runtime) digestDue(ctx context.Context, store *workcontext.Store, scope workcontext.Scope, now time.Time) bool {
 	if !inDigestCatchUpWindow(now) {
 		return false
 	}
@@ -123,7 +123,7 @@ func composeDigest(items []planNudge) (title, body string) {
 // reminders the user never received, which is the permanent-swallow failure the individual
 // path's ordering exists to avoid. Losing a day costs one digest; swallowing a reminder
 // costs the feature.
-func (s *Service) deliverPlanNudges(ctx context.Context, store *workcontext.Store, scope workcontext.Scope,
+func (s *Runtime) deliverPlanNudges(ctx context.Context, store *workcontext.Store, scope workcontext.Scope,
 	now time.Time, actions map[string]workcontext.AttentionAction, candidates []planNudge) bool {
 	if len(candidates) == 0 {
 		return false

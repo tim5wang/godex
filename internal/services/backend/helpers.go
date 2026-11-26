@@ -10,22 +10,18 @@ import (
 	"github.com/tim5wang/godex/internal/agent"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/config"
-	"github.com/tim5wang/godex/internal/core/skill"
 	"github.com/tim5wang/godex/internal/domain/automation"
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/platform/stringutil"
 	"github.com/tim5wang/godex/internal/sessiongraph"
+	"github.com/tim5wang/godex/internal/sessionstore"
 	"github.com/tim5wang/godex/internal/tools"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
-
-func (s *Service) displayMessages(messages []protocol.Message) []protocol.Message {
-	return snapshotDisplayMessages(messages)
-}
 
 // snapshotDisplayMessages returns the message view shipped in session
 // snapshots. Two concerns drove this design:
@@ -107,7 +103,7 @@ func (s *Service) mainCapabilitySummary() []string {
 	return []string{"tool:*", "file:read:*", "file:write:workspace", "shell:approval_policy", "network:configured_tools"}
 }
 
-func cloneMapStringString(input map[string]string) map[string]string {
+func cloneMap(input map[string]string) map[string]string {
 	if len(input) == 0 {
 		return nil
 	}
@@ -147,7 +143,7 @@ func (s *Service) describeSession(session *sessionState) *OpenedSession {
 	defer session.mu.RUnlock()
 
 	locator := session.locator
-	locator.Metadata = cloneStringMap(locator.Metadata)
+	locator.Metadata = cloneMap(locator.Metadata)
 	return &OpenedSession{
 		SessionID:              session.id,
 		Ref:                    session.sessionRef(),
@@ -347,24 +343,11 @@ func sessionTranscriptRefs(state *agent.SessionState) []string {
 	return stringutil.Unique(append([]string{}, state.TranscriptRefs...))
 }
 
-func cloneInstallMemory(memory *skill.InstallMemory) *skill.InstallMemory {
-	if memory == nil {
-		return nil
-	}
-	cloned := *memory
-	cloned.Categories = append([]string{}, memory.Categories...)
-	return &cloned
-}
-
 func (s *Service) relativePath(path string) string {
 	if rel, err := filepath.Rel(s.cfg.WorkspaceDir, path); err == nil && rel != "" && !strings.HasPrefix(rel, "..") {
 		return filepath.ToSlash(rel)
 	}
 	return filepath.ToSlash(path)
-}
-
-func eventReplayKey(event events.Event) string {
-	return fmt.Sprintf("%s|%s|%s", event.Type, event.TurnID, event.Timestamp.Format(time.RFC3339Nano))
 }
 
 func forkMessageIndexForTurn(records []TurnRecord, turnID string, fallback int) int {
@@ -519,19 +502,8 @@ func normalizeLocator(locator SessionLocator) SessionLocator {
 	return normalized
 }
 
-func cloneStringMap(input map[string]string) map[string]string {
-	if len(input) == 0 {
-		return nil
-	}
-	cloned := make(map[string]string, len(input))
-	for key, value := range input {
-		cloned[key] = value
-	}
-	return cloned
-}
-
 func mergeCommandContextMetadata(base map[string]string, override map[string]string) map[string]string {
-	merged := cloneStringMap(base)
+	merged := cloneMap(base)
 	if len(override) == 0 {
 		return merged
 	}
@@ -596,7 +568,7 @@ func (s *Service) buildRuntimeContext(sessionID string, locator SessionLocator, 
 		AgentProfile:    s.effectiveAgentProfile(locator, envelope),
 		SecurityProfile: s.effectiveSecurityProfile(),
 		ApprovalMode:    s.effectiveApprovalMode(),
-		Metadata:        cloneStringMap(envelope.Metadata),
+		Metadata:        cloneMap(envelope.Metadata),
 	}
 	ctx.DefaultDelivery = defaultDeliveryTarget(sessionID, locator, envelope)
 	return ctx
@@ -671,7 +643,7 @@ func defaultDeliveryTarget(sessionID string, locator SessionLocator, envelope me
 			Channel:    "feishu",
 			SessionKey: locator.Key,
 			Recipient:  envelope.Sender,
-			Metadata:   cloneStringMap(envelope.Metadata),
+			Metadata:   cloneMap(envelope.Metadata),
 		}
 	case message.SourceWeixin:
 		return automation.DeliveryTarget{
@@ -679,7 +651,7 @@ func defaultDeliveryTarget(sessionID string, locator SessionLocator, envelope me
 			Channel:    "weixin",
 			SessionKey: locator.Key,
 			Recipient:  envelope.Sender,
-			Metadata:   cloneStringMap(envelope.Metadata),
+			Metadata:   cloneMap(envelope.Metadata),
 		}
 	default:
 		return automation.DeliveryTarget{
@@ -688,7 +660,7 @@ func defaultDeliveryTarget(sessionID string, locator SessionLocator, envelope me
 			Channel:    locator.Channel,
 			SessionKey: locator.Key,
 			Recipient:  envelope.Sender,
-			Metadata:   cloneStringMap(envelope.Metadata),
+			Metadata:   cloneMap(envelope.Metadata),
 		}
 	}
 }
@@ -804,6 +776,5 @@ func newAttachmentID() (string, error) {
 }
 
 func stateDigest(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	return sessionstore.StateDigest(data)
 }

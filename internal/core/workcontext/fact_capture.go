@@ -13,8 +13,8 @@ type observeFact func(FactInput, string) (Fact, bool, error)
 
 func (s *Store) factWriteAuthority(ctx context.Context, tx rowQueryer, scope Scope, id string) (FactAuthority, string, error) {
 	tenant, owner := scopeArgs(scope)
-	lifecycle, err := readFactLifecycle(ctx, tx, tenant, owner, id)
-	if err != nil || lifecycle.Legacy() {
+	lifecycle, err := readFactPhase(ctx, tx, tenant, owner, id)
+	if err != nil || lifecycle.Operation == "" {
 		return nil, "", err
 	}
 	if err := lifecycle.writable(); err != nil {

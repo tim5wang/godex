@@ -77,7 +77,7 @@ func (s *Service) envelopeWithNoteContext(envelope message.Envelope) (message.En
 		noteID = strings.TrimSpace(envelope.Metadata["app_object_id"])
 	}
 	if noteID == "" {
-		return envelope, cloneMapStringString(envelope.Metadata), nil
+		return envelope, cloneMap(envelope.Metadata), nil
 	}
 
 	note, err := s.notesManager().Get(noteID)
@@ -85,7 +85,7 @@ func (s *Service) envelopeWithNoteContext(envelope message.Envelope) (message.En
 		return message.Envelope{}, nil, err
 	}
 	displayText := envelope.BodyText()
-	metadata := cloneMapStringString(envelope.Metadata)
+	metadata := cloneMap(envelope.Metadata)
 	if metadata == nil {
 		metadata = map[string]string{}
 	}
@@ -138,7 +138,7 @@ func (s *Service) envelopeWithNoteContext(envelope message.Envelope) (message.En
 	next.Content = next.Text
 	next.Parts = []message.ContentPart{{Type: message.ContentPartText, Text: next.Text}}
 	next.Metadata = metadata
-	return next, cloneMapStringString(metadata), nil
+	return next, cloneMap(metadata), nil
 }
 
 // truncateInline shortens a string to max runes, appending "…" if truncated.

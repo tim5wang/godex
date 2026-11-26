@@ -3,11 +3,37 @@ package workcontext
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+type factPhase struct{ Operation, Phase string }
+
+func (p factPhase) Gmem() bool { return p.Operation != "" && p.Phase == FactCutoverGmem }
+func (p factPhase) writable() error {
+	if p.Phase == FactCutoverFrozen {
+		return fmt.Errorf("%w: desktop facts are frozen", ErrConflict)
+	}
+	if p.Operation != "" && p.Phase != FactCutoverGmem {
+		return fmt.Errorf("%w: unknown desktop fact lifecycle %q", ErrConflict, p.Phase)
+	}
+	return nil
+}
+
+func readFactPhase(ctx context.Context, db rowQueryer, tenant, owner, id string) (state factPhase, err error) {
+	err = db.QueryRowContext(ctx, `SELECT id,phase FROM wc_fact_cutovers
+WHERE tenant_id=? AND owner_id=? AND context_id=? AND phase<>'legacy'`, tenant, owner, id).Scan(&state.Operation, &state.Phase)
+	if errors.Is(err, sql.ErrNoRows) {
+		return factPhase{}, nil
+	}
+	if err == nil && state.Operation == "" && state.Phase != "" {
+		err = fmt.Errorf("%w: active fact lifecycle has no operation", ErrConflict)
+	}
+	return state, err
+}
 
 // FactAuthority is called under the source database's cutover fence. An
 // implementation must commit all changes and their receipts together. The
@@ -126,9 +152,6 @@ func (s *Store) changeTargetFacts(ctx context.Context, scope Scope, id, operatio
 // CheckFactWrites checks admission before a workflow writes to the personal
 // inbox. The final fact-link update rechecks the authority and fact version.
 func (s *Store) CheckFactWrites(ctx context.Context, scope Scope, id string) error {
-	if err := checkScopeWritable(scope); err != nil {
-		return err
-	}
 	tenant, owner := scopeArgs(scope)
 	if _, err := s.getContext(ctx, tenant, owner, id); err != nil {
 		return err

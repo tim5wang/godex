@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tim5wang/godex/internal/core/conversation"
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
+	"github.com/tim5wang/godex/internal/services/taskboardtelemetry"
 )
 
 // ---------------------------------------------------------------------------
@@ -201,21 +201,7 @@ func (e *TaskboardExecutor) reconcileWorkerDelivery(ctx context.Context, card ta
 // the run is NOT stalled — so a slow-but-alive task is never mis-flagged. A
 // run that never produced a turn is measured from its start (ex.StartedAt).
 func (e *TaskboardExecutor) isStalled(ex *taskboard.Execution, snapshot Snapshot) bool {
-	if snapshot.Running || snapshot.ActiveTurnID != "" {
-		// Genuinely running a turn in-process — not stalled.
-		return false
-	}
-	if retryableTurnID(snapshot.Turns) != "" {
-		// A turn is waiting for a recover/retry nudge (terminal but retryable);
-		// treat as "paused by design", not stalled.
-		return false
-	}
-	last := lastTurnUpdatedAt(snapshot.Turns)
-	if last.IsZero() {
-		// No turn ever recorded: measure from when the execution started.
-		return e.service.now().Sub(ex.StartedAt) > reconcileStallThreshold
-	}
-	return e.service.now().Sub(last) > reconcileStallThreshold
+	return taskboardtelemetry.Stalled(ex.StartedAt, e.service.now(), reconcileStallThreshold, telemetrySnapshot(snapshot))
 }
 
 // executionSessionID resolves the observe-able session for an execution (the
@@ -324,18 +310,6 @@ func (e *TaskboardExecutor) dispatchNotAccepted(ctx context.Context, card taskbo
 	return true
 }
 
-// lastTurnUpdatedAt returns the most recent turn update time, or the zero time
-// if there are no turns (so callers can fall back to execution start time).
-func lastTurnUpdatedAt(turns []TurnRecord) time.Time {
-	var last time.Time
-	for _, t := range turns {
-		if t.UpdatedAt.After(last) {
-			last = t.UpdatedAt
-		}
-	}
-	return last
-}
-
 // Recover appends a message into the card's execution session to nudge a
 // running/stalled task (break a thinking loop, apply new params, give a fresh
 // instruction). Returns the session id delivered to. If the session is busy the
@@ -403,7 +377,7 @@ func (e *TaskboardExecutor) Retry(ctx context.Context, cardID, executionID strin
 	if err != nil {
 		return "", fmt.Errorf("taskboard: read execution session: %w", err)
 	}
-	lastTurnID := retryableTurnID(snapshot.Turns)
+	lastTurnID := taskboardtelemetry.RetryableTurnID(turnsForTelemetry(snapshot.Turns))
 	if lastTurnID == "" {
 		return "", fmt.Errorf("taskboard: execution %s has no retryable turn", executionID)
 	}
@@ -417,84 +391,7 @@ func (e *TaskboardExecutor) Retry(ctx context.Context, cardID, executionID strin
 // observeFromSnapshot derives the observability snapshot (stage / error / last
 // tool) and whether the run is still live from a session snapshot.
 func observeFromSnapshot(snapshot Snapshot) (taskboard.ExecutionObservation, bool) {
-	obs := taskboard.ExecutionObservation{}
-
-	// Pending approval is the strongest "waiting" signal.
-	if snapshot.ActivePermissionBlocker != nil && len(snapshot.PendingPermissions) > 0 {
-		obs.Stage = taskboard.StageWaitingApproval
-	}
-
-	// Map current phase to a coarse stage.
-	phase := strings.TrimSpace(snapshot.ActivePhase)
-	switch phase {
-	case conversation.PhaseModelRequest:
-		if obs.Stage == "" {
-			obs.Stage = taskboard.StageThinking
-		}
-	case conversation.PhaseAwaitingTools:
-		if obs.Stage == "" {
-			obs.Stage = taskboard.StageToolCall
-		}
-	case conversation.PhaseFinalResponse:
-		if obs.Stage == "" {
-			obs.Stage = taskboard.StageFinalResponse
-		}
-	case conversation.PhaseError:
-		obs.Stage = taskboard.StageError
-		obs.ErrorType = taskboard.ErrTypeProvider
-	case conversation.PhaseInterrupted:
-		obs.Stage = taskboard.StageInterrupted
-		obs.ErrorType = taskboard.ErrTypeInterrupted
-	}
-
-	// Derive error/phase details from the latest turn record when the live phase
-	// is not available (idle, crashed, or the session was reloaded from disk).
-	turns := snapshot.Turns
-	if len(turns) > 0 {
-		last := turns[len(turns)-1]
-		if last.LastToolName != "" {
-			obs.LastTool = last.LastToolName
-		}
-		if strings.TrimSpace(last.Error) != "" {
-			obs.LastError = strings.TrimSpace(last.Error)
-		}
-		status := strings.TrimSpace(last.Status)
-		if status == "pending_approval" {
-			obs.Stage = taskboard.StageWaitingApproval
-		}
-		if obs.ErrorType == "" && status == "error" {
-			obs.ErrorType = classifyExecutionError(obs, last)
-			if obs.Stage == "" {
-				obs.Stage = taskboard.StageError
-			}
-		}
-		if obs.LastTool != "" && obs.ErrorType == "" && status == "error" {
-			obs.ErrorType = taskboard.ErrTypeTool
-		}
-		if status == "canceled" {
-			obs.ErrorType = taskboard.ErrTypeCancelled
-			obs.Stage = taskboard.StageInterrupted
-		}
-	}
-
-	// Live only if the session is actively running a turn.
-	live := snapshot.Running || snapshot.ActiveTurnID != ""
-	if !live && obs.Stage == "" {
-		obs.Stage = taskboard.StageIdle
-	}
-	if obs.ErrorType == "" && obs.Stage == taskboard.StageError {
-		obs.ErrorType = taskboard.ErrTypeUnknown
-	}
-	return obs, live
-}
-
-// classifyExecutionError buckets an error turn as provider or tool based on
-// whether a tool was the last action before the failure.
-func classifyExecutionError(obs taskboard.ExecutionObservation, last TurnRecord) string {
-	if strings.TrimSpace(obs.LastTool) != "" || strings.TrimSpace(last.LastToolName) != "" {
-		return taskboard.ErrTypeTool
-	}
-	return taskboard.ErrTypeProvider
+	return taskboardtelemetry.Observe(telemetrySnapshot(snapshot))
 }
 
 // findExecution locates the execution record by id on a card.
@@ -507,14 +404,41 @@ func findExecution(card taskboard.Card, executionID string) (taskboard.Execution
 	return taskboard.Execution{}, false
 }
 
-// retryableTurnID returns the latest turn on the record that can be retried.
-func retryableTurnID(turns []TurnRecord) string {
-	for i := len(turns) - 1; i >= 0; i-- {
-		if turns[i].CanRetry {
-			return turns[i].ID
-		}
+func telemetrySnapshot(snapshot Snapshot) taskboardtelemetry.Snapshot {
+	blocked := snapshot.ActivePermissionBlocker
+	pendingID := ""
+	if blocked != nil {
+		pendingID = blocked.RequestID
 	}
-	return ""
+	return taskboardtelemetry.Snapshot{
+		Running:           snapshot.Running,
+		ActiveTurnID:      snapshot.ActiveTurnID,
+		ActivePhase:       snapshot.ActivePhase,
+		PendingApprovalID: pendingID,
+		PendingApprovals:  len(snapshot.PendingPermissions),
+		Turns:             turnsForTelemetry(snapshot.Turns),
+	}
+}
+
+func turnsForTelemetry(turns []TurnRecord) []taskboardtelemetry.TurnObservation {
+	out := make([]taskboardtelemetry.TurnObservation, 0, len(turns))
+	for _, turn := range turns {
+		deliveryID := ""
+		if turn.Delivery != nil {
+			deliveryID = turn.Delivery.ID
+		}
+		out = append(out, taskboardtelemetry.TurnObservation{
+			ID:             turn.ID,
+			Status:         turn.Status,
+			CanRetry:       turn.CanRetry,
+			LastToolName:   turn.LastToolName,
+			Error:          turn.Error,
+			UpdatedAt:      turn.UpdatedAt,
+			PendingRequest: turn.PendingRequestID,
+			DeliveryID:     deliveryID,
+		})
+	}
+	return out
 }
 
 // executionLocator reconstructs the session locator for a card's execution, so

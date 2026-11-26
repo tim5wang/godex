@@ -139,7 +139,7 @@ func (s *Service) SubmitTurn(ctx context.Context, ref SessionRef, envelope messa
 	if !authenticated {
 		actor = memory.Owner{UserID: "local-operator"}
 	}
-	envelope.Metadata = cloneStringMap(envelope.Metadata)
+	envelope.Metadata = cloneMap(envelope.Metadata)
 	if envelope.Metadata == nil {
 		envelope.Metadata = map[string]string{}
 	}

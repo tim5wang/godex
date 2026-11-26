@@ -14,10 +14,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/services/memorytarget"
 )
 
 type cutoverTrial struct {
 	store     *workcontext.Store
+	authority memorytarget.Authority
 	scope     workcontext.Scope
 	desktop   string
 	operation string
@@ -89,6 +91,7 @@ func runCutover(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer s.Close()
 	t := cutoverTrial{store: s, scope: workcontext.Scope{TenantID: *tenant, OwnerID: *owner}, desktop: *desktop, operation: id.String()}
+	t.authority = memorytarget.New(t.scope, t.desktop, t.operation, "")
 	if action != "status" && action != "cancel" {
 		*dir, err = filepath.Abs(*dir)
 		if err != nil {
@@ -98,6 +101,7 @@ func runCutover(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		t.directory = filepath.Join(*dir, id.String())
+		t.authority = memorytarget.New(t.scope, t.desktop, t.operation, t.directory)
 		if err := ensurePrivateDir(t.directory); err != nil {
 			return err
 		}

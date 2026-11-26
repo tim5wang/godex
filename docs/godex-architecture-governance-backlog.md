@@ -1,6 +1,6 @@
 # GoDex 架构治理实施任务
 
-> 状态：Partial（M0、M1 已实施，M2–M4 按下列任务推进）
+> 状态：Partial（M0–M2 已实施；M3/M4 按下列任务继续复验）
 > 设计与源码依据见 [架构治理与演进计划](./godex-architecture-governance.md)
 > 所有任务以独立 PR 为交付单位。编号用于建立任务依赖和复验记录。
 
@@ -18,6 +18,18 @@
 | 可执行文件 | `CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' ./cmd/godex` 的本机临时产物 78,557,250 字节，`--help` 正常。使用本地现有的嵌入 UI，这是本机对照值。正式基线用全新 Web build 和各平台 release 产物记录。 |
 | gmem 基线 `34d58e4` | `go test -p 4 ./memory ./recall ./sqlite ./ops -count=1` 通过。把 GoDex 的 `go.mod`/`go.sum` 复制到临时目录并替换到本地 gmem 后，这四个包在 GoDex 选定的 `modernc.org/sqlite v1.49.1` 下也通过。`memory` facade 无同目录测试，GoDex 的宿主集成仍需 fixture。 |
 | 待采集 | Provider 请求逐段 token、实际缓存用量、真实渠道长度分布、冷启动 RSS/耗时、全平台包大小、生产节点 RTT。 |
+
+### 2026-11-27 代码治理收尾
+
+| 门禁 | 当前结果 |
+| --- | --- |
+| backend 生产代码 | 18,966 行，`internal/architecture` 预算已收紧到 19,000 行。 |
+| workcontext 生产代码 | 11,085 行，预算 11,100 行。 |
+| 在线二进制边界 | `cmd/godex` 依赖闭包不含 `internal/services/memorymigration`。 |
+| 领域包边界 | 新增可复用服务包不得反向 import `internal/services/backend`，对应 adapter 另设文件行数上限。 |
+| 验证 | 指定 package 集全量测试、`go vet` 和 `go test ./internal/architecture -count=1` 通过。会话重放游标、journal 去重与 checkpoint 摘要由 `sessionstore` 共用实现覆盖。 |
+
+本批将桌面注意力、项目账本、gmem 运行时、安全审计、Taskboard 观测与执行提示、Timeline/compaction 投影、LongTask 视图和员工模板策略从产品 backend 中按职责抽出。`backend.Service` 保留兼容门面和会话协调职责。后续清理以行为和依赖边界为准，不再通过放宽预算或简单搬文件降低单包行数。
 
 ### 派发和合并
 

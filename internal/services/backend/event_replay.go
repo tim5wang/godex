@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 
 	"github.com/tim5wang/godex/internal/domain/events"
+	"github.com/tim5wang/godex/internal/sessionstore"
 )
 
 // ReplayCursor identifies a retained event in one session's timeline. It uses
@@ -17,7 +18,7 @@ func EventCursor(ref SessionRef, event events.Event) ReplayCursor {
 	if !events.RecordableEvent(event) || event.Type == events.EventAssistantTextDelta || event.Type == events.EventAssistantThinkingDelta {
 		return ""
 	}
-	digest := sha256.Sum256([]byte(ref.OwnerNodeID + "\x00" + ref.SessionID + "\x00" + eventReplayKey(event)))
+	digest := sha256.Sum256([]byte(ref.OwnerNodeID + "\x00" + ref.SessionID + "\x00" + sessionstore.ReplayKey(event)))
 	return ReplayCursor(hex.EncodeToString(digest[:]))
 }
 

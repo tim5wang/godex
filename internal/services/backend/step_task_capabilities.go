@@ -47,7 +47,7 @@ func (s *Service) useBusinessStepScope(locator SessionLocator, templateID string
 	if err != nil {
 		return false
 	}
-	locator.Metadata = cloneStringMap(locator.Metadata)
+	locator.Metadata = cloneMap(locator.Metadata)
 	if projectDir != "" {
 		locator.Metadata[sessionProjectDirMetadataKey] = projectDir
 	}
@@ -189,7 +189,7 @@ func stepPathsOverlap(first, second string) bool {
 func stepReadActions(session *sessionState, template templates.AgentTemplate, opts StepTaskOptions) []string {
 	var previous []string
 	if opts.Reply {
-		if records := session.turnRecords(1); len(records) == 1 && records[0].Capabilities != nil && records[0].Capabilities.IsOpen() {
+		if records := session.turnRecords(1); len(records) == 1 && records[0].Capabilities != nil && !records[0].Capabilities.ScopeRevoked() {
 			scope := records[0].Capabilities
 			previous = slices.DeleteFunc(slices.Clone(scope.Allowed), scope.IsActionRevoked)
 		}

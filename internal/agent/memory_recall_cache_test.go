@@ -3,8 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,17 +21,10 @@ func TestThrottledRecallReusesLayersWithoutReadingMemoryBodies(t *testing.T) {
 	if err != nil || len(layers.Core) != 1 {
 		t.Fatalf("first recall: %+v %v", layers, err)
 	}
-	path := filepath.Join(a.cfg.MemoryDir, entry.File)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.WriteFile(path, data, 0644) })
+	revision := a.memoryContextRevision()
 	msgs, cached, err := a.collectMemoryMessagesThrottled(a.GetMessages())
-	if err != nil || len(msgs) != 0 || len(cached.Core) != 1 || cached.Core[0].ID != entry.ID {
+	if err != nil || len(msgs) != 0 || len(cached.Core) != 1 || cached.Core[0].ID != entry.ID ||
+		a.memoryContextRevision() != revision {
 		t.Fatalf("throttled recall reread disk: %+v %v", cached, err)
 	}
 }

@@ -9,11 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
-	"time"
 
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/platform/fsutil"
+	"github.com/tim5wang/godex/internal/sessionstore"
 )
 
 func (s *Service) readSessionTimeline(sessionID string) []events.Event {
@@ -37,38 +36,7 @@ func (s *Service) readBaseSessionTimeline(sessionID string) []events.Event {
 }
 
 func mergeTimelineEvents(base, journal []events.Event) []events.Event {
-	if len(journal) == 0 {
-		return base
-	}
-	seen := make(map[string]struct{}, len(base))
-	for _, event := range base {
-		seen[timelineEventKey(event)] = struct{}{}
-	}
-	merged := append([]events.Event{}, base...)
-	for _, event := range journal {
-		if !events.RecordableEvent(event) {
-			continue
-		}
-		key := timelineEventKey(event)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		merged = append(merged, event)
-	}
-	sort.SliceStable(merged, func(i, j int) bool {
-		return merged[i].Timestamp.Before(merged[j].Timestamp)
-	})
-	return merged
-}
-
-func timelineEventKey(event events.Event) string {
-	payload := ""
-	if data, err := json.Marshal(event.Payload); err == nil {
-		payload = string(data)
-	}
-	return event.SessionID + "|" + event.TurnID + "|" + string(event.Type) + "|" +
-		event.Timestamp.UTC().Format(time.RFC3339Nano) + "|" + payload
+	return sessionstore.MergeTimeline(base, journal)
 }
 
 func (s *Service) readRootSessionTimeline(sessionID string) []events.Event {

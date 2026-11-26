@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/tim5wang/godex/internal/domain/events"
+	"github.com/tim5wang/godex/internal/sessionstore"
 )
 
 func (s *Service) Subscribe(ctx context.Context, sessionID string, sink events.Sink) error {
@@ -52,7 +53,7 @@ func (s *Service) SubscribeReplayWithReady(ctx context.Context, ref SessionRef, 
 	}
 	replayed := make(map[string]struct{}, len(entries))
 	for _, event := range entries {
-		replayed[eventReplayKey(event)] = struct{}{}
+		replayed[sessionstore.ReplayKey(event)] = struct{}{}
 	}
 	for _, event := range entries[first:] {
 		sink.Emit(event)
@@ -63,7 +64,7 @@ func (s *Service) SubscribeReplayWithReady(ctx context.Context, ref SessionRef, 
 		case <-ctx.Done():
 			return ctx.Err()
 		case event := <-liveCh:
-			key := eventReplayKey(event)
+			key := sessionstore.ReplayKey(event)
 			if _, ok := replayed[key]; ok {
 				delete(replayed, key)
 				continue

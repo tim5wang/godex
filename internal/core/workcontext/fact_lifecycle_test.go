@@ -7,22 +7,19 @@ import (
 
 func TestFactLifecycleClassifiesPersistedPhases(t *testing.T) {
 	tests := []struct {
-		name                 string
-		state                factLifecycle
-		legacy, frozen, gmem bool
-		writable             bool
+		name         string
+		state        factPhase
+		frozen, gmem bool
+		writable     bool
 	}{
-		{name: "legacy", writable: true, legacy: true},
-		{name: "frozen", state: factLifecycle{Operation: "op", Phase: FactCutoverFrozen}, frozen: true},
-		{name: "gmem", state: factLifecycle{Operation: "op", Phase: FactCutoverGmem}, gmem: true, writable: true},
-		{name: "unknown", state: factLifecycle{Operation: "op", Phase: "unknown"}},
+		{name: "legacy", writable: true},
+		{name: "frozen", state: factPhase{Operation: "op", Phase: FactCutoverFrozen}, frozen: true},
+		{name: "gmem", state: factPhase{Operation: "op", Phase: FactCutoverGmem}, gmem: true, writable: true},
+		{name: "unknown", state: factPhase{Operation: "op", Phase: "unknown"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := test.state.Legacy(); got != test.legacy {
-				t.Fatalf("legacy = %v, want %v", got, test.legacy)
-			}
-			if got := test.state.Frozen(); got != test.frozen {
+			if got := test.state.Phase == FactCutoverFrozen; got != test.frozen {
 				t.Fatalf("frozen = %v, want %v", got, test.frozen)
 			}
 			if got := test.state.Gmem(); got != test.gmem {

@@ -219,3 +219,26 @@ func TestTaskCapabilitiesRevokePreparedCall(t *testing.T) {
 		t.Fatalf("revocation summary = %+v", summary)
 	}
 }
+
+func TestTaskCapabilitiesResumeAcceptsNormalReleaseButNotRevocation(t *testing.T) {
+	newScope := func() *TaskCapabilities {
+		return NewTaskCapabilities("desktop", "v1", "session-role", 4, func(context.Context, string) bool { return true },
+			fakeTool{name: "read"})
+	}
+	released := newScope()
+	if _, err := NewToolHandler().WithTaskCapabilities(t.Context(), released).Value(taskCapabilityKey{}).(taskCapabilityBinding).scope.controlCall(t.Context(), taskCapabilityArgs{Action: "select", Name: "read"}); err != nil {
+		t.Fatal(err)
+	}
+	released.Release()
+	summary := released.Snapshot()
+	if summary.ScopeRevoked() {
+		t.Fatal("normal release was classified as revocation")
+	}
+	if !newScope().Resume(summary) {
+		t.Fatal("normal release must remain resumable for the same scope")
+	}
+	summary.State = "revoked"
+	if newScope().Resume(summary) {
+		t.Fatal("explicit revocation must not be resumable")
+	}
+}

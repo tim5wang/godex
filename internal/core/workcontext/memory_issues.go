@@ -95,7 +95,7 @@ func (s *Store) MemoryIssues(ctx context.Context, scope Scope, id string) ([]Mem
 		return nil, err
 	}
 	defer tx.Rollback()
-	lifecycle, err := readFactLifecycle(ctx, tx, tenant, owner, id)
+	lifecycle, err := readFactPhase(ctx, tx, tenant, owner, id)
 	if err != nil {
 		return nil, err
 	}

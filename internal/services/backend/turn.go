@@ -625,7 +625,7 @@ func (s *Service) startUserTurnWithIDLocked(session *sessionState, envelope mess
 	if err != nil {
 		return preparedUserTurn{}, nil, err
 	}
-	envelope.Metadata = cloneMapStringString(envelope.Metadata)
+	envelope.Metadata = cloneMap(envelope.Metadata)
 	if envelope.Metadata == nil {
 		envelope.Metadata = make(map[string]string)
 	}
@@ -706,7 +706,7 @@ func (s *Service) startUserTurnWithIDLocked(session *sessionState, envelope mess
 			CapabilitySummary: append([]string{}, session.identity.CapabilitySummary...),
 			ModelHint:         session.identity.ModelHint,
 			BudgetHint:        session.identity.BudgetHint,
-			Display:           cloneMapStringString(session.identity.Display),
+			Display:           cloneMap(session.identity.Display),
 			LastActivityAt:    now,
 		},
 	})

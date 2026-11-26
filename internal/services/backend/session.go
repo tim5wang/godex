@@ -397,7 +397,7 @@ func (s *Service) withDefaultLocatorMetadata(locator SessionLocator) SessionLoca
 	if projectDir == "" {
 		return locator
 	}
-	locator.Metadata = cloneStringMap(locator.Metadata)
+	locator.Metadata = cloneMap(locator.Metadata)
 	if locator.Metadata == nil {
 		locator.Metadata = map[string]string{}
 	}
@@ -419,7 +419,7 @@ func (s *Service) legacySessionIDIfPresent(locator SessionLocator, scopedSession
 	}
 	legacyLocator := locator
 	if len(legacyLocator.Metadata) > 0 {
-		legacyLocator.Metadata = cloneStringMap(legacyLocator.Metadata)
+		legacyLocator.Metadata = cloneMap(legacyLocator.Metadata)
 		delete(legacyLocator.Metadata, sessionProjectDirMetadataKey)
 		if len(legacyLocator.Metadata) == 0 {
 			legacyLocator.Metadata = nil
@@ -524,7 +524,7 @@ func (s *Service) ForkSession(ctx context.Context, sessionID string, req ForkReq
 	forkKey := forkSessionKey(parentLocator.Key, now)
 	locator := parentLocator
 	locator.Key = forkKey
-	locator.Metadata = cloneStringMap(parentLocator.Metadata)
+	locator.Metadata = cloneMap(parentLocator.Metadata)
 	if locator.Metadata == nil {
 		locator.Metadata = map[string]string{}
 	}

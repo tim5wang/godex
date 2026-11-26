@@ -10,21 +10,20 @@ import (
 )
 
 const (
-	backendSourceLineBudget   = 21990
+	backendSourceLineBudget   = 19000
 	workcontextSourceBudget   = 11100
 	migrationSourceLineBudget = 2550
 )
 
 var backendFileLineBudget = map[string]int{
-	"internal/services/backend/session.go":                1090,
-	"internal/services/backend/turn.go":                   1170,
-	"internal/services/backend/work_context_attention.go": 1110,
-	"internal/services/backend/helpers.go":                815,
-	"internal/services/backend/flow_session_runtime.go":   965,
-	"internal/core/workcontext/store.go":                  900,
-	"internal/core/workcontext/memory.go":                 840,
-	"internal/core/workcontext/memory_entities.go":        800,
-	"internal/core/workcontext/facts.go":                  715,
+	"internal/services/backend/session.go":              1090,
+	"internal/services/backend/turn.go":                 1170,
+	"internal/services/backend/helpers.go":              815,
+	"internal/services/backend/flow_session_runtime.go": 965,
+	"internal/core/workcontext/store.go":                900,
+	"internal/core/workcontext/memory.go":               840,
+	"internal/core/workcontext/memory_entities.go":      800,
+	"internal/core/workcontext/facts.go":                715,
 }
 
 func TestBackendProductionLineBudget(t *testing.T) {

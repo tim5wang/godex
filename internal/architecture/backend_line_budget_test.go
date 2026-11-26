@@ -10,17 +10,16 @@ import (
 )
 
 const (
-	backendSourceLineBudget   = 21980
+	backendSourceLineBudget   = 21990
 	workcontextSourceBudget   = 11100
 	migrationSourceLineBudget = 2550
 )
 
 var backendFileLineBudget = map[string]int{
-	"internal/services/backend/session.go":                1275,
-	"internal/services/backend/load.go":                   1180,
+	"internal/services/backend/session.go":                1090,
 	"internal/services/backend/turn.go":                   1170,
 	"internal/services/backend/work_context_attention.go": 1110,
-	"internal/services/backend/helpers.go":                1075,
+	"internal/services/backend/helpers.go":                815,
 	"internal/services/backend/flow_session_runtime.go":   965,
 	"internal/core/workcontext/store.go":                  900,
 	"internal/core/workcontext/memory.go":                 840,

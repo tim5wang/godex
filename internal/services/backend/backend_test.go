@@ -3636,8 +3636,8 @@ func newTestConfig(t *testing.T) *config.Config {
 		for _, service := range services {
 			_ = service.CancelIdleSessions(context.Background())
 			_ = service.CloseWorkContexts()
-			if closer, ok := service.store.(interface{ Close() error }); ok {
-				_ = closer.Close()
+			if store, ok := service.store.(*sessionstore.SQLiteStore); ok && store != nil {
+				_ = store.Close()
 			}
 		}
 	})

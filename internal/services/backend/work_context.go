@@ -14,6 +14,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/platform/logger"
 	"github.com/tim5wang/godex/internal/platform/textutil"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/services/memorymigration"
@@ -26,7 +27,11 @@ func (s *Service) WorkContexts() (*workcontext.Store, error) {
 			s.workContextErr = fmt.Errorf("missing state directory")
 			return
 		}
-		s.workContextStore, s.workContextErr = memorymigration.OpenManagedDesktopFacts(filepath.Join(s.cfg.StateDir, "work-contexts.sqlite"))
+		path := filepath.Join(s.cfg.StateDir, "work-contexts.sqlite")
+		s.workContextStore, s.workContextErr = memorymigration.OpenManagedDesktopFacts(path)
+		if s.workContextErr == nil {
+			logger.Infof("work context storage opened path=%s fact_authority=gmem", path)
+		}
 	})
 	return s.workContextStore, s.workContextErr
 }

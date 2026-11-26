@@ -3,7 +3,6 @@ package workcontext
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 
@@ -87,13 +86,9 @@ func (s *Store) initializeManagedFacts(ctx context.Context, tx *sql.Tx, tenant, 
 	return err
 }
 
-func activeFactCutover(ctx context.Context, db rowQueryer, tenant, owner, id string) (operation, phase string, err error) {
-	err = db.QueryRowContext(ctx, `SELECT id,phase FROM wc_fact_cutovers
-		WHERE tenant_id=? AND owner_id=? AND context_id=? AND phase<>'legacy'`, tenant, owner, id).Scan(&operation, &phase)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", nil
-	}
-	return operation, phase, err
+func activeFactCutover(ctx context.Context, db rowQueryer, tenant, owner, id string) (string, string, error) {
+	state, err := readFactLifecycle(ctx, db, tenant, owner, id)
+	return state.Operation, state.Phase, err
 }
 
 func (s *Store) targetFacts(ctx context.Context, scope Scope, id, operation string) ([]Fact, error) {

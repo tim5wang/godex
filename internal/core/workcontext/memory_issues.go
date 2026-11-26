@@ -95,16 +95,16 @@ func (s *Store) MemoryIssues(ctx context.Context, scope Scope, id string) ([]Mem
 		return nil, err
 	}
 	defer tx.Rollback()
-	operation, phase, err := activeFactCutover(ctx, tx, tenant, owner, id)
+	lifecycle, err := readFactLifecycle(ctx, tx, tenant, owner, id)
 	if err != nil {
 		return nil, err
 	}
-	if phase == FactCutoverGmem {
-		target := s.authorityFor(scope, id, operation)
+	if lifecycle.Gmem() {
+		target := s.authorityFor(scope, id, lifecycle.Operation)
 		if target == nil {
 			return nil, ErrConflict
 		}
-		c, baseline, err := lockedFactCutover(ctx, tx, scope, id, operation)
+		c, baseline, err := lockedFactCutover(ctx, tx, scope, id, lifecycle.Operation)
 		if err != nil {
 			return nil, err
 		}

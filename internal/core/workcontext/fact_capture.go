@@ -13,12 +13,15 @@ type observeFact func(FactInput, string) (Fact, bool, error)
 
 func (s *Store) factWriteAuthority(ctx context.Context, tx rowQueryer, scope Scope, id string) (FactAuthority, string, error) {
 	tenant, owner := scopeArgs(scope)
-	operation, phase, err := activeFactCutover(ctx, tx, tenant, owner, id)
-	if err != nil || operation == "" {
+	lifecycle, err := readFactLifecycle(ctx, tx, tenant, owner, id)
+	if err != nil || lifecycle.Legacy() {
 		return nil, "", err
 	}
-	if target := s.authorityFor(scope, id, operation); phase == FactCutoverGmem && target != nil {
-		return target, operation, nil
+	if err := lifecycle.writable(); err != nil {
+		return nil, "", err
+	}
+	if target := s.authorityFor(scope, id, lifecycle.Operation); lifecycle.Gmem() && target != nil {
+		return target, lifecycle.Operation, nil
 	}
 	return nil, "", fmt.Errorf("%w: desktop fact authority is unavailable", ErrConflict)
 }

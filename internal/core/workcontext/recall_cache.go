@@ -41,12 +41,12 @@ func (s *Store) RecallCurrentWithDiagnostics(ctx context.Context, scope Scope, i
 
 func (s *Store) recallCurrentSnapshot(ctx context.Context, scope Scope, id, query string, trace *retrieval.Diagnostics) ([]Fact, error) {
 	tenant, owner := scopeArgs(scope)
-	operation, phase, err := activeFactCutover(ctx, s.db, tenant, owner, id)
+	lifecycle, err := readFactLifecycle(ctx, s.db, tenant, owner, id)
 	if err != nil {
 		return nil, err
 	}
-	if phase == FactCutoverGmem {
-		facts, err := s.targetFacts(ctx, scope, id, operation)
+	if lifecycle.Gmem() {
+		facts, err := s.targetFacts(ctx, scope, id, lifecycle.Operation)
 		if err != nil {
 			return nil, err
 		}
@@ -97,11 +97,11 @@ func (s *Store) recallCurrentSnapshot(ctx context.Context, scope Scope, id, quer
 	}
 	// A concurrent update or first-time mention rebuild must not label an old
 	// snapshot with a new revision. Such a read is simply not cached.
-	_, phaseAfter, err := activeFactCutover(ctx, s.db, tenant, owner, id)
+	lifecycleAfter, err := readFactLifecycle(ctx, s.db, tenant, owner, id)
 	if err != nil {
 		return nil, err
 	}
-	if after == stamp && phaseAfter != FactCutoverGmem {
+	if after == stamp && !lifecycleAfter.Gmem() {
 		s.recallMu.Lock()
 		if s.recallSnapshots == nil || len(s.recallSnapshots) >= 32 {
 			s.recallSnapshots = map[string]recallSnapshot{}

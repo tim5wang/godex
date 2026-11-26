@@ -110,18 +110,18 @@ func getEntityTx(ctx context.Context, tx *sql.Tx, tenant, id, key string) (Memor
 // gmem evidence and saving its metadata in the caller's transaction.
 func (s *Store) entityProofTx(ctx context.Context, tx *sql.Tx, scope Scope, id, factID string) (Fact, error) {
 	tenant, owner := scopeArgs(scope)
-	operation, phase, err := activeFactCutover(ctx, tx, tenant, owner, id)
+	lifecycle, err := readFactLifecycle(ctx, tx, tenant, owner, id)
 	if err != nil {
 		return Fact{}, err
 	}
-	if phase != FactCutoverGmem {
+	if !lifecycle.Gmem() {
 		return getFactTx(ctx, tx, tenant, id, factID)
 	}
-	target := s.authorityFor(scope, id, operation)
+	target := s.authorityFor(scope, id, lifecycle.Operation)
 	if target == nil {
 		return Fact{}, fmt.Errorf("%w: desktop fact cutover requires the configured authority", ErrConflict)
 	}
-	receipt, baseline, err := lockedFactCutover(ctx, tx, scope, id, operation)
+	receipt, baseline, err := lockedFactCutover(ctx, tx, scope, id, lifecycle.Operation)
 	if err != nil {
 		return Fact{}, err
 	}
@@ -742,8 +742,8 @@ func (s *Store) browseMemoryEntities(ctx context.Context, scope Scope, id string
 		return nil, nil, err
 	}
 	tenant, owner := scopeArgs(scope)
-	_, phase, err := activeFactCutover(ctx, s.db, tenant, owner, id)
-	if err != nil || phase != FactCutoverGmem {
+	lifecycle, err := readFactLifecycle(ctx, s.db, tenant, owner, id)
+	if err != nil || !lifecycle.Gmem() {
 		return entities, facts, err
 	}
 	positions := make(map[string]int, len(entities))

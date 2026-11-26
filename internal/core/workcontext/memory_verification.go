@@ -466,16 +466,16 @@ func (s *Store) memoryVerificationHistory(ctx context.Context, scope Scope, id, 
 	}
 	defer tx.Rollback()
 	var pending []MemoryVerificationRecord
-	operation, phase, err := activeFactCutover(ctx, tx, tenant, owner, id)
+	lifecycle, err := readFactLifecycle(ctx, tx, tenant, owner, id)
 	if err != nil {
 		return nil, err
 	}
-	if phase == FactCutoverGmem {
-		target := s.authorityFor(scope, id, operation)
+	if lifecycle.Gmem() {
+		target := s.authorityFor(scope, id, lifecycle.Operation)
 		if target == nil {
 			return nil, ErrConflict
 		}
-		c, _, err := lockedFactCutover(ctx, tx, scope, id, operation)
+		c, _, err := lockedFactCutover(ctx, tx, scope, id, lifecycle.Operation)
 		if err != nil {
 			return nil, err
 		}

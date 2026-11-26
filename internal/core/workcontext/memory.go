@@ -203,15 +203,15 @@ func (s *Store) Fact(ctx context.Context, scope Scope, contextID, factID string)
 	if _, err := getContextTx(ctx, tx, tenant, owner, contextID); err != nil {
 		return Fact{}, err
 	}
-	operation, phase, err := activeFactCutover(ctx, tx, tenant, owner, contextID)
+	lifecycle, err := readFactLifecycle(ctx, tx, tenant, owner, contextID)
 	if err != nil {
 		return Fact{}, err
 	}
-	if phase == FactCutoverGmem {
+	if lifecycle.Gmem() {
 		if err := tx.Rollback(); err != nil {
 			return Fact{}, err
 		}
-		facts, err := s.targetFacts(ctx, scope, contextID, operation)
+		facts, err := s.targetFacts(ctx, scope, contextID, lifecycle.Operation)
 		if err != nil {
 			return Fact{}, err
 		}

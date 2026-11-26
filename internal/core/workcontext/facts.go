@@ -76,15 +76,18 @@ func (s *Store) CreateFact(ctx context.Context, scope Scope, contextID string, i
 	if _, err := requireEditableContextTx(ctx, tx, tenantID, ownerID, contextID); err != nil {
 		return Fact{}, err
 	}
-	operation, phase, err := activeFactCutover(ctx, tx, tenantID, ownerID, contextID)
+	lifecycle, err := readFactLifecycle(ctx, tx, tenantID, ownerID, contextID)
 	if err != nil {
 		return Fact{}, err
 	}
-	if phase == FactCutoverGmem {
+	if err := lifecycle.writable(); err != nil {
+		return Fact{}, err
+	}
+	if lifecycle.Gmem() {
 		if err := tx.Rollback(); err != nil {
 			return Fact{}, err
 		}
-		changes, err := s.changeTargetFacts(ctx, scope, contextID, operation, func(facts map[string]Fact) ([]Fact, error) {
+		changes, err := s.changeTargetFacts(ctx, scope, contextID, lifecycle.Operation, func(facts map[string]Fact) ([]Fact, error) {
 			if supersedesID != "" {
 				if err := validatePredecessor(facts[supersedesID], input); err != nil {
 					return nil, err
@@ -96,9 +99,6 @@ func (s *Store) CreateFact(ctx context.Context, scope Scope, contextID string, i
 			return Fact{}, err
 		}
 		return changes[0], nil
-	}
-	if phase == FactCutoverFrozen {
-		return Fact{}, fmt.Errorf("%w: desktop facts are frozen", ErrConflict)
 	}
 	// Validate the predecessor before inserting without retiring it.
 	if supersedesID != "" {
@@ -142,24 +142,24 @@ func (s *Store) ReviewFact(ctx context.Context, scope Scope, contextID, factID s
 	if _, err := requireEditableContextTx(ctx, tx, tenantID, ownerID, contextID); err != nil {
 		return Fact{}, err
 	}
-	operation, phase, err := activeFactCutover(ctx, tx, tenantID, ownerID, contextID)
+	lifecycle, err := readFactLifecycle(ctx, tx, tenantID, ownerID, contextID)
 	if err != nil {
 		return Fact{}, err
 	}
-	if phase == FactCutoverGmem {
+	if err := lifecycle.writable(); err != nil {
+		return Fact{}, err
+	}
+	if lifecycle.Gmem() {
 		if err := tx.Rollback(); err != nil {
 			return Fact{}, err
 		}
-		changes, err := s.changeTargetFacts(ctx, scope, contextID, operation, func(facts map[string]Fact) ([]Fact, error) {
+		changes, err := s.changeTargetFacts(ctx, scope, contextID, lifecycle.Operation, func(facts map[string]Fact) ([]Fact, error) {
 			return reviewTargetFacts(facts, factID, review, status)
 		})
 		if err != nil {
 			return Fact{}, err
 		}
 		return changes[0], nil
-	}
-	if phase == FactCutoverFrozen {
-		return Fact{}, fmt.Errorf("%w: desktop facts are frozen", ErrConflict)
 	}
 	item, err := getFactTx(ctx, tx, tenantID, contextID, factID)
 	if err != nil {

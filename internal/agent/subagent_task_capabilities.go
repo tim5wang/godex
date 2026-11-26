@@ -129,7 +129,7 @@ func (t *subagentTaskScope) checkpoint() error {
 }
 
 func (job *subagentJob) taskActionRevoked(action string) bool {
-	return job.TaskCapabilities != nil && slices.Contains(job.TaskCapabilities.RevokedActions, action)
+	return job.TaskCapabilities != nil && job.TaskCapabilities.IsActionRevoked(action)
 }
 
 // RevokeSubagentTaskAction removes one scoped action for this Job, including

@@ -51,6 +51,32 @@ type TaskCapabilityReceipt struct {
 	Delivery protocol.DeliveryRef `json:"delivery,omitzero"`
 }
 
+func (s TaskCapabilitySummary) IsOpen() bool { return s.State == "open" }
+
+func (s TaskCapabilitySummary) IsActionRevoked(name string) bool {
+	return s.State == "revoked" || slices.Contains(s.RevokedActions, name)
+}
+
+func (s TaskCapabilitySummary) IsOpenAction(name string) bool {
+	return s.IsOpen() && !s.IsActionRevoked(name)
+}
+
+func (s TaskCapabilitySummary) HasCompletedReceipt(action, ref string) bool {
+	return slices.ContainsFunc(s.Receipts, func(receipt TaskCapabilityReceipt) bool {
+		return receipt.Action == action && receipt.Status == "completed" && receipt.Ref == ref
+	})
+}
+
+func (s TaskCapabilitySummary) HasUncertainReceipt(action string) bool {
+	return slices.ContainsFunc(s.Receipts, func(receipt TaskCapabilityReceipt) bool {
+		return receipt.Action == action && (receipt.Status == "started" || receipt.Status == "unknown")
+	})
+}
+
+func (s TaskCapabilitySummary) BudgetRemaining() bool {
+	return s.CallsStarted < s.CallLimit
+}
+
 func (s TaskCapabilitySummary) Clone() TaskCapabilitySummary {
 	s.Allowed = slices.Clone(s.Allowed)
 	s.Selected = slices.Clone(s.Selected)
@@ -106,7 +132,7 @@ type TaskCapabilities struct {
 // discovery and projection. The caller supplies the current authorization.
 func (s *TaskCapabilities) Resume(previous TaskCapabilitySummary) bool {
 	if previous.Resource != s.summary.Resource || previous.PolicyVersion != s.summary.PolicyVersion ||
-		previous.Authorization != s.summary.Authorization || previous.State == "revoked" ||
+		previous.Authorization != s.summary.Authorization || previous.IsActionRevoked("") ||
 		previous.CallLimit <= 0 || previous.CallsStarted < 0 || previous.CallsStarted > previous.CallLimit {
 		return false
 	}
@@ -293,7 +319,7 @@ func (s *TaskCapabilities) finishReceipt(index int, status string, result ToolRe
 	defer s.mu.Unlock()
 	receipt := &s.summary.Receipts[index]
 	if status == "completed" && s.discardRevokedResults[receipt.Action] &&
-		(s.summary.State != "open" || slices.Contains(s.summary.RevokedActions, receipt.Action)) {
+		(s.summary.State != "open" || s.summary.IsActionRevoked(receipt.Action)) {
 		receipt.Status = "failed"
 		return false
 	}
@@ -317,7 +343,7 @@ func (s *TaskCapabilities) Snapshot() TaskCapabilitySummary {
 
 func (s *TaskCapabilities) snapshotLocked() TaskCapabilitySummary {
 	summary := s.summary.Clone()
-	if summary.CallsStarted < summary.CallLimit {
+	if summary.BudgetRemaining() {
 		for _, name := range s.names {
 			if s.selected[name].projected {
 				summary.Active = append(summary.Active, name)
@@ -396,7 +422,7 @@ func (s *TaskCapabilities) projectedSchemas(ctx context.Context) []protocol.Tool
 		return nil
 	}
 	s.mu.Lock()
-	if s.summary.State != "open" {
+	if !s.summary.IsOpen() {
 		s.mu.Unlock()
 		return nil
 	}
@@ -409,11 +435,11 @@ func (s *TaskCapabilities) projectedSchemas(ctx context.Context) []protocol.Tool
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.summary.State != "open" {
+	if !s.summary.IsOpen() {
 		return nil
 	}
 	schemas := []protocol.ToolSchema{s.control.Spec().ToolSchema()}
-	if s.summary.CallsStarted >= s.summary.CallLimit {
+	if !s.summary.BudgetRemaining() {
 		return schemas
 	}
 	for _, name := range s.names {
@@ -437,13 +463,13 @@ func (s *TaskCapabilities) acquire(ctx context.Context, name string, generation 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.summary.State != "open" {
+	if !s.summary.IsOpen() {
 		return 0, -1, fmt.Errorf("task capabilities are %s", s.summary.State)
 	}
 	if name == taskCapabilitiesTool {
 		return 0, -1, nil
 	}
-	if slices.Contains(s.summary.RevokedActions, name) {
+	if s.summary.IsActionRevoked(name) {
 		return 0, -1, fmt.Errorf("task capability %q was revoked", name)
 	}
 	if reason := s.summary.ActionHolds[name]; reason != "" {
@@ -453,7 +479,7 @@ func (s *TaskCapabilities) acquire(ctx context.Context, name string, generation 
 	if !selected.projected || (generation != 0 && selected.generation != generation) {
 		return 0, -1, fmt.Errorf("task capability %q needs selection and a new model request", name)
 	}
-	if s.summary.CallsStarted >= s.summary.CallLimit {
+	if !s.summary.BudgetRemaining() {
 		return 0, -1, fmt.Errorf("task capability call limit reached")
 	}
 	if start {
@@ -500,7 +526,7 @@ func (s *TaskCapabilities) controlCall(ctx context.Context, args taskCapabilityA
 		if reason := s.summary.ActionHolds[args.Name]; reason != "" {
 			return ToolResult{}, fmt.Errorf("task capability %q is on hold: %s", args.Name, reason)
 		}
-		if s.summary.CallsStarted >= s.summary.CallLimit {
+		if !s.summary.BudgetRemaining() {
 			return ToolResult{}, fmt.Errorf("task capability call limit reached")
 		}
 		if _, exists := s.selected[args.Name]; !exists {

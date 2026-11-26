@@ -113,7 +113,7 @@ func TestDurableCutoverLifecycle(t *testing.T) {
 	}
 }
 
-func TestFreshBoundMemoryUsesGmemAndHonorsRollback(t *testing.T) {
+func TestFreshBoundMemoryRejectsOnlineRollbackAfterWindow(t *testing.T) {
 	base := t.TempDir()
 	owner := Owner{TenantID: "team", UserID: "alice"}
 	save := SaveInput{Title: "First memory", Type: TypeWorkflow, Summary: "Verified runbook", Content: "Retain the verified runbook"}
@@ -134,19 +134,19 @@ func TestFreshBoundMemoryUsesGmemAndHonorsRollback(t *testing.T) {
 			if row, err := open().Get(entry.ID); err != nil || row.Content != save.Content {
 				t.Fatalf("gmem record after reopen: %+v %v", row, err)
 			}
-			if _, err := m.RollbackDurable(marker.Operation); err != nil {
-				t.Fatal(err)
+			if _, err := m.RollbackDurable(marker.Operation); err == nil {
+				t.Fatal("online rollback should require an offline migration operation")
 			}
-			local := SaveInput{Title: "After rollback", Type: TypeWorkflow, Summary: "Rollback check", Content: "Continue in Markdown"}
+			local := SaveInput{Title: "After rollback", Type: TypeWorkflow, Summary: "Rollback check", Content: "Continue in gmem"}
 			entry, err = open().Remember(local)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(filepath.Join(m.Dir(), entry.File)); err != nil {
-				t.Fatalf("post-rollback write did not persist in Markdown: %v", err)
+			if _, err := os.Stat(filepath.Join(m.Dir(), entry.File)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("post-cutover write returned to Markdown: %v", err)
 			}
-			if marker, err := m.durableMarker(); err != nil || marker.Operation != uuid.Nil {
-				t.Fatalf("rolled-back partition was provisioned again: %+v %v", marker, err)
+			if marker, err := m.durableMarker(); err != nil || marker.Operation == uuid.Nil {
+				t.Fatalf("post-cutover write did not keep gmem: %+v %v", marker, err)
 			}
 		})
 	}

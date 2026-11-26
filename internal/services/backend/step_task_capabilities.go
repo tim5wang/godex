@@ -189,11 +189,9 @@ func stepPathsOverlap(first, second string) bool {
 func stepReadActions(session *sessionState, template templates.AgentTemplate, opts StepTaskOptions) []string {
 	var previous []string
 	if opts.Reply {
-		if records := session.turnRecords(1); len(records) == 1 && records[0].Capabilities != nil && records[0].Capabilities.State != "revoked" {
+		if records := session.turnRecords(1); len(records) == 1 && records[0].Capabilities != nil && records[0].Capabilities.IsOpen() {
 			scope := records[0].Capabilities
-			previous = slices.DeleteFunc(scope.Allowed, func(name string) bool {
-				return slices.Contains(scope.RevokedActions, name)
-			})
+			previous = slices.DeleteFunc(slices.Clone(scope.Allowed), scope.IsActionRevoked)
 		}
 	}
 	keyLimits := []string{"*"}

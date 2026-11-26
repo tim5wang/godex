@@ -99,8 +99,8 @@ func (s *Service) runDesktopArchitectureReview(ctx context.Context, session *ses
 	defer cancel()
 	check := func() error {
 		record, err := session.getTurnRecord(turnID)
-		if err != nil || record.Capabilities == nil || record.Capabilities.State != "open" ||
-			slices.Contains(record.Capabilities.RevokedActions, reviewDesktopArchitecture) || !authorize(ctx, reviewDesktopArchitecture) {
+		if err != nil || record.Capabilities == nil || !record.Capabilities.IsOpenAction(reviewDesktopArchitecture) ||
+			!authorize(ctx, reviewDesktopArchitecture) {
 			return workcontext.ErrArchitectureDenied
 		}
 		return ctx.Err()

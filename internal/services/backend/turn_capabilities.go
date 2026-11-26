@@ -62,7 +62,7 @@ func (s *Service) runTurnWithCapabilities(ctx context.Context, session *sessionS
 	var previous *toolruntime.TaskCapabilitySummary
 	if mode == capabilitiesResume {
 		record, err := session.getTurnRecord(options.TurnID)
-		if err != nil || record.Capabilities == nil || record.Capabilities.State == "revoked" {
+		if err != nil || record.Capabilities == nil || record.Capabilities.IsActionRevoked("") {
 			return session.agent.RunWithOptions(ctx, options)
 		}
 		previous = record.Capabilities
@@ -190,9 +190,7 @@ func (s *Service) desktopTaskCapabilities(ctx context.Context, session *sessionS
 	if !store.ArchitectureActionAllowed(ctx, actor, resource, identity.ArchitectureRead, s.now()) {
 		return nil
 	}
-	uncertainPreview := previous != nil && slices.ContainsFunc(previous.Receipts, func(receipt toolruntime.TaskCapabilityReceipt) bool {
-		return receipt.Action == previewDesktopArchitecture && (receipt.Status == "started" || receipt.Status == "unknown")
-	})
+	uncertainPreview := previous != nil && previous.HasUncertainReceipt(previewDesktopArchitecture)
 	operatorTurn, _ := ctx.Value(templateDraftAuthorityKey{}).(bool)
 	allowTemplateDrafts := previous == nil && operatorTurn && desktopLeadMatches(ctx, store, binding, desktopID, session.id)
 	started, _ := session.getTurnRecord(turnID)
@@ -342,7 +340,7 @@ func (s *sessionState) legacyDesktopActionBlock(ctx context.Context, desktopID, 
 	}
 	capabilities := record.Capabilities
 	switch {
-	case capabilities.State == "revoked" || slices.Contains(capabilities.RevokedActions, action):
+	case capabilities.IsActionRevoked(action):
 		return "this action was revoked for the turn"
 	case capabilities.State == "unavailable" || capabilities.Resource != "work_context://"+desktopID:
 		return "the turn's original desktop scope is unavailable"

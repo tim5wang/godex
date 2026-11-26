@@ -101,35 +101,29 @@ func (m *Manager) EnsureDurable(ctx context.Context) (DurableCutoverReceipt, err
 	return m.cutoverDurableLocked(ctx, op)
 }
 
-// Bound partitions start in gmem. Existing Markdown requires a migrated root
-// before automatic conversion. An explicit rollback takes priority over both.
+// Bound partitions start in gmem. Existing Markdown is an offline migration
+// input; the online service never falls back to it after the rollback window.
 func (m *Manager) provisionDurableWrite() (*gmemDurable, error) {
 	if m.durablePartition == "" || m.durablePartition == "root" {
 		return nil, nil
 	}
-	root, err := NewManager(filepath.Dir(m.dir)).durableMarker()
-	if err != nil || root.RollingBack {
+	return m.provisionEmptyDurable(context.Background(), uuid.New())
+}
+
+func (m *Manager) provisionEmptyDurable(ctx context.Context, operation uuid.UUID) (*gmemDurable, error) {
+	digest, err := digestDurableSnapshot(nil)
+	if err != nil {
 		return nil, err
 	}
-	if root.Operation == uuid.Nil {
-		entries, err := m.readMarkdownEntries()
-		if err != nil || len(entries) > 0 {
-			return nil, err
-		}
-	}
-	files, err := os.ReadDir(m.dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	marker := durableMarker{Partition: m.durablePartition, Operation: operation, SourceHash: digest}
+	target := newGmemDurable(m.dir, marker)
+	if err := target.seed(ctx, nil, nil); err != nil {
 		return nil, err
 	}
-	for _, file := range files {
-		if strings.HasPrefix(file.Name(), ".gmem-") && strings.HasSuffix(file.Name(), ".rolled-back.json") {
-			return nil, nil
-		}
-	}
-	if _, err := m.cutoverDurableLocked(context.Background(), uuid.New()); err != nil {
+	if err := m.publishDurableMarker(marker); err != nil {
 		return nil, err
 	}
-	return m.durableAuthority()
+	return &target, nil
 }
 
 func (a gmemDurable) seed(ctx context.Context, entries []Entry, records []StoredMemory) error {

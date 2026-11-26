@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/tim5wang/godex/internal/contracts/protocol"
@@ -142,9 +141,8 @@ func desktopDispatchPreviewRef(sessionID, turnID string, plan taskboardDispatchP
 
 func (e *TaskboardExecutor) startDesktopDispatch(ctx context.Context, session *sessionState, turnID string, card taskboard.Card, ref string) (toolruntime.ToolResult, error) {
 	record, err := session.getTurnRecord(turnID)
-	if err != nil || ref == "" || record.Capabilities == nil || !slices.ContainsFunc(record.Capabilities.Receipts, func(receipt toolruntime.TaskCapabilityReceipt) bool {
-		return receipt.Action == previewDesktopDelegation && receipt.Status == "completed" && receipt.Ref == ref
-	}) {
+	if err != nil || ref == "" || record.Capabilities == nil ||
+		!record.Capabilities.HasCompletedReceipt(previewDesktopDelegation, ref) {
 		return toolruntime.ToolResult{}, fmt.Errorf("%w: a completed dispatch preview from this turn is required", workcontext.ErrInvalid)
 	}
 	executionID := "exec-" + card.ID + "-" + ref

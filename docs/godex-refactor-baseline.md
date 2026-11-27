@@ -138,6 +138,13 @@ make release-startup-check DIST_DIR="$dist_dir"
 路径均只使用 SQLite。附件仍按 session ID 保存在 `sessions_dir` 下的
 `attachments/` 子目录。
 
+切换后的认证 API 验收返回 401 个会话，代表性长会话恢复为 1,088 条消息、
+20 个 turn 和最多 200 条 timeline。首次冷启动曾因 macOS launchd 对会话
+工作目录执行 `getcwd()` 而阻塞。服务单元不再设置 `WorkingDirectory`，
+`GODEX_PROJECT_DIR` 继续标识项目。工作区根句柄的目录探测和打开使用 2 秒
+边界，异常文件系统只会让该工作区的文件工具暂时不可用，不会阻塞会话恢复。
+同一长会话的复现从超过 120 秒无响应降为 2.25 秒完成打开。
+
 ```sh
 godex migrate sessions \
   --from "$HOME/.godex/sessions" \

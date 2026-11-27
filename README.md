@@ -269,7 +269,7 @@ internal/sandbox/ Sandbox interface and LocalSandbox (Agent Identity decoupling)
 internal/core/    config, conversation, compression, memory, notes, skill, package, media, mcp, security, scope
 internal/domain/  shared cross-layer domain types (events, message, security, eval, ...)
 internal/sessiongraph/  branchable session graph
-internal/sessionstore/  session storage backends (json / sqlite)
+internal/sessionstore/  SQLite session store and legacy migration
 internal/platform/  fs, logger, workspace paths, tooling, storagegc infrastructure
 internal/tui/     min-tui fullscreen frontend
 internal/uiassets/ embedded Web dist

@@ -19,7 +19,7 @@ func TestFactLifecycleClassifiesPersistedPhases(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := test.state.Phase == FactCutoverFrozen; got != test.frozen {
+			if got := test.state.frozen(); got != test.frozen {
 				t.Fatalf("frozen = %v, want %v", got, test.frozen)
 			}
 			if got := test.state.Gmem(); got != test.gmem {

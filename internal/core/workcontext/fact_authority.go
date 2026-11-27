@@ -12,9 +12,11 @@ import (
 
 type factPhase struct{ Operation, Phase string }
 
-func (p factPhase) Gmem() bool { return p.Operation != "" && p.Phase == FactCutoverGmem }
+func (p factPhase) Gmem() bool   { return p.Operation != "" && p.Phase == FactCutoverGmem }
+func (p factPhase) legacy() bool { return p.Operation == "" && p.Phase == "" }
+func (p factPhase) frozen() bool { return p.Phase == FactCutoverFrozen }
 func (p factPhase) writable() error {
-	if p.Phase == FactCutoverFrozen {
+	if p.frozen() {
 		return fmt.Errorf("%w: desktop facts are frozen", ErrConflict)
 	}
 	if p.Operation != "" && p.Phase != FactCutoverGmem {
@@ -23,14 +25,36 @@ func (p factPhase) writable() error {
 	return nil
 }
 
+// Managed stores accept legacy rows and the bounded frozen migration snapshot.
+func (s *Store) validatePhase(state factPhase) error {
+	if s.managedFacts == nil || state.Gmem() || state.frozen() || state.legacy() {
+		return nil
+	}
+	return fmt.Errorf("%w: invalid managed fact lifecycle %q", ErrConflict, state.Phase)
+}
+
 func readFactPhase(ctx context.Context, db rowQueryer, tenant, owner, id string) (state factPhase, err error) {
 	err = db.QueryRowContext(ctx, `SELECT id,phase FROM wc_fact_cutovers
 WHERE tenant_id=? AND owner_id=? AND context_id=? AND phase<>'legacy'`, tenant, owner, id).Scan(&state.Operation, &state.Phase)
 	if errors.Is(err, sql.ErrNoRows) {
-		return factPhase{}, nil
-	}
-	if err == nil && state.Operation == "" && state.Phase != "" {
+		err = nil
+	} else if err == nil && state.Operation == "" && state.Phase != "" {
 		err = fmt.Errorf("%w: active fact lifecycle has no operation", ErrConflict)
+	}
+	return state, err
+}
+
+func (s *Store) checkPhase(ctx context.Context, db rowQueryer, scope Scope, id string, write bool) (factPhase, error) {
+	tenant, owner := scopeArgs(scope)
+	state, err := readFactPhase(ctx, db, tenant, owner, id)
+	if err != nil {
+		return state, err
+	}
+	if err := s.validatePhase(state); err != nil {
+		return state, err
+	}
+	if write {
+		err = state.writable()
 	}
 	return state, err
 }

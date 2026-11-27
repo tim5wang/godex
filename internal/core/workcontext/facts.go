@@ -76,11 +76,8 @@ func (s *Store) CreateFact(ctx context.Context, scope Scope, contextID string, i
 	if _, err := requireEditableContextTx(ctx, tx, tenantID, ownerID, contextID); err != nil {
 		return Fact{}, err
 	}
-	lifecycle, err := readFactPhase(ctx, tx, tenantID, ownerID, contextID)
+	lifecycle, err := s.checkPhase(ctx, tx, scope, contextID, true)
 	if err != nil {
-		return Fact{}, err
-	}
-	if err := lifecycle.writable(); err != nil {
 		return Fact{}, err
 	}
 	if lifecycle.Gmem() {
@@ -142,11 +139,8 @@ func (s *Store) ReviewFact(ctx context.Context, scope Scope, contextID, factID s
 	if _, err := requireEditableContextTx(ctx, tx, tenantID, ownerID, contextID); err != nil {
 		return Fact{}, err
 	}
-	lifecycle, err := readFactPhase(ctx, tx, tenantID, ownerID, contextID)
+	lifecycle, err := s.checkPhase(ctx, tx, scope, contextID, true)
 	if err != nil {
-		return Fact{}, err
-	}
-	if err := lifecycle.writable(); err != nil {
 		return Fact{}, err
 	}
 	if lifecycle.Gmem() {
@@ -574,7 +568,7 @@ func (s *Store) listFacts(ctx context.Context, scope Scope, contextID string) ([
 	if _, err := getContextTx(ctx, tx, tenant, owner, contextID); err != nil {
 		return nil, err
 	}
-	lifecycle, err := readFactPhase(ctx, tx, tenant, owner, contextID)
+	lifecycle, err := s.checkPhase(ctx, tx, scope, contextID, false)
 	if err != nil {
 		return nil, err
 	}

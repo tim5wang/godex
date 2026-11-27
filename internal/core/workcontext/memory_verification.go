@@ -466,7 +466,7 @@ func (s *Store) memoryVerificationHistory(ctx context.Context, scope Scope, id, 
 	}
 	defer tx.Rollback()
 	var pending []MemoryVerificationRecord
-	lifecycle, err := readFactPhase(ctx, tx, tenant, owner, id)
+	lifecycle, err := s.checkPhase(ctx, tx, scope, id, false)
 	if err != nil {
 		return nil, err
 	}

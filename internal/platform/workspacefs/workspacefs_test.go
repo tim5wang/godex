@@ -1,11 +1,13 @@
 package workspacefs
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWorkspaceFSRejectsTraversalAndExternalSymlink(t *testing.T) {
@@ -56,6 +58,38 @@ func TestWorkspaceFSAllowsNormalWorkspaceFiles(t *testing.T) {
 	}
 	if abs != filepath.Join(workspace, "notes", "todo.txt") {
 		t.Fatalf("unexpected absolute path %q", abs)
+	}
+}
+
+func TestOpenWorkspaceRootBoundedReturnsTimeout(t *testing.T) {
+	started := time.Now()
+	root, err := openWorkspaceRootBounded(t.TempDir(), 20*time.Millisecond, func(string) error {
+		time.Sleep(250 * time.Millisecond)
+		return nil
+	}, os.OpenRoot)
+	if root != nil {
+		_ = root.Close()
+		t.Fatal("timed-out open returned a root")
+	}
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected timeout error, got %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 150*time.Millisecond {
+		t.Fatalf("open did not return promptly: %s", elapsed)
+	}
+}
+
+func TestOpenWorkspaceRootBoundedReturnsProbeError(t *testing.T) {
+	want := os.ErrPermission
+	root, err := openWorkspaceRootBounded(t.TempDir(), time.Second, func(string) error {
+		return want
+	}, os.OpenRoot)
+	if root != nil {
+		_ = root.Close()
+		t.Fatal("failed probe returned a root")
+	}
+	if !errors.Is(err, want) {
+		t.Fatalf("probe error = %v, want %v", err, want)
 	}
 }
 

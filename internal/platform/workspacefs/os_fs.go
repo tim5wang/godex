@@ -1,6 +1,7 @@
 package workspacefs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -8,7 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
+
+const workspaceProbeTimeout = 2 * time.Second
 
 // osFS is the local-OS backed FS using os.Root for sandboxing.
 type osFS struct {
@@ -26,7 +30,12 @@ func newOSFS(workspace string, allowlist []string) (FS, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(abs)
+	root, err := openWorkspaceRootBounded(
+		abs,
+		workspaceProbeTimeout,
+		probeWorkspaceDirectory,
+		os.OpenRoot,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("open workspace root %s: %w", abs, err)
 	}
@@ -36,6 +45,63 @@ func newOSFS(workspace string, allowlist []string) (FS, error) {
 		return nil, err
 	}
 	return &osFS{dir: filepath.Clean(abs), root: root, allowlist: allow}, nil
+}
+
+// openWorkspaceRootBounded turns an uninterruptible filesystem open into a
+// bounded readiness check. On macOS, opening a stalled directory through
+// os.OpenRoot can block in getcwd/kernel I/O indefinitely. A readdir probe
+// proves the directory is responsive before the root handle is opened.
+//
+// Empty directories are valid. A directory with entries must yield its first
+// entry before the deadline; a stalled call is abandoned and the caller receives
+// an explicit workspace-unavailable error instead of hanging the session load.
+func probeWorkspaceDirectory(dir string) error {
+	file, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = file.Readdirnames(1)
+	if err == io.EOF {
+		return nil
+	}
+	return err
+}
+
+func openWorkspaceRootBounded(
+	dir string,
+	timeout time.Duration,
+	probe func(string) error,
+	open func(string) (*os.Root, error),
+) (*os.Root, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	type result struct {
+		root *os.Root
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		if err := probe(dir); err != nil {
+			done <- result{err: err}
+			return
+		}
+		root, err := open(dir)
+		select {
+		case done <- result{root: root, err: err}:
+		case <-ctx.Done():
+			if root != nil {
+				_ = root.Close()
+			}
+		}
+	}()
+
+	select {
+	case opened := <-done:
+		return opened.root, opened.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("workspace root probe timed out after %s", timeout)
+	}
 }
 
 func (f *osFS) Close() error {

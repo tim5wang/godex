@@ -644,7 +644,6 @@ func RenderLaunchdPlist(opts InstallOptions) ([]byte, error) {
 		Version:              "1.0",
 		Label:                label,
 		ProgramArguments:     []string{opts.BinaryPath, "serve", "--addr", opts.Addr},
-		WorkingDirectory:     opts.WorkingDir,
 		RunAtLoad:            true,
 		KeepAlive:            true,
 		EnvironmentVariables: env,
@@ -664,7 +663,6 @@ type launchdPlist struct {
 	Version              string
 	Label                string
 	ProgramArguments     []string
-	WorkingDirectory     string
 	RunAtLoad            bool
 	KeepAlive            bool
 	EnvironmentVariables map[string]string
@@ -676,7 +674,10 @@ func writeLaunchdDict(buf *bytes.Buffer, plist launchdPlist) {
 	buf.WriteString("<dict>\n")
 	writeKeyString(buf, "Label", plist.Label)
 	writeKeyArray(buf, "ProgramArguments", plist.ProgramArguments)
-	writeKeyString(buf, "WorkingDirectory", plist.WorkingDirectory)
+	// GODEX_PROJECT_DIR carries the workspace identity. A separate
+	// WorkingDirectory makes launchd resolve getcwd() during process startup;
+	// on macOS that has blocked indefinitely when the checkout filesystem was
+	// busy. Keeping the cwd unset starts in "/" and avoids that pre-Go hang.
 	writeKeyDict(buf, "EnvironmentVariables", plist.EnvironmentVariables)
 	writeKeyBool(buf, "RunAtLoad", plist.RunAtLoad)
 	writeKeyBool(buf, "KeepAlive", plist.KeepAlive)

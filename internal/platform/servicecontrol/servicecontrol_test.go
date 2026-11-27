@@ -199,6 +199,9 @@ func TestRenderLaunchdPlistCarriesRuntimeEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render launchd plist: %v", err)
 	}
+	if bytes.Contains(plist, []byte("<key>WorkingDirectory</key>")) {
+		t.Fatalf("launchd plist must not set WorkingDirectory:\n%s", string(plist))
+	}
 	for _, want := range []string{
 		"<string>" + opts.BinaryPath + "</string>",
 		"<string>serve</string>",

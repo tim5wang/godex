@@ -796,11 +796,16 @@ storage:
   session_checkpoint_keep_latest: 20
   session_checkpoint_ttl_hours: 168
   session_checkpoint_auto_prune: true
-  session_backend: json        # json | sqlite
+  session_backend: sqlite      # sqlite (default) | legacy json
   sqlite_path: ""              # 默认 <state_dir>/session-store.sqlite
 ```
 
-Session 存储：JSON（`~/.godex/sessions/`）始终作为主存储写入；`storage.session_backend: sqlite` 会额外维护 SQLite 镜像（`session-store.sqlite`，`ListSessions` 合并两者）。`godex doctor storage` 会报告当前 backend 与健康状态。
+Session 存储：默认且推荐的在线存储是 `<state_dir>/session-store.sqlite`。历史
+JSON 目录可通过 `godex migrate sessions --from <sessions-dir> --to <sqlite>
+--report <json>` 一次性导入；导入按会话核对源/目标摘要，可安全重跑。迁移完成后
+应归档原 JSON 目录，生产在线路径不会回退读取它。`storage.session_backend:
+json` 仅用于历史工具或显式迁移验证。`godex doctor storage` 会报告当前 backend 与
+健康状态。
 
 ## Memory / History
 

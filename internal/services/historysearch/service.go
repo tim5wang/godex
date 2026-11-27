@@ -12,15 +12,27 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
+	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/domain/automation"
 	"github.com/tim5wang/godex/internal/domain/history"
+	"github.com/tim5wang/godex/internal/sessionstore"
 )
 
 type Service struct {
 	sessionsDir    string
 	transcriptsDir string
+	store          sessionstore.Store
+}
+
+func (s *Service) Close() error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	if closer, ok := s.store.(*sessionstore.SQLiteStore); ok {
+		return closer.Close()
+	}
+	return nil
 }
 
 type boundRuntime struct {
@@ -66,7 +78,23 @@ func NewService(cfg *config.Config) *Service {
 	return &Service{
 		sessionsDir:    strings.TrimSpace(cfg.SessionsDir),
 		transcriptsDir: strings.TrimSpace(cfg.TranscriptsDir),
+		store:          historySessionStore(cfg),
 	}
+}
+
+func historySessionStore(cfg *config.Config) sessionstore.Store {
+	if strings.TrimSpace(cfg.StateDir) == "" {
+		return nil
+	}
+	path := strings.TrimSpace(cfg.Storage.SQLitePath)
+	if path == "" {
+		path = filepath.Join(cfg.StateDir, "session-store.sqlite")
+	}
+	store, err := sessionstore.NewSQLiteStore(path)
+	if err != nil {
+		return nil
+	}
+	return store
 }
 
 func (s *Service) Bind(current history.Current) history.Runtime {
@@ -199,7 +227,26 @@ func (s *Service) sessionArchiveEntries(ctx context.Context, current history.Cur
 func (s *Service) allArchiveEntries(ctx context.Context) ([]searchableEntry, error) {
 	entries := make([]searchableEntry, 0)
 	transcriptOwners := make(map[string]transcriptOwner)
-	if strings.TrimSpace(s.sessionsDir) != "" {
+	if s.store != nil {
+		ids, err := s.store.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, sessionID := range ids {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			state, manifest, err := s.readSessionFiles(sessionID)
+			if err != nil {
+				continue
+			}
+			title, timestamp, refs := sessionArchiveMetadata(state, manifest, time.Time{})
+			entries = append(entries, visibleEntries("session_state", sessionID, title, timestamp, state.Messages)...)
+			for _, ref := range refs {
+				transcriptOwners[ref] = transcriptOwner{sessionID: sessionID, title: title}
+			}
+		}
+	} else if strings.TrimSpace(s.sessionsDir) != "" {
 		dirs, err := os.ReadDir(s.sessionsDir)
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
@@ -310,8 +357,32 @@ func sessionArchiveMetadata(state *storedSessionState, manifest *storedManifest,
 }
 
 func (s *Service) readSessionFiles(sessionID string) (*storedSessionState, *storedManifest, error) {
-	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(s.sessionsDir) == "" {
+	if strings.TrimSpace(sessionID) == "" {
 		return &storedSessionState{}, nil, nil
+	}
+	if s.store != nil {
+		data, ok, err := s.store.Load(context.Background(), sessionID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !ok {
+			return &storedSessionState{}, nil, nil
+		}
+		state := &storedSessionState{}
+		var manifest *storedManifest
+		if len(data.State) > 0 {
+			if err := json.Unmarshal(data.State, state); err != nil {
+				return nil, nil, err
+			}
+		}
+		if len(data.Manifest) > 0 {
+			decoded := &storedManifest{}
+			if err := json.Unmarshal(data.Manifest, decoded); err != nil {
+				return nil, nil, err
+			}
+			manifest = decoded
+		}
+		return state, manifest, nil
 	}
 	dir := filepath.Join(s.sessionsDir, sessionID)
 	stateData, stateErr := os.ReadFile(filepath.Join(dir, "state.json"))

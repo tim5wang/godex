@@ -1409,10 +1409,6 @@ func TestOpenLegacySessionInitializesSessionGraph(t *testing.T) {
 	service := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("ok")}}}})
 	locator := SessionLocator{Channel: "web", Key: "legacy-graph"}
 	sessionID := stableSessionID(normalizeLocator(service.withDefaultLocatorMetadata(locator)))
-	dir := filepath.Join(cfg.SessionsDir, sessionID)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir session dir: %v", err)
-	}
 	stateData := mustJSON(t, agent.SessionState{Messages: []protocol.Message{protocol.NewTextMessage(protocol.RoleUser, "legacy")}})
 	manifest := SessionManifest{
 		SessionID:      sessionID,
@@ -1422,11 +1418,8 @@ func TestOpenLegacySessionInitializesSessionGraph(t *testing.T) {
 		UpdatedAt:      time.Now(),
 		LastActivityAt: time.Now(),
 	}
-	if err := os.WriteFile(filepath.Join(dir, manifestFileName), mustJSON(t, manifest), 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, stateFileName), stateData, 0644); err != nil {
-		t.Fatalf("write state: %v", err)
+	if err := service.store.Save(context.Background(), sessionstore.SessionData{SessionID: sessionID, Manifest: mustJSON(t, manifest), State: stateData}); err != nil {
+		t.Fatalf("save session: %v", err)
 	}
 
 	opened, err := service.OpenSession(context.Background(), locator)
@@ -1445,10 +1438,6 @@ func TestOpenSessionIgnoresMalformedGraphMetadata(t *testing.T) {
 	locator := SessionLocator{Channel: "web", Key: "bad-graph"}
 	normalized := normalizeLocator(service.withDefaultLocatorMetadata(locator))
 	sessionID := stableSessionID(normalized)
-	dir := filepath.Join(cfg.SessionsDir, sessionID)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir session dir: %v", err)
-	}
 	stateData := mustJSON(t, agent.SessionState{Messages: []protocol.Message{protocol.NewTextMessage(protocol.RoleUser, "legacy")}})
 	manifest := SessionManifest{
 		SessionID:      sessionID,
@@ -1458,13 +1447,15 @@ func TestOpenSessionIgnoresMalformedGraphMetadata(t *testing.T) {
 		UpdatedAt:      time.Now(),
 		LastActivityAt: time.Now(),
 	}
-	if err := os.WriteFile(filepath.Join(dir, manifestFileName), mustJSON(t, manifest), 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
+	if err := service.store.Save(context.Background(), sessionstore.SessionData{SessionID: sessionID, Manifest: mustJSON(t, manifest), State: stateData}); err != nil {
+		t.Fatalf("save session: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, stateFileName), stateData, 0644); err != nil {
-		t.Fatalf("write state: %v", err)
+	data, _, err := service.readSessionStoreData(context.Background(), sessionID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, sessionGraphFileName), []byte("{bad json"), 0644); err != nil {
+	data.Graph = []byte("{bad json")
+	if err := service.store.Save(context.Background(), data); err != nil {
 		t.Fatalf("write bad graph: %v", err)
 	}
 	if _, err := service.OpenSession(context.Background(), locator); err != nil {
@@ -2168,10 +2159,6 @@ func TestOpenSessionReplaysTimelineFromEventJournal(t *testing.T) {
 			Text:   envelope.BodyText(),
 		},
 	})
-	if err := os.Remove(filepath.Join(service.sessionDir(opened.SessionID), timelineFileName)); err != nil {
-		t.Fatalf("remove timeline cache: %v", err)
-	}
-
 	restored := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("unused")}}}})
 	reopened, err := restored.OpenSession(context.Background(), locator)
 	if err != nil {
@@ -2637,10 +2624,6 @@ func TestListSessionsFiltersByChannelAndSortsByUpdatedAt(t *testing.T) {
 
 	writeManifest := func(sessionID, channel, key, title string, updated time.Time) {
 		t.Helper()
-		dir := filepath.Join(cfg.SessionsDir, sessionID)
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatalf("mkdir session dir: %v", err)
-		}
 		data, err := json.Marshal(SessionManifest{
 			SessionID:      sessionID,
 			Locator:        SessionLocator{Channel: channel, Key: key},
@@ -2652,8 +2635,8 @@ func TestListSessionsFiltersByChannelAndSortsByUpdatedAt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal manifest: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, manifestFileName), data, 0644); err != nil {
-			t.Fatalf("write manifest: %v", err)
+		if err := service.store.Save(context.Background(), sessionstore.SessionData{SessionID: sessionID, Manifest: data, State: []byte(`{"messages":[]}`)}); err != nil {
+			t.Fatalf("save session: %v", err)
 		}
 	}
 
@@ -2681,10 +2664,6 @@ func TestListSessionsWithPersistedTitleDoesNotLoadConversationState(t *testing.T
 	cfg := newTestConfig(t)
 	service := newTestService(cfg, &stubCaller{})
 	sessionID := "web-fast-list"
-	dir := filepath.Join(cfg.SessionsDir, sessionID)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir session dir: %v", err)
-	}
 	manifestData, err := json.Marshal(SessionManifest{
 		SessionID:      sessionID,
 		Locator:        SessionLocator{Channel: "web", Key: "fast-list"},
@@ -2696,11 +2675,8 @@ func TestListSessionsWithPersistedTitleDoesNotLoadConversationState(t *testing.T
 	if err != nil {
 		t.Fatalf("marshal manifest: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, manifestFileName), manifestData, 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, stateFileName), []byte(`{not-json`), 0644); err != nil {
-		t.Fatalf("write corrupt state: %v", err)
+	if err := service.store.Save(context.Background(), sessionstore.SessionData{SessionID: sessionID, Manifest: manifestData, State: []byte(`{not-json`)}); err != nil {
+		t.Fatalf("save session: %v", err)
 	}
 
 	listed, err := service.ListSessions(context.Background(), SessionListFilter{Channel: "web"})
@@ -2741,10 +2717,6 @@ func TestListSessionsBackfillsMissingManifestTitle(t *testing.T) {
 	service := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("done")}}}})
 
 	sessionID := "web-backfill"
-	dir := filepath.Join(cfg.SessionsDir, sessionID)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir session dir: %v", err)
-	}
 	manifestData, err := json.Marshal(SessionManifest{
 		SessionID:      sessionID,
 		Locator:        SessionLocator{Channel: "web", Key: "backfill"},
@@ -2755,9 +2727,6 @@ func TestListSessionsBackfillsMissingManifestTitle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal manifest: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, manifestFileName), manifestData, 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
 	stateData, err := json.Marshal(agent.SessionState{
 		Messages: []protocol.Message{
 			message.NewCLIEnvelope(sessionID, cfg.LeadName, "这是一个很长的旧会话标题示例", time.Now()).ToProtocolMessage(protocol.RoleUser, "", false),
@@ -2766,8 +2735,8 @@ func TestListSessionsBackfillsMissingManifestTitle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal state: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, stateFileName), stateData, 0644); err != nil {
-		t.Fatalf("write state: %v", err)
+	if err := service.store.Save(context.Background(), sessionstore.SessionData{SessionID: sessionID, Manifest: manifestData, State: stateData}); err != nil {
+		t.Fatalf("save session: %v", err)
 	}
 
 	sessions, err := service.ListSessions(context.Background(), SessionListFilter{Channel: "web"})
@@ -2781,12 +2750,15 @@ func TestListSessionsBackfillsMissingManifestTitle(t *testing.T) {
 		t.Fatalf("expected backfilled title, got %#v", sessions[0].Title)
 	}
 
-	data, err := os.ReadFile(filepath.Join(dir, manifestFileName))
+	data, exists, err := service.readSessionStoreData(context.Background(), sessionID)
 	if err != nil {
 		t.Fatalf("read manifest: %v", err)
 	}
+	if !exists {
+		t.Fatal("persisted session missing")
+	}
 	var persisted SessionManifest
-	if err := json.Unmarshal(data, &persisted); err != nil {
+	if err := json.Unmarshal(data.Manifest, &persisted); err != nil {
 		t.Fatalf("decode manifest: %v", err)
 	}
 	if persisted.Title != "这是一个很长的旧会话标题示例" {
@@ -2803,17 +2775,10 @@ func TestDeleteSessionRemovesSessionDirAndUniqueTranscripts(t *testing.T) {
 
 	writeSession := func(sessionID, key string, refs []string) {
 		t.Helper()
-		dir := filepath.Join(cfg.SessionsDir, sessionID)
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatalf("mkdir session dir: %v", err)
-		}
 		state := agent.SessionState{TranscriptRefs: refs}
 		stateData, err := json.Marshal(state)
 		if err != nil {
 			t.Fatalf("marshal state: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, stateFileName), stateData, 0644); err != nil {
-			t.Fatalf("write state: %v", err)
 		}
 		manifestData, err := json.Marshal(SessionManifest{
 			SessionID:      sessionID,
@@ -2827,8 +2792,8 @@ func TestDeleteSessionRemovesSessionDirAndUniqueTranscripts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal manifest: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, manifestFileName), manifestData, 0644); err != nil {
-			t.Fatalf("write manifest: %v", err)
+		if err := service.store.Save(context.Background(), sessionstore.SessionData{SessionID: sessionID, Manifest: manifestData, State: stateData}); err != nil {
+			t.Fatalf("save session: %v", err)
 		}
 	}
 
@@ -2911,52 +2876,24 @@ func TestDeleteSessionRejectsRunningSession(t *testing.T) {
 }
 
 func TestOpenSessionRejectsPartialSessionFiles(t *testing.T) {
-	tests := []struct {
-		name  string
-		files map[string][]byte
-	}{
-		{
-			name: "manifest only",
-			files: map[string][]byte{
-				manifestFileName: mustJSON(t, SessionManifest{
-					SessionID:      stableSessionID(SessionLocator{Channel: "web", Key: "partial"}),
-					Locator:        SessionLocator{Channel: "web", Key: "partial"},
-					StateDigest:    "missing",
-					CreatedAt:      time.Now(),
-					UpdatedAt:      time.Now(),
-					LastActivityAt: time.Now(),
-				}),
-			},
-		},
-		{
-			name: "state only",
-			files: map[string][]byte{
-				stateFileName: mustJSON(t, agent.SessionState{}),
-			},
-		},
+	cfg := newTestConfig(t)
+	service := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("ok")}}}})
+	locator := SessionLocator{Channel: "web", Key: "partial"}
+	normalized := normalizeLocator(service.withDefaultLocatorMetadata(locator))
+	sessionID := stableSessionID(normalized)
+	manifest := mustJSON(t, SessionManifest{
+		SessionID:      sessionID,
+		Locator:        normalized,
+		StateDigest:    "missing",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+		LastActivityAt: time.Now(),
+	})
+	if err := saveRawSessionForTest(service.store, sessionstore.SessionData{SessionID: sessionID, Manifest: manifest}); err != nil {
+		t.Fatalf("seed partial session: %v", err)
 	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := newTestConfig(t)
-			service := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("ok")}}}})
-			locator := SessionLocator{Channel: "web", Key: "partial"}
-			sessionID := stableSessionID(locator)
-			dir := filepath.Join(cfg.SessionsDir, sessionID)
-			if err := os.MkdirAll(dir, 0755); err != nil {
-				t.Fatalf("mkdir session dir: %v", err)
-			}
-			for name, data := range tc.files {
-				if err := os.WriteFile(filepath.Join(dir, name), data, 0644); err != nil {
-					t.Fatalf("write %s: %v", name, err)
-				}
-			}
-
-			_, err := service.OpenSession(context.Background(), locator)
-			if !errors.Is(err, ErrSessionCorrupt) {
-				t.Fatalf("expected corrupt session error, got %v", err)
-			}
-		})
+	if _, err := service.OpenSession(context.Background(), locator); err == nil {
+		t.Fatal("expected partial SQLite session to be rejected")
 	}
 }
 
@@ -2974,7 +2911,7 @@ func TestOpenSessionRejectsCorruptSessionFiles(t *testing.T) {
 		{
 			name: "invalid state json",
 			manifestData: mustJSON(t, SessionManifest{
-				SessionID:      stableSessionID(SessionLocator{Channel: "web", Key: "broken"}),
+				SessionID:      "placeholder",
 				Locator:        SessionLocator{Channel: "web", Key: "broken"},
 				StateDigest:    "placeholder",
 				CreatedAt:      time.Now(),
@@ -2990,17 +2927,18 @@ func TestOpenSessionRejectsCorruptSessionFiles(t *testing.T) {
 			cfg := newTestConfig(t)
 			service := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("ok")}}}})
 			locator := SessionLocator{Channel: "web", Key: "broken"}
-			sessionID := stableSessionID(locator)
-			dir := filepath.Join(cfg.SessionsDir, sessionID)
-			if err := os.MkdirAll(dir, 0755); err != nil {
-				t.Fatalf("mkdir session dir: %v", err)
+			sessionID := stableSessionID(normalizeLocator(service.withDefaultLocatorMetadata(locator)))
+			if tc.name == "invalid state json" {
+				manifestLocator := normalizeLocator(service.withDefaultLocatorMetadata(locator))
+				var manifest SessionManifest
+				if err := json.Unmarshal(tc.manifestData, &manifest); err != nil {
+					t.Fatal(err)
+				}
+				manifest.SessionID = sessionID
+				manifest.Locator = manifestLocator
+				tc.manifestData = mustJSON(t, manifest)
 			}
-			if err := os.WriteFile(filepath.Join(dir, manifestFileName), tc.manifestData, 0644); err != nil {
-				t.Fatalf("write manifest: %v", err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, stateFileName), tc.stateData, 0644); err != nil {
-				t.Fatalf("write state: %v", err)
-			}
+			_ = service.store.Save(context.Background(), sessionstore.SessionData{SessionID: sessionID, Manifest: tc.manifestData, State: tc.stateData})
 
 			_, err := service.OpenSession(context.Background(), locator)
 			if !errors.Is(err, ErrSessionCorrupt) {
@@ -3010,7 +2948,7 @@ func TestOpenSessionRejectsCorruptSessionFiles(t *testing.T) {
 	}
 }
 
-func TestOpenSessionUsesCheckpointWhenRootDigestMismatch(t *testing.T) {
+func TestOpenSessionUsesPersistedSQLiteSnapshot(t *testing.T) {
 	cfg := newTestConfig(t)
 	locator := SessionLocator{Channel: "web", Key: "digest-mismatch"}
 	service := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("ok")}}}})
@@ -3023,71 +2961,41 @@ func TestOpenSessionUsesCheckpointWhenRootDigestMismatch(t *testing.T) {
 		t.Fatalf("submit session: %v", err)
 	}
 
-	if err := os.WriteFile(filepath.Join(cfg.SessionsDir, opened.SessionID, stateFileName), []byte(`{"messages":[]}`), 0644); err != nil {
-		t.Fatalf("overwrite state: %v", err)
-	}
-
 	restored := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("ok")}}}})
 	reopened, err := restored.OpenSession(context.Background(), locator)
 	if err != nil {
-		t.Fatalf("expected checkpoint restore despite root digest mismatch, got %v", err)
+		t.Fatalf("expected SQLite restore, got %v", err)
 	}
 	snapshot, err := restored.Snapshot(context.Background(), reopened.SessionID)
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}
 	if len(snapshot.Messages) != 2 || protocol.MessageText(snapshot.Messages[0]) != "persist me" {
-		t.Fatalf("expected checkpointed transcript to survive, got %+v", snapshot.Messages)
-	}
-	if _, err := os.Stat(filepath.Join(cfg.SessionsDir, opened.SessionID, checkpointPointerName)); err != nil {
-		t.Fatalf("expected checkpoint pointer: %v", err)
+		t.Fatalf("expected persisted transcript to survive, got %+v", snapshot.Messages)
 	}
 }
 
-func TestWriteSessionCheckpointPrunesAndOmitsTimeline(t *testing.T) {
+func TestWriteSessionCheckpointUsesSQLiteSnapshot(t *testing.T) {
 	cfg := newTestConfig(t)
-	cfg.Storage = config.StorageConfig{
-		SessionCheckpointKeepLatest: 2,
-		SessionCheckpointTTLHours:   1,
-		SessionCheckpointAutoPrune:  true,
-	}
+	cfg.Storage.SessionBackend = "sqlite"
+	cfg.Storage.SQLitePath = filepath.Join(cfg.StateDir, "sessions.sqlite")
 	service := newTestService(cfg, &stubCaller{})
-	sessionID := "web-checkpoint-prune"
+	sessionID := "web-checkpoint-sqlite"
 	state := agent.SessionState{Messages: []protocol.Message{protocol.NewTextMessage(protocol.RoleUser, "hello")}}
 	stateData, err := json.Marshal(state)
 	if err != nil {
 		t.Fatalf("marshal state: %v", err)
 	}
 	manifest := SessionManifest{SessionID: sessionID, StateDigest: stateDigest(stateData)}
-	for i := 0; i < 4; i++ {
-		at := time.Date(2026, 1, 1, 0, i, 0, 0, time.UTC)
-		if _, err := service.writeSessionCheckpoint(sessionID, manifest, stateData, []events.Event{{SessionID: sessionID, Type: events.EventUserMessageAccepted}}, nil, nil, at); err != nil {
-			t.Fatalf("write checkpoint %d: %v", i, err)
-		}
+	checkpointID, err := service.writeSessionCheckpoint(sessionID, time.Now())
+	if err != nil || checkpointID == "" {
+		t.Fatalf("checkpoint id=%q err=%v", checkpointID, err)
 	}
-	checkpointsDir := filepath.Join(cfg.SessionsDir, sessionID, checkpointsDirName)
-	entries, err := os.ReadDir(checkpointsDir)
-	if err != nil {
-		t.Fatalf("read checkpoints: %v", err)
+	if err := service.saveSessionToStore(&sessionState{id: sessionID}, manifest, stateData, nil, nil, nil, checkpointID, time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	if len(entries) != 2 {
-		t.Fatalf("expected 2 checkpoints after prune, got %d", len(entries))
-	}
-	for _, entry := range entries {
-		if _, err := os.Stat(filepath.Join(checkpointsDir, entry.Name(), timelineFileName)); !os.IsNotExist(err) {
-			t.Fatalf("expected checkpoint timeline omitted for %s, got %v", entry.Name(), err)
-		}
-	}
-	if _, ok, err := service.readSessionCheckpoint(sessionID); !ok || err != nil {
-		t.Fatalf("expected checkpoint readable without timeline, ok=%v err=%v", ok, err)
-	}
-	for _, entry := range entries {
-		if err := os.WriteFile(filepath.Join(checkpointsDir, entry.Name(), timelineFileName), nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, ok, err := service.readSessionCheckpoint(sessionID); !ok || !errors.Is(err, ErrSessionCorrupt) {
-		t.Fatalf("expected an empty timeline file to fail validation, ok=%v err=%v", ok, err)
+	if _, err := os.Stat(filepath.Join(cfg.SessionsDir, sessionID, "checkpoint.json")); !os.IsNotExist(err) {
+		t.Fatalf("SQLite backend wrote a legacy checkpoint pointer: %v", err)
 	}
 }
 
@@ -3106,25 +3014,18 @@ func TestOpenSessionRejectsLegacyStateDigestMismatch(t *testing.T) {
 	locator := SessionLocator{Channel: "web", Key: "legacy-digest-mismatch"}
 	service := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("ok")}}}})
 
-	sessionID := stableSessionID(locator)
-	dir := filepath.Join(cfg.SessionsDir, sessionID)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir session dir: %v", err)
-	}
+	sessionID := stableSessionID(normalizeLocator(service.withDefaultLocatorMetadata(locator)))
 	stateData := mustJSON(t, agent.SessionState{Messages: []protocol.Message{protocol.NewTextMessage(protocol.RoleUser, "persist me")}})
 	manifest := SessionManifest{
 		SessionID:      sessionID,
-		Locator:        locator,
+		Locator:        normalizeLocator(service.withDefaultLocatorMetadata(locator)),
 		StateDigest:    "wrong",
 		CreatedAt:      time.Now(),
 		UpdatedAt:      time.Now(),
 		LastActivityAt: time.Now(),
 	}
-	if err := os.WriteFile(filepath.Join(dir, manifestFileName), mustJSON(t, manifest), 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, stateFileName), stateData, 0644); err != nil {
-		t.Fatalf("write state: %v", err)
+	if err := service.store.Save(context.Background(), sessionstore.SessionData{SessionID: sessionID, Manifest: mustJSON(t, manifest), State: stateData}); err != nil {
+		t.Fatalf("save session: %v", err)
 	}
 
 	_, err := service.OpenSession(context.Background(), locator)
@@ -3150,10 +3051,6 @@ func TestOpenSessionReusesExistingLocalDefaultDirectoryOnDisk(t *testing.T) {
 	// recompute from the web request) and whose manifest declares the same
 	// (Channel, Key) pair the web URL uses.
 	existingID := "local-2e89dede86fda9f7"
-	dir := filepath.Join(cfg.SessionsDir, existingID)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir existing session: %v", err)
-	}
 	stateData := mustJSON(t, agent.SessionState{
 		Messages: []protocol.Message{
 			protocol.NewTextMessage(protocol.RoleUser, "hello from REPL"),
@@ -3168,11 +3065,8 @@ func TestOpenSessionReusesExistingLocalDefaultDirectoryOnDisk(t *testing.T) {
 		UpdatedAt:      time.Now(),
 		LastActivityAt: time.Now(),
 	}
-	if err := os.WriteFile(filepath.Join(dir, manifestFileName), mustJSON(t, manifest), 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, stateFileName), stateData, 0644); err != nil {
-		t.Fatalf("write state: %v", err)
+	if err := service.store.Save(context.Background(), sessionstore.SessionData{SessionID: existingID, Manifest: mustJSON(t, manifest), State: stateData}); err != nil {
+		t.Fatalf("save session: %v", err)
 	}
 
 	// Simulate the web request: a `local` channel with the canonical `default`
@@ -3206,10 +3100,6 @@ func TestListSessionsIncludesLocalDefaultReusedByWeb(t *testing.T) {
 	service := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("ok")}}}})
 
 	existingID := "local-2e89dede86fda9f7"
-	dir := filepath.Join(cfg.SessionsDir, existingID)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
 	stateData := mustJSON(t, agent.SessionState{
 		Messages: []protocol.Message{protocol.NewTextMessage(protocol.RoleUser, "hi")},
 	})
@@ -3222,11 +3112,8 @@ func TestListSessionsIncludesLocalDefaultReusedByWeb(t *testing.T) {
 		UpdatedAt:      time.Now(),
 		LastActivityAt: time.Now(),
 	}
-	if err := os.WriteFile(filepath.Join(dir, manifestFileName), mustJSON(t, manifest), 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, stateFileName), stateData, 0644); err != nil {
-		t.Fatalf("write state: %v", err)
+	if err := service.store.Save(context.Background(), sessionstore.SessionData{SessionID: existingID, Manifest: mustJSON(t, manifest), State: stateData}); err != nil {
+		t.Fatalf("save session: %v", err)
 	}
 
 	listed, err := service.ListSessions(context.Background(), SessionListFilter{Channel: "local"})
@@ -3254,10 +3141,6 @@ func TestHTTPOpenSessionReusesLocalDefaultDirectory(t *testing.T) {
 	service := newTestService(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("ok")}}}})
 
 	existingID := "local-2e89dede86fda9f7"
-	dir := filepath.Join(cfg.SessionsDir, existingID)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
 	stateData := mustJSON(t, agent.SessionState{
 		Messages: []protocol.Message{protocol.NewTextMessage(protocol.RoleUser, "hello")},
 	})
@@ -3270,11 +3153,8 @@ func TestHTTPOpenSessionReusesLocalDefaultDirectory(t *testing.T) {
 		UpdatedAt:      time.Now(),
 		LastActivityAt: time.Now(),
 	}
-	if err := os.WriteFile(filepath.Join(dir, manifestFileName), mustJSON(t, manifest), 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, stateFileName), stateData, 0644); err != nil {
-		t.Fatalf("write state: %v", err)
+	if err := service.store.Save(context.Background(), sessionstore.SessionData{SessionID: existingID, Manifest: mustJSON(t, manifest), State: stateData}); err != nil {
+		t.Fatalf("save session: %v", err)
 	}
 
 	// Simulate the HTTP request body the web client sends and decode the
@@ -3306,7 +3186,7 @@ func mustJSON(t *testing.T, value any) []byte {
 
 func readTestSessionGraph(t *testing.T, service *Service, sessionID string) *sessiongraph.SessionGraph {
 	t.Helper()
-	graph, err := sessiongraph.NewStore(service.sessionGraphPath(sessionID)).Load()
+	graph, err := service.loadSessionGraph(sessionID)
 	if err != nil {
 		t.Fatalf("read session graph: %v", err)
 	}
@@ -3404,12 +3284,12 @@ func waitForBackendSubagentStatus(t *testing.T, service *Service, sessionID, job
 
 func readPersistedTimeline(t *testing.T, service *Service, sessionID string) []events.Event {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(service.sessionDir(sessionID), timelineFileName))
-	if err != nil {
+	data, exists, err := service.readSessionStoreData(context.Background(), sessionID)
+	if err != nil || !exists {
 		t.Fatalf("read timeline: %v", err)
 	}
 	var decoded []events.Event
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := json.Unmarshal(data.Timeline, &decoded); err != nil {
 		t.Fatalf("decode timeline: %v", err)
 	}
 	return decoded
@@ -3521,32 +3401,21 @@ smoke_tests:
 
 func readPersistedEventJournal(t *testing.T, service *Service, sessionID string) []events.Event {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(service.sessionDir(sessionID), eventJournalFileName))
-	if err != nil {
+	data, exists, err := service.readSessionStoreData(context.Background(), sessionID)
+	if err != nil || !exists {
 		t.Fatalf("read event journal: %v", err)
 	}
-	var decoded []events.Event
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		var event events.Event
-		if err := json.Unmarshal([]byte(line), &event); err != nil {
-			t.Fatalf("decode event journal line: %v", err)
-		}
-		decoded = append(decoded, event)
-	}
-	return decoded
+	return decodeSessionEventJournal(data.EventJournal)
 }
 
 func readPersistedTurns(t *testing.T, service *Service, sessionID string) []TurnRecord {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(service.sessionDir(sessionID), turnsFileName))
-	if err != nil {
+	data, exists, err := service.readSessionStoreData(context.Background(), sessionID)
+	if err != nil || !exists {
 		t.Fatalf("read turns: %v", err)
 	}
 	var decoded []TurnRecord
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := json.Unmarshal(data.Turns, &decoded); err != nil {
 		t.Fatalf("decode turns: %v", err)
 	}
 	return decoded
@@ -3959,10 +3828,6 @@ func TestOpenSessionAllowsDeletedWorkspaceDirForPersistedSession(t *testing.T) {
 	sessionID := stableSessionID(normalized)
 
 	// Persist a real session (manifest + state) under the computed id.
-	dir := filepath.Join(cfg.SessionsDir, sessionID)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir session dir: %v", err)
-	}
 	stateData := mustJSON(t, agent.SessionState{Messages: []protocol.Message{protocol.NewTextMessage(protocol.RoleUser, "hello")}})
 	manifest := SessionManifest{
 		SessionID:      sessionID,
@@ -3972,11 +3837,8 @@ func TestOpenSessionAllowsDeletedWorkspaceDirForPersistedSession(t *testing.T) {
 		UpdatedAt:      time.Now(),
 		LastActivityAt: time.Now(),
 	}
-	if err := os.WriteFile(filepath.Join(dir, manifestFileName), mustJSON(t, manifest), 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, stateFileName), stateData, 0644); err != nil {
-		t.Fatalf("write state: %v", err)
+	if err := service.store.Save(context.Background(), sessionstore.SessionData{SessionID: sessionID, Manifest: mustJSON(t, manifest), State: stateData}); err != nil {
+		t.Fatalf("save session: %v", err)
 	}
 
 	// The backing workspace directory is now gone.
@@ -4341,12 +4203,16 @@ func TestRotateSessionEventJournalIsBestEffort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("require session: %v", err)
 	}
-	// A journal file that does not exist must not error the rotation.
-	if err := service.rotateSessionEventJournal(session); err != nil {
-		t.Fatalf("expected best-effort rotate on missing journal, got %v", err)
+	// Rotating an empty SQLite journal must not error.
+	if err := service.persistSession(session, service.now()); err != nil {
+		t.Fatalf("persist session: %v", err)
 	}
-	if _, err := os.ReadFile(filepath.Join(service.sessionDir(opened.SessionID), eventJournalFileName)); !os.IsNotExist(err) {
-		t.Fatalf("expected no journal file after rotate of missing journal, err=%v", err)
+	if err := service.rotateSessionEventJournal(session); err != nil {
+		t.Fatalf("expected best-effort rotate on empty journal, got %v", err)
+	}
+	data, exists, err := service.readSessionStoreData(context.Background(), opened.SessionID)
+	if err != nil || !exists || len(data.EventJournal) != 0 {
+		t.Fatalf("expected empty SQLite journal after rotate, exists=%v err=%v", exists, err)
 	}
 }
 

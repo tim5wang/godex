@@ -51,6 +51,15 @@ for (const [directory, text] of stdVendorNotices) {
 function moduleNotice(name, version, directory) {
   const text = noticeText(directory);
   if (text) return text;
+  if (
+    name === "github.com/tim5wang/agent-local-voice-engine" &&
+    version === "v0.0.0-20260909152619-71eb1897ab4e"
+  ) {
+    return readFileSync(
+      new URL("release-licenses/agent-local-voice-engine.txt", import.meta.url),
+      "utf8",
+    ).trim();
+  }
   if (name === "github.com/tim5wang/min-tui" && version === "v0.5.13") {
     return readFileSync(new URL("release-licenses/min-tui.txt", import.meta.url), "utf8").trim();
   }

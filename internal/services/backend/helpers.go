@@ -313,15 +313,19 @@ func (s *Service) collectTranscriptRefs(excludeSessionID string) map[string]stru
 	}
 	s.mu.Unlock()
 
-	entries, err := os.ReadDir(s.cfg.SessionsDir)
+	store := s.sqliteSessionStore()
+	if store == nil || s.storeErr != nil {
+		return refs
+	}
+	ids, err := store.List(context.Background())
 	if err != nil {
 		return refs
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == excludeSessionID {
+	for _, id := range ids {
+		if id == excludeSessionID {
 			continue
 		}
-		state, err := s.readSessionState(entry.Name())
+		state, err := s.readSessionState(id)
 		if err != nil {
 			continue
 		}

@@ -151,10 +151,12 @@ func normalizeMemoryStrategyKind(kind string) string {
 
 func normalizeSessionStorageBackend(backend string) string {
 	switch strings.ToLower(strings.TrimSpace(backend)) {
-	case "sqlite":
+	case "", "sqlite":
 		return "sqlite"
-	default:
+	case "json":
 		return "json"
+	default:
+		return "sqlite"
 	}
 }
 

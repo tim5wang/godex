@@ -723,7 +723,7 @@ Inbound MCP 初始应优先暴露低风险、可审计能力：
 实施说明：
 
 - 当前实现新增 `internal/sessionstore` blob-level store interface，包含 JSON backend、SQLite backend、diagnostics 以及单 session copy/import/export helper。
-- JSON/file backend 仍是默认；`storage.session_backend: sqlite` 或 `GODEX_STORAGE_SESSION_BACKEND=sqlite` 才启用 SQLite，默认 SQLite path 为 `StateDir/session-store.sqlite`，也可通过 `storage.sqlite_path`/`GODEX_STORAGE_SQLITE_PATH` 指定。
+- SQLite 是默认在线 backend，默认路径为 `StateDir/session-store.sqlite`，可通过 `storage.sqlite_path`/`GODEX_STORAGE_SQLITE_PATH` 指定。`godex migrate sessions` 先将历史 JSON sessions 幂等导入并逐会话核对摘要；确认后归档 JSON 目录，在线路径不再回退读取旧文件。
 - Backend 在 SQLite opt-in 时通过 session store 持久化和恢复 session manifest/state/timeline/turns/queue/event journal/graph/checkpoint，同时保留现有 entry/channel behavior。
 - Storage doctor 会报告 active session backend、path、schema version 和 health。
 - Phase 5 不实现 cloud/object storage、server database 或强制 JSON 到 SQLite 迁移。

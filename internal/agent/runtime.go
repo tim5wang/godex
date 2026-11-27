@@ -132,12 +132,16 @@ func (s *SharedDependencies) ApplyConfig(cfg *config.Config) {
 	s.mu.RLock()
 	cronService := s.deps.cron
 	heartbeatService := s.deps.heartbeat
+	historyService := s.deps.history
 	permissionManager := s.deps.permissions
 	sessionAdminService := s.deps.sessionAdmin
 	subagentJobs := s.deps.subagentJobs
 	cdpDialer := s.browserCDPDialer
 	browserViewNotifier := s.browserViewNotifier
 	s.mu.RUnlock()
+	if historyService != nil {
+		_ = historyService.Close()
+	}
 	deps := buildDependencies(cfg)
 	deps.cron = cronService
 	deps.heartbeat = heartbeatService

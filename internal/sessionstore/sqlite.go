@@ -82,6 +82,81 @@ func (s *SQLiteStore) LoadQueue(ctx context.Context, id string) (json.RawMessage
 	return raw(queue), err == nil, err
 }
 
+func (s *SQLiteStore) LoadEventJournal(ctx context.Context, id string) (json.RawMessage, bool, error) {
+	var journal []byte
+	err := s.db.QueryRowContext(ctx, `SELECT event_journal FROM sessions WHERE session_id = ?`, id).Scan(&journal)
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	return raw(journal), err == nil, err
+}
+
+func (s *SQLiteStore) AppendEventJournal(ctx context.Context, id string, batch []byte) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	result, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET event_journal = CAST(COALESCE(event_journal, X'') AS TEXT) || ? WHERE session_id = ?`,
+		batch, id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("session %q not found for journal append", id)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) RotateEventJournal(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET event_journal = NULL WHERE session_id = ?`, id)
+	return err
+}
+
+func (s *SQLiteStore) SaveManifest(ctx context.Context, id string, manifest json.RawMessage) error {
+	return s.updateColumn(ctx, id, `manifest = ?`, []byte(manifest))
+}
+
+func (s *SQLiteStore) SaveTimeline(ctx context.Context, id string, timeline json.RawMessage) error {
+	return s.updateColumn(ctx, id, `timeline = ?`, nullableBytes(timeline))
+}
+
+func (s *SQLiteStore) SaveTurns(ctx context.Context, id string, turns json.RawMessage) error {
+	return s.updateColumn(ctx, id, `turns = ?`, nullableBytes(turns))
+}
+
+func (s *SQLiteStore) SaveQueue(ctx context.Context, id string, queue json.RawMessage) error {
+	return s.updateColumn(ctx, id, `queue = ?`, nullableBytes(queue))
+}
+
+func (s *SQLiteStore) updateColumn(ctx context.Context, id, assignment string, value any) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE sessions SET `+assignment+` WHERE session_id = ?`, value, id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("session %q not found for update", id)
+	}
+	return nil
+}
+
+// LoadGraph selects only the session graph. Graph updates happen independently
+// of the conversation snapshot and must not require reading multi-megabyte
+// state and timeline columns.
+func (s *SQLiteStore) LoadGraph(ctx context.Context, id string) (json.RawMessage, bool, error) {
+	var graph []byte
+	err := s.db.QueryRowContext(ctx, `SELECT graph FROM sessions WHERE session_id = ?`, id).Scan(&graph)
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	return raw(graph), err == nil, err
+}
+
+// SaveGraph replaces only the graph column while preserving the rest of the
+// current row.
+func (s *SQLiteStore) SaveGraph(ctx context.Context, id string, graph json.RawMessage) error {
+	return s.updateColumn(ctx, id, `graph = ?`, nullableBytes(graph))
+}
+
 func (s *SQLiteStore) Load(ctx context.Context, id string) (SessionData, bool, error) {
 	row := s.db.QueryRowContext(ctx, `
 SELECT session_id, manifest, state, timeline, turns, queue, event_journal, graph,
@@ -136,6 +211,20 @@ FROM sessions WHERE session_id = ?`, id)
 	return data, true, nil
 }
 
+// SaveRawTestFixture stores malformed row data for tests. Production callers
+// use Save, which validates required blobs before writing.
+func (s *SQLiteStore) SaveRawTestFixture(ctx context.Context, id string, manifest, state []byte) error {
+	if len(manifest) == 0 {
+		manifest = []byte("{}")
+	}
+	if len(state) == 0 {
+		state = []byte("{}")
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions(session_id,manifest,state) VALUES(?,?,?)
+ON CONFLICT(session_id) DO UPDATE SET manifest=excluded.manifest,state=excluded.state`, id, manifest, state)
+	return err
+}
+
 func (s *SQLiteStore) Save(ctx context.Context, data SessionData) error {
 	if strings.TrimSpace(data.SessionID) == "" {
 		return fmt.Errorf("missing session id")
@@ -180,6 +269,60 @@ ON CONFLICT(session_id) DO UPDATE SET
   checkpoint_timeline = excluded.checkpoint_timeline,
   checkpoint_turns = excluded.checkpoint_turns,
   checkpoint_queue = excluded.checkpoint_queue`,
+		data.SessionID,
+		[]byte(data.Manifest),
+		[]byte(data.State),
+		nullableBytes(data.Timeline),
+		nullableBytes(data.Turns),
+		nullableBytes(data.Queue),
+		nullableBytes(data.EventJournal),
+		nullableBytes(data.Graph),
+		checkpointID,
+		cpPointer,
+		cpManifest,
+		cpState,
+		cpTimeline,
+		cpTurns,
+		cpQueue,
+	)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Ensure materializes a new session row without overwriting a row another
+// writer may already have populated.
+func (s *SQLiteStore) Ensure(ctx context.Context, data SessionData) error {
+	if strings.TrimSpace(data.SessionID) == "" {
+		return fmt.Errorf("missing session id")
+	}
+	if len(data.Manifest) == 0 || len(data.State) == 0 {
+		return fmt.Errorf("missing required manifest/state")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var checkpointID *string
+	var cpPointer, cpManifest, cpState, cpTimeline, cpTurns, cpQueue []byte
+	if data.Checkpoint != nil {
+		checkpointID = nullableString(data.Checkpoint.ID)
+		cpPointer = nullableBytes(data.Checkpoint.Pointer)
+		cpManifest = nullableBytes(data.Checkpoint.Manifest)
+		cpState = nullableBytes(data.Checkpoint.State)
+		cpTimeline = nullableBytes(data.Checkpoint.Timeline)
+		cpTurns = nullableBytes(data.Checkpoint.Turns)
+		cpQueue = nullableBytes(data.Checkpoint.Queue)
+	}
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO sessions (
+  session_id, manifest, state, timeline, turns, queue, event_journal, graph,
+  checkpoint_id, checkpoint_pointer, checkpoint_manifest, checkpoint_state,
+  checkpoint_timeline, checkpoint_turns, checkpoint_queue
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(session_id) DO NOTHING`,
 		data.SessionID,
 		[]byte(data.Manifest),
 		[]byte(data.State),

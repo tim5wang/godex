@@ -231,37 +231,28 @@ func (s *Service) reconcileAllArchiveSidecar(ctx context.Context, db *sql.DB) er
 	desired := make(map[string]struct{})
 	owners := make(map[string]transcriptOwner)
 
-	if strings.TrimSpace(s.sessionsDir) != "" {
+	if s.store != nil {
+		ids, err := s.store.List(ctx)
+		if err != nil {
+			return err
+		}
+		for _, sessionID := range ids {
+			if err := s.indexOneSession(ctx, tx, current, desired, owners, sessionID); err != nil {
+				return err
+			}
+		}
+	} else if strings.TrimSpace(s.sessionsDir) != "" {
 		dirs, err := os.ReadDir(s.sessionsDir)
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		for _, dir := range dirs {
-			// Cancelling mid-reconcile must stop the work instead of holding a write
-			// transaction open until the caller's (much longer) tool timeout.
-			if err := ctx.Err(); err != nil {
-				return err
-			}
 			if !dir.IsDir() {
 				continue
 			}
 			sessionID := strings.TrimSpace(dir.Name())
-			source, messages, refs, ok, err := s.sessionStateIndexSource(sessionID, current[historySourceKey("session_state", sessionID)])
-			if err != nil || !ok {
-				continue
-			}
-			desired[source.SourceKey] = struct{}{}
-			if messages != nil {
-				entries := visibleEntries("session_state", sessionID, source.SessionTitle, source.Timestamp, messages)
-				if err := upsertHistorySourceTx(tx, source, entries); err != nil {
-					return err
-				}
-			}
-			if len(refs) == 0 {
-				refs = current[source.SourceKey].TranscriptRefs
-			}
-			for _, ref := range refs {
-				owners[ref] = transcriptOwner{sessionID: sessionID, title: source.SessionTitle}
+			if err := s.indexOneSession(ctx, tx, current, desired, owners, sessionID); err != nil {
+				return err
 			}
 		}
 	}
@@ -311,6 +302,30 @@ func (s *Service) reconcileAllArchiveSidecar(ctx context.Context, db *sql.DB) er
 	return tx.Commit()
 }
 
+func (s *Service) indexOneSession(ctx context.Context, tx *sql.Tx, current map[string]historySourceState, desired map[string]struct{}, owners map[string]transcriptOwner, sessionID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	source, messages, refs, ok, err := s.sessionStateIndexSource(sessionID, current[historySourceKey("session_state", sessionID)])
+	if err != nil || !ok {
+		return err
+	}
+	desired[source.SourceKey] = struct{}{}
+	if messages != nil {
+		entries := visibleEntries("session_state", sessionID, source.SessionTitle, source.Timestamp, messages)
+		if err := upsertHistorySourceTx(tx, source, entries); err != nil {
+			return err
+		}
+	}
+	if len(refs) == 0 {
+		refs = current[source.SourceKey].TranscriptRefs
+	}
+	for _, ref := range refs {
+		owners[ref] = transcriptOwner{sessionID: sessionID, title: source.SessionTitle}
+	}
+	return nil
+}
+
 func (s *Service) reconcileTranscriptSidecar(ctx context.Context, db *sql.DB, refs []string, owner transcriptOwner) error {
 	current, err := loadHistorySourceState(db)
 	if err != nil {
@@ -344,6 +359,29 @@ func (s *Service) reconcileTranscriptSidecar(ctx context.Context, db *sql.DB, re
 }
 
 func (s *Service) sessionStateIndexSource(sessionID string, current historySourceState) (historyIndexSource, []protocol.Message, []string, bool, error) {
+	if s.store != nil {
+		data, ok, err := s.store.Load(context.Background(), sessionID)
+		if err != nil || !ok {
+			return historyIndexSource{}, nil, nil, false, err
+		}
+		source := historyIndexSource{
+			SourceKey:     historySourceKey("session_state", sessionID),
+			SourceKind:    "session_state",
+			SourceRef:     sessionID,
+			SessionID:     sessionID,
+			SessionTitle:  current.SessionTitle,
+			Path:          "session-store.sqlite",
+			MTimeUnixNano: int64(len(data.State)),
+			SizeBytes:     int64(len(data.State)),
+		}
+		state, manifest, err := s.readSessionFiles(sessionID)
+		if err != nil {
+			return historyIndexSource{}, nil, nil, false, err
+		}
+		title, timestamp, refs := sessionArchiveMetadata(state, manifest, time.Time{})
+		source.SessionTitle, source.Timestamp, source.TranscriptRefs = title, timestamp, refs
+		return source, state.Messages, source.TranscriptRefs, true, nil
+	}
 	dir := filepath.Join(s.sessionsDir, sessionID)
 	mtime, size, ok, err := combinedSessionStat(dir)
 	if err != nil || !ok {

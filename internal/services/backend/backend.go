@@ -40,9 +40,6 @@ const (
 	eventJournalFileName  = "events.jsonl"
 	turnsFileName         = "turns.json"
 	turnQueueFileName     = "turn_queue.json"
-	sessionGraphFileName  = "graph.json"
-	checkpointPointerName = "checkpoint.json"
-	checkpointsDirName    = "checkpoints"
 	securityAuditFileName = "security/audit.jsonl"
 	attachmentsDir        = "attachments"
 	// MaxTimelineEvents bounds the in-memory timeline recorder (and the root

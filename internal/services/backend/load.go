@@ -13,8 +13,6 @@ import (
 	"github.com/tim5wang/godex/internal/domain/security"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/sessionstore"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -60,6 +58,9 @@ func (s *Service) loadSessionForNode(sessionID string, locator SessionLocator, r
 
 	snapshot, err := s.readSessionForOpen(sessionID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.rejectIncompleteStoredSession(sessionID, snapshot); err != nil {
 		return nil, err
 	}
 	manifest, state := snapshot.Manifest, snapshot.State
@@ -243,44 +244,23 @@ func (s *Service) loadSessionForNode(sessionID string, locator SessionLocator, r
 	return session, nil
 }
 
+func (s *Service) rejectIncompleteStoredSession(sessionID string, snapshot *sessionOpenSnapshot) error {
+	if snapshot.Manifest != nil && snapshot.State != nil {
+		return nil
+	}
+	if _, exists, err := s.readSessionStoreData(context.Background(), sessionID); err == nil && exists {
+		return newSessionCorruptError(sessionID, "stored session is missing manifest or state")
+	}
+	return nil
+}
+
 func (s *Service) readSessionFiles(sessionID string) (*SessionManifest, *agent.SessionState, error) {
 	if data, ok, err := s.readSessionStoreData(context.Background(), sessionID); err != nil {
 		return nil, nil, err
 	} else if ok {
 		return s.decodeStoredSessionFiles(sessionID, data)
 	}
-	var checkpointErr error
-	var checkpoint *sessionCheckpointSnapshot
-	if snapshot, ok, err := s.readSessionCheckpoint(sessionID); ok {
-		if err == nil {
-			checkpoint = snapshot
-		} else {
-			checkpointErr = err
-		}
-	}
-	return s.readSessionFilesWithCheckpoint(sessionID, checkpoint, checkpointErr)
-}
-
-func (s *Service) readSessionFilesWithCheckpoint(sessionID string, checkpoint *sessionCheckpointSnapshot, checkpointErr error) (*SessionManifest, *agent.SessionState, error) {
-	manifest, state, err := s.readLegacySessionFiles(sessionID)
-	if err == nil {
-		if manifest == nil && checkpoint != nil {
-			return checkpoint.Manifest, checkpoint.State, nil
-		}
-		if checkpoint != nil && manifest != nil && checkpoint.Manifest != nil &&
-			strings.TrimSpace(manifest.StateDigest) != strings.TrimSpace(checkpoint.Manifest.StateDigest) &&
-			!s.legacyFileNewerThanCheckpoint(sessionID, manifestFileName, stateFileName) {
-			return checkpoint.Manifest, checkpoint.State, nil
-		}
-		return manifest, state, nil
-	}
-	if checkpoint != nil {
-		return checkpoint.Manifest, checkpoint.State, nil
-	}
-	if checkpointErr != nil {
-		return nil, nil, checkpointErr
-	}
-	return nil, nil, err
+	return nil, nil, nil
 }
 
 func (s *Service) readSessionStoreData(ctx context.Context, sessionID string) (sessionstore.SessionData, bool, error) {
@@ -292,27 +272,6 @@ func (s *Service) readSessionStoreData(ctx context.Context, sessionID string) (s
 		return sessionstore.SessionData{}, false, nil
 	}
 	return store.Load(ctx, sessionID)
-}
-
-func (s *Service) syncSessionStoreFromJSON(ctx context.Context, session *sessionState) error {
-	if err := s.sqliteSessionStoreError(); err != nil {
-		return err
-	}
-	store := s.sqliteSessionStore()
-	if store == nil || s == nil || s.cfg == nil {
-		return nil
-	}
-	session.storeSyncMu.Lock()
-	defer session.storeSyncMu.Unlock()
-	source := sessionstore.NewJSONStore(s.cfg.SessionsDir)
-	data, ok, err := source.Load(ctx, session.id)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return nil
-	}
-	return store.Save(ctx, data)
 }
 
 func (s *Service) decodeStoredSessionFiles(sessionID string, data sessionstore.SessionData) (*SessionManifest, *agent.SessionState, error) {
@@ -337,23 +296,6 @@ func decodeSessionFiles(sessionID string, manifestData, stateData []byte, requir
 	}
 	if expected != "" && stateDigest(stateData) != expected {
 		return nil, nil, newSessionCorruptError(sessionID, "state digest mismatch")
-	}
-	return &manifest, &state, nil
-}
-
-func decodeSessionListFiles(sessionID string, manifestData, stateData []byte, manifestExists, stateExists bool) (*SessionManifest, *agent.SessionState, error) {
-	var manifest SessionManifest
-	if manifestExists {
-		if err := json.Unmarshal(manifestData, &manifest); err != nil {
-			return nil, nil, newSessionCorruptError(sessionID, "decode %s: %v", manifestFileName, err)
-		}
-	}
-	if !stateExists {
-		return &manifest, nil, nil
-	}
-	var state agent.SessionState
-	if err := json.Unmarshal(stateData, &state); err != nil {
-		return nil, nil, newSessionCorruptError(sessionID, "decode %s: %v", stateFileName, err)
 	}
 	return &manifest, &state, nil
 }
@@ -392,79 +334,19 @@ func (s *Service) wireScreenAudit(a *agent.Agent, sessionID string) {
 	})
 }
 
-func (s *Service) readLegacySessionFiles(sessionID string) (*SessionManifest, *agent.SessionState, error) {
-	dir := s.sessionDir(sessionID)
-	manifestPath := filepath.Join(dir, manifestFileName)
-	statePath := filepath.Join(dir, stateFileName)
-
-	manifestData, manifestExists, err := readOptionalFile(manifestPath)
-	if err != nil {
-		return nil, nil, err
-	}
-	stateData, stateExists, err := readOptionalFile(statePath)
-	if err != nil {
-		return nil, nil, err
-	}
-	switch {
-	case !manifestExists && !stateExists:
-		return nil, nil, nil
-	case manifestExists != stateExists:
-		missing := stateFileName
-		if !manifestExists {
-			missing = manifestFileName
-		}
-		return nil, nil, newSessionCorruptError(sessionID, "missing %s", missing)
-	}
-
-	return decodeSessionFiles(sessionID, manifestData, stateData, true)
-}
-
-func (s *Service) readSessionListFiles(sessionID string) (*SessionManifest, *agent.SessionState, error) {
-	dir := s.sessionDir(sessionID)
-	manifestData, manifestExists, err := readOptionalFile(filepath.Join(dir, manifestFileName))
-	if err != nil {
-		return nil, nil, err
-	}
-	stateData, stateExists, err := readOptionalFile(filepath.Join(dir, stateFileName))
-	if err != nil {
-		return nil, nil, err
-	}
-	return decodeSessionListFiles(sessionID, manifestData, stateData, manifestExists, stateExists)
-}
-
 func (s *Service) readSessionState(sessionID string) (*agent.SessionState, error) {
-	if _, state, err := s.readSessionFiles(sessionID); err != nil || state != nil {
-		return state, err
-	}
-	statePath := filepath.Join(s.sessionDir(sessionID), stateFileName)
-	data, err := os.ReadFile(statePath)
-	if err != nil {
-		return nil, err
-	}
-
-	var decoded agent.SessionState
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return nil, newSessionCorruptError(sessionID, "decode %s: %v", stateFileName, err)
-	}
-	return &decoded, nil
+	_, state, err := s.readSessionFiles(sessionID)
+	return state, err
 }
 
 func (s *Service) readSessionQueue(sessionID string) []QueuedTurn {
-	var loader sessionstore.QueueLoader = sessionstore.NewJSONStore(s.cfg.SessionsDir)
-	if store := s.sqliteSessionStore(); store != nil {
-		if lightweight, ok := store.(sessionstore.QueueLoader); ok {
-			loader = lightweight
-		} else {
-			data, ok, err := s.readSessionStoreData(context.Background(), sessionID)
-			if err != nil || !ok {
-				return nil
-			}
-			var queue []QueuedTurn
-			if json.Unmarshal(data.Queue, &queue) == nil {
-				return normalizeQueuedTurns(queue)
-			}
-			return nil
-		}
+	store := s.sqliteSessionStore()
+	if store == nil {
+		return nil
+	}
+	loader, ok := store.(sessionstore.QueueLoader)
+	if !ok {
+		return nil
 	}
 	data, exists, err := loader.LoadQueue(context.Background(), sessionID)
 	if err != nil || !exists {

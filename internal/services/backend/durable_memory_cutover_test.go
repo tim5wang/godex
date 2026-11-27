@@ -12,7 +12,7 @@ import (
 )
 
 func TestDurableMemoryCutoverThroughSessionRef(t *testing.T) {
-	for _, store := range []string{"json", "sqlite"} {
+	for _, store := range []string{"sqlite"} {
 		t.Run(store, func(t *testing.T) {
 			cfg := newTestConfig(t)
 			cfg.Storage.SessionBackend = store
@@ -41,11 +41,7 @@ func TestDurableMemoryCutoverThroughSessionRef(t *testing.T) {
 				t.Fatal(err)
 			}
 			sessionFlags := []string{"-session", ref.SessionID, "-owner-node", ref.OwnerNodeID}
-			if store == "json" {
-				sessionFlags = append(sessionFlags, "-sessions-dir", cfg.SessionsDir)
-			} else {
-				sessionFlags = append(sessionFlags, "-sessions-db", cfg.Storage.SQLitePath)
-			}
+			sessionFlags = append(sessionFlags, "-sessions-db", cfg.Storage.SQLitePath)
 			op := uuid.NewString()
 			personalOp := uuid.NewString()
 			migrate := func(action, tenant, operation string, flags ...string) error {

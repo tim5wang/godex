@@ -15,6 +15,16 @@ type Request struct {
 	SessionID   string
 	DryRun      bool
 	Now         time.Time
+	Sessions    []SessionInput
+}
+
+type SessionInput struct {
+	SessionID string
+	Manifest  []byte
+	State     []byte
+	Turns     []byte
+	Queue     []byte
+	Timeline  []byte
 }
 
 type Report struct {

@@ -14,11 +14,11 @@ import (
 // SessionGraphView summarizes one session's checkpoint/merge graph for the
 // session-tree API (roadmap 6.3).
 type SessionGraphView struct {
-	MainHead  string   `json:"main_head,omitempty"`
-	Branches  []string `json:"branches,omitempty"`
-	Nodes     int      `json:"nodes"`
-	Checkpoints int    `json:"checkpoints,omitempty"`
-	Merges    int      `json:"merges,omitempty"`
+	MainHead    string   `json:"main_head,omitempty"`
+	Branches    []string `json:"branches,omitempty"`
+	Nodes       int      `json:"nodes"`
+	Checkpoints int      `json:"checkpoints,omitempty"`
+	Merges      int      `json:"merges,omitempty"`
 }
 
 // SessionTreeNode describes one node in the session fork tree (roadmap 6.3).

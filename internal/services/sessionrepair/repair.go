@@ -79,6 +79,9 @@ func Repair(req Request) (Report, error) {
 }
 
 func run(req Request) (Report, error) {
+	if len(req.Sessions) > 0 {
+		return runInputs(req)
+	}
 	req.SessionsDir = strings.TrimSpace(req.SessionsDir)
 	if req.SessionsDir == "" {
 		return Report{}, fmt.Errorf("missing sessions dir")
@@ -97,6 +100,55 @@ func run(req Request) (Report, error) {
 		report.addSession(sessionReport)
 	}
 	return report, nil
+}
+
+func runInputs(req Request) (Report, error) {
+	var report Report
+	for _, input := range req.Sessions {
+		report.addSession(repairInput(input, req.DryRun, req.Now))
+	}
+	return report, nil
+}
+
+func repairInput(input SessionInput, dryRun bool, now time.Time) SessionReport {
+	out := SessionReport{SessionID: strings.TrimSpace(input.SessionID)}
+	if len(input.Manifest) == 0 || len(input.State) == 0 {
+		return out
+	}
+	if !json.Valid(input.Manifest) || !json.Valid(input.State) {
+		return out
+	}
+	var manifest manifest
+	if err := json.Unmarshal(input.Manifest, &manifest); err != nil {
+		return out
+	}
+	if json.Valid(input.Turns) {
+		var turns []turnRecord
+		if err := json.Unmarshal(input.Turns, &turns); err != nil {
+			return out
+		}
+	}
+	if json.Valid(input.Queue) {
+		var queue []queuedTurn
+		if err := json.Unmarshal(input.Queue, &queue); err != nil {
+			return out
+		}
+	}
+	if strings.TrimSpace(manifest.StateDigest) != digest(input.State) {
+		out.Findings = append(out.Findings, Finding{
+			Code: CodeManifestDigestRecomputed, Severity: "medium",
+			Path: manifestFile, Message: "manifest state_digest does not match state",
+		})
+		out.Actions = append(out.Actions, Action{
+			Code: CodeManifestDigestRecomputed, Status: "planned",
+			Path: manifestFile, Message: "recompute manifest state_digest",
+		})
+	}
+	if dryRun || len(out.Actions) == 0 {
+		return out
+	}
+	out.Changed = true
+	return out
 }
 
 func sessionIDs(root, requested string) ([]string, error) {

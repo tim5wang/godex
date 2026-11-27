@@ -5,11 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/tim5wang/godex/internal/domain/events"
-	"github.com/tim5wang/godex/internal/platform/fsutil"
-	"github.com/tim5wang/godex/internal/platform/storagegc"
 	"github.com/tim5wang/godex/internal/sessionstore"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -122,17 +119,14 @@ func (s *Service) persistSession(session *sessionState, updatedAt time.Time) err
 	timeline := session.timeline.Entries(0)
 	turns := session.turnRecords(0)
 	queue := session.queuedTurns(0)
-	checkpointID, err := s.writeSessionCheckpoint(session.id, manifest, stateData, timeline, turns, queue, updatedAt)
+	checkpointID, err := s.writeSessionCheckpoint(session.id, updatedAt)
 	if err != nil {
 		return err
 	}
-	_ = fsutil.WriteFileAtomic(filepath.Join(dir, stateFileName), stateData, 0644)
-	_ = s.writeManifest(manifest)
-	_ = fsutil.WriteJSONAtomic(filepath.Join(dir, timelineFileName), timeline, 0644)
-	_ = fsutil.WriteJSONAtomic(filepath.Join(dir, turnsFileName), turns, 0644)
-	_ = fsutil.WriteJSONAtomic(filepath.Join(dir, turnQueueFileName), queue, 0644)
-	_ = s.appendSessionGraphCheckpoint(session, checkpointID, session.title)
-	return s.saveSessionToStore(session, manifest, stateData, timeline, turns, queue, checkpointID, updatedAt)
+	if err := s.saveSessionToStore(session, manifest, stateData, timeline, turns, queue, checkpointID, updatedAt); err != nil {
+		return err
+	}
+	return s.appendSessionGraphCheckpoint(session, checkpointID, session.title)
 }
 
 func (s *Service) saveSessionToStore(session *sessionState, manifest SessionManifest, stateData []byte, timeline []events.Event, turns []TurnRecord, queue []QueuedTurn, checkpointID string, updatedAt time.Time) error {
@@ -190,48 +184,45 @@ func (s *Service) saveSessionToStore(session *sessionState, manifest SessionMani
 	}
 	session.storeSyncMu.Lock()
 	defer session.storeSyncMu.Unlock()
-	if journal, exists, err := readOptionalFile(filepath.Join(s.sessionDir(sessionID), eventJournalFileName)); err == nil && exists {
+	exists, err := sessionStoreHasID(store, context.Background(), sessionID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if ensurer, ok := store.(interface {
+			Ensure(context.Context, sessionstore.SessionData) error
+		}); ok {
+			return ensurer.Ensure(context.Background(), data)
+		}
+		return store.Save(context.Background(), data)
+	}
+	if journalStore, ok := store.(interface {
+		LoadEventJournal(context.Context, string) (json.RawMessage, bool, error)
+	}); ok {
+		journal, _, loadErr := journalStore.LoadEventJournal(context.Background(), sessionID)
+		if loadErr != nil {
+			return loadErr
+		}
 		data.EventJournal = journal
 	}
 	return store.Save(context.Background(), data)
 }
 
-func (s *Service) writeSessionCheckpoint(sessionID string, manifest SessionManifest, stateData []byte, timeline []events.Event, turns []TurnRecord, queue []QueuedTurn, at time.Time) (string, error) {
-	_ = timeline
+func sessionStoreHasID(store sessionstore.Store, ctx context.Context, id string) (bool, error) {
+	if loader, ok := store.(sessionstore.ManifestLoader); ok {
+		_, exists, err := loader.LoadManifest(ctx, id)
+		return exists, err
+	}
+	_, exists, err := store.Load(ctx, id)
+	return exists, err
+}
+
+func (s *Service) writeSessionCheckpoint(sessionID string, at time.Time) (string, error) {
 	suffix := randomSuffix(4)
 	if suffix == "" {
 		suffix = fmt.Sprintf("%x", at.UnixNano())
 	}
 	checkpointID := at.UTC().Format("20060102T150405.000000000Z") + "-" + suffix
-	checkpointDir := filepath.Join(s.sessionDir(sessionID), checkpointsDirName, checkpointID)
-	if err := os.MkdirAll(checkpointDir, 0755); err != nil {
-		return "", err
-	}
-	if err := fsutil.WriteFileAtomic(filepath.Join(checkpointDir, stateFileName), stateData, 0644); err != nil {
-		return "", err
-	}
-	if err := fsutil.WriteJSONAtomic(filepath.Join(checkpointDir, manifestFileName), manifest, 0644); err != nil {
-		return "", err
-	}
-	if err := fsutil.WriteJSONAtomic(filepath.Join(checkpointDir, turnsFileName), turns, 0644); err != nil {
-		return "", err
-	}
-	if err := fsutil.WriteJSONAtomic(filepath.Join(checkpointDir, turnQueueFileName), queue, 0644); err != nil {
-		return "", err
-	}
-	pointer := sessionCheckpointPointer{Current: checkpointID, CreatedAt: at}
-	if err := fsutil.WriteJSONAtomic(filepath.Join(s.sessionDir(sessionID), checkpointPointerName), pointer, 0644); err != nil {
-		return "", err
-	}
-	if s.cfg != nil && s.cfg.Storage.SessionCheckpointAutoPrune {
-		_, err := storagegc.CleanSessionCheckpoints(storagegc.Options{
-			SessionsDir:                 s.cfg.SessionsDir,
-			SessionCheckpointKeepLatest: s.cfg.Storage.SessionCheckpointKeepLatest,
-			SessionCheckpointTTL:        time.Duration(s.cfg.Storage.SessionCheckpointTTLHours) * time.Hour,
-			Now:                         at,
-		})
-		return checkpointID, err
-	}
 	return checkpointID, nil
 }
 
@@ -240,7 +231,19 @@ func (s *Service) writeManifest(manifest SessionManifest) error {
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(filepath.Join(s.sessionDir(manifest.SessionID), manifestFileName), data, 0644)
+	if err := s.sqliteSessionStoreError(); err != nil {
+		return err
+	}
+	store := s.sqliteSessionStore()
+	if store == nil {
+		return fmt.Errorf("session store unavailable")
+	}
+	if manifestStore, ok := store.(interface {
+		SaveManifest(context.Context, string, json.RawMessage) error
+	}); ok {
+		return manifestStore.SaveManifest(context.Background(), manifest.SessionID, data)
+	}
+	return fmt.Errorf("session store does not support manifest updates")
 }
 
 func (s *Service) snapshotFromSession(session *sessionState) Snapshot {

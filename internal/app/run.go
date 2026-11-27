@@ -25,6 +25,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/providers"
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
+	"github.com/tim5wang/godex/internal/platform/fsutil"
 	"github.com/tim5wang/godex/internal/platform/logger"
 	"github.com/tim5wang/godex/internal/platform/storagegc"
 	"github.com/tim5wang/godex/internal/selfdocs"
@@ -1221,19 +1222,26 @@ func (r *Runner) runLogout(ctx context.Context, args []string) error {
 }
 
 func (r *Runner) runMigrate(ctx context.Context, args []string) error {
-	_ = ctx
 	if len(args) == 0 || isHelpArg(args[0]) {
 		fmt.Fprintln(r.Stdout, migrateHelpText())
 		return nil
 	}
-	if strings.TrimSpace(args[0]) != "home" {
-		return fmt.Errorf("usage: godex migrate home [--dry-run]")
+	switch strings.TrimSpace(args[0]) {
+	case "home":
+		return r.runMigrateHome(args[1:])
+	case "sessions":
+		return r.runMigrateSessions(ctx, args[1:])
+	default:
+		return fmt.Errorf("unknown migrate subcommand %q\n\n%s", args[0], migrateHelpText())
 	}
+}
+
+func (r *Runner) runMigrateHome(args []string) error {
 	fs := flag.NewFlagSet("migrate home", flag.ContinueOnError)
 	fs.SetOutput(r.Stderr)
 	dryRun := false
 	fs.BoolVar(&dryRun, "dry-run", false, "show what would be copied")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if r.ConfigManager == nil {
@@ -1253,6 +1261,50 @@ func (r *Runner) runMigrate(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(r.Stdout, "Migration checked. Home config: %s\n", meta.HomeConfigFile)
 	return nil
+}
+
+func (r *Runner) runMigrateSessions(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("migrate sessions", flag.ContinueOnError)
+	fs.SetOutput(r.Stderr)
+	sourceDir := fs.String("from", "", "legacy JSON session directory (default: current config)")
+	targetPath := fs.String("to", "", "SQLite session store (default: current config)")
+	reportPath := fs.String("report", "", "write the migration report to this file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected migrate sessions arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	cfg := r.currentConfig()
+	if cfg == nil {
+		return fmt.Errorf("missing config")
+	}
+	if strings.TrimSpace(*sourceDir) == "" {
+		*sourceDir = cfg.SessionsDir
+	}
+	if strings.TrimSpace(*targetPath) == "" {
+		*targetPath = cfg.Storage.SQLitePath
+		if strings.TrimSpace(*targetPath) == "" {
+			*targetPath = filepath.Join(cfg.StateDir, "session-store.sqlite")
+		}
+	}
+	report, err := sessionstore.MigrateJSONToSQLite(ctx, *sourceDir, *targetPath)
+	if strings.TrimSpace(*reportPath) != "" {
+		if writeErr := writeMigrationReport(*reportPath, report); writeErr != nil && err == nil {
+			err = writeErr
+		}
+	}
+	fmt.Fprintf(r.Stdout, "Session migration: %d total, %d copied, %d skipped, %d failed.\n",
+		report.Total, report.Copied, report.Skipped, report.Failed)
+	return err
+}
+
+func writeMigrationReport(path string, report sessionstore.MigrationReport) error {
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(path, append(data, '\n'), 0600)
 }
 
 func (r *Runner) loginOpenAI(ctx context.Context, mode string) error {
@@ -1834,10 +1886,14 @@ func migrateHelpText() string {
 	return strings.Join([]string{
 		"Usage:",
 		"  godex migrate home [--dry-run]",
+		"  godex migrate sessions [--from DIR] [--to FILE] [--report FILE]",
 		"",
-		"Migrate project-level config files into ~/.godex home directory.",
+		"Migrate project-level config files or legacy JSON sessions.",
 		"",
 		"Flags:",
-		"  --dry-run   show what would be copied without changing files",
+		"  --dry-run   show what would be copied without changing files (home)",
+		"  --from      legacy JSON session directory (sessions)",
+		"  --to        SQLite session database (sessions)",
+		"  --report    write an idempotent migration report (sessions)",
 	}, "\n")
 }

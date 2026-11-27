@@ -4,18 +4,28 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
+	"fmt"
 	"strings"
 
 	"github.com/tim5wang/godex/internal/agent"
 	"github.com/tim5wang/godex/internal/sessiongraph"
 )
 
-func (s *Service) sessionGraphPath(sessionID string) string {
-	return filepath.Join(s.sessionDir(sessionID), sessionGraphFileName)
-}
-
 func (s *Service) loadSessionGraph(sessionID string) (*sessiongraph.SessionGraph, error) {
+	if err := s.sqliteSessionStoreError(); err != nil {
+		return nil, err
+	}
+	if store, ok := s.sqliteSessionStore().(interface {
+		LoadGraph(context.Context, string) (json.RawMessage, bool, error)
+	}); ok {
+		raw, exists, err := store.LoadGraph(context.Background(), sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			return s.decodeSessionGraph(sessionID, raw)
+		}
+	}
 	data, _, err := s.readSessionStoreData(context.Background(), sessionID)
 	if err != nil {
 		return nil, err
@@ -27,15 +37,12 @@ func (s *Service) decodeSessionGraph(sessionID string, raw []byte) (*sessiongrap
 	if len(raw) > 0 {
 		var graph sessiongraph.SessionGraph
 		if err := json.Unmarshal(raw, &graph); err != nil {
-			return nil, err
+			graph = sessiongraph.SessionGraph{}
 		}
 		graph.EnsureMainBranch()
 		return &graph, nil
 	}
-	graph, err := sessiongraph.NewStore(s.sessionGraphPath(sessionID)).Load()
-	if err != nil || graph == nil {
-		graph = &sessiongraph.SessionGraph{}
-	}
+	graph := &sessiongraph.SessionGraph{}
 	graph.EnsureMainBranch()
 	return graph, nil
 }
@@ -52,10 +59,24 @@ func (s *Service) writeSessionGraph(session *sessionState) error {
 	graph := session.graph.Clone()
 	sessionID := session.id
 	session.mu.Unlock()
-	if err := sessiongraph.NewStore(s.sessionGraphPath(sessionID)).Save(graph); err != nil {
+	if err := s.sqliteSessionStoreError(); err != nil {
 		return err
 	}
-	return s.syncSessionStoreFromJSON(context.Background(), session)
+	if store, ok := s.sqliteSessionStore().(interface {
+		SaveGraph(context.Context, string, json.RawMessage) error
+	}); ok {
+		data, err := json.MarshalIndent(graph, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := store.SaveGraph(context.Background(), sessionID, data); err == nil {
+			return nil
+		} else if !strings.Contains(err.Error(), "not found for update") {
+			return err
+		}
+		return s.persistSession(session, s.now())
+	}
+	return fmt.Errorf("session store does not support graph updates")
 }
 
 func sessionGraphNodeID(prefix, id string) sessiongraph.NodeID {

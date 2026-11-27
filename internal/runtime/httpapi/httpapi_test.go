@@ -36,6 +36,7 @@ import (
 	"github.com/tim5wang/godex/internal/services/noderegistry"
 	"github.com/tim5wang/godex/internal/services/relay"
 	"github.com/tim5wang/godex/internal/services/usage"
+	"github.com/tim5wang/godex/internal/sessionstore"
 	"github.com/tim5wang/godex/internal/tools"
 )
 
@@ -616,10 +617,6 @@ func TestResumeTurnEndpointContinuesInterruptedCheckpoint(t *testing.T) {
 
 	locator := backend.SessionLocator{Channel: "web", Key: "resume-turn"}
 	sessionID := testStableSessionID(locator)
-	dir := filepath.Join(cfg.SessionsDir, sessionID)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir session dir: %v", err)
-	}
 	now := time.Now().Add(-time.Minute)
 	envelope := message.NewTextEnvelope(message.SourceWeb, sessionID, cfg.LeadName, "resume me", now)
 	state := agent.SessionState{
@@ -632,9 +629,6 @@ func TestResumeTurnEndpointContinuesInterruptedCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal state: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "state.json"), stateData, 0644); err != nil {
-		t.Fatalf("write state: %v", err)
-	}
 	sum := sha256.Sum256(stateData)
 	manifestData, err := json.Marshal(backend.SessionManifest{
 		SessionID:      sessionID,
@@ -646,9 +640,6 @@ func TestResumeTurnEndpointContinuesInterruptedCheckpoint(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("marshal manifest: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifestData, 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
 	}
 	turnID := "turn-http-resume"
 	turnsData, err := json.Marshal([]backend.TurnRecord{
@@ -668,9 +659,14 @@ func TestResumeTurnEndpointContinuesInterruptedCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal turns: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "turns.json"), turnsData, 0644); err != nil {
-		t.Fatalf("write turns: %v", err)
+	store, err := sessionstore.NewSQLiteStore(filepath.Join(cfg.StateDir, "session-store.sqlite"))
+	if err != nil {
+		t.Fatalf("open session store: %v", err)
 	}
+	if err := store.Save(context.Background(), sessionstore.SessionData{SessionID: sessionID, Manifest: manifestData, State: stateData, Turns: turnsData}); err != nil {
+		t.Fatalf("save resume fixture: %v", err)
+	}
+	store.Close()
 
 	ref := backend.SessionRef{OwnerNodeID: cfg.Control.NodeID, SessionID: sessionID}
 	openResp := postJSON(t, server.URL+"/sessions", map[string]any{"ref": ref})
@@ -706,16 +702,10 @@ func TestResumeTurnEndpointContinuesInterruptedCheckpoint(t *testing.T) {
 }
 
 func TestEventsEndpointReplaysActiveTurn(t *testing.T) {
-	for _, storage := range []string{"json", "sqlite"} {
-		t.Run(storage, func(t *testing.T) {
-			cfg := newTestConfig(t)
-			cfg.Storage.SessionBackend = storage
-			if storage == "sqlite" {
-				cfg.Storage.SQLitePath = filepath.Join(cfg.StateDir, "session-store.sqlite")
-			}
-			testEventsEndpointReplaysActiveTurn(t, cfg)
-		})
-	}
+	cfg := newTestConfig(t)
+	cfg.Storage.SessionBackend = "sqlite"
+	cfg.Storage.SQLitePath = filepath.Join(cfg.StateDir, "session-store.sqlite")
+	testEventsEndpointReplaysActiveTurn(t, cfg)
 }
 
 func testEventsEndpointReplaysActiveTurn(t *testing.T, cfg *config.Config) {
@@ -727,7 +717,7 @@ func testEventsEndpointReplaysActiveTurn(t *testing.T, cfg *config.Config) {
 	}
 	service := backend.NewService(cfg, agent.NewSharedDependenciesWithCaller(cfg, caller), commands.NewService(cfg))
 	diag := service.SessionStoreDiagnostics(t.Context())
-	if !diag.Healthy || diag.Backend != cfg.Storage.SessionBackend || diag.SQLitePath != cfg.Storage.SQLitePath {
+	if !diag.Healthy || diag.Backend != "sqlite" || diag.SQLitePath != cfg.Storage.SQLitePath {
 		t.Fatalf("expected active %s session store, got %+v", cfg.Storage.SessionBackend, diag)
 	}
 	server := httptest.NewServer(NewHandler(manager, service, nil, nil, nil, nil, nil))
@@ -2951,6 +2941,10 @@ func TestOpenAICompatibleChatCompletionStreaming(t *testing.T) {
 	cfg.WebToken = "secret-token"
 	manager := newTestManager(t, cfg)
 	service := backend.NewService(cfg, agent.NewSharedDependenciesWithCaller(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("stream reply")}}}}), commands.NewService(cfg))
+	t.Cleanup(func() {
+		_ = service.CancelIdleSessions(context.Background())
+		_ = service.CloseWorkContexts()
+	})
 	server := httptest.NewServer(NewHandler(manager, service, nil, nil, nil, nil, nil))
 	defer server.Close()
 
@@ -2986,10 +2980,6 @@ func TestOpenCorruptSessionReturnsConflict(t *testing.T) {
 
 	locator := backend.SessionLocator{Channel: "web", Key: "corrupt"}
 	sessionID := testStableSessionID(locator)
-	dir := filepath.Join(cfg.SessionsDir, sessionID)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir session dir: %v", err)
-	}
 	data, err := json.Marshal(backend.SessionManifest{
 		SessionID:      sessionID,
 		Locator:        locator,
@@ -3001,8 +2991,13 @@ func TestOpenCorruptSessionReturnsConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal manifest: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
+	store, err := sessionstore.NewSQLiteStore(filepath.Join(cfg.StateDir, "session-store.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.Save(context.Background(), sessionstore.SessionData{SessionID: sessionID, Manifest: data, State: []byte(`{}`)}); err != nil {
+		t.Fatalf("save corrupt fixture: %v", err)
 	}
 
 	resp := doJSONWithToken(t, http.MethodPost, server.URL+"/sessions", map[string]any{
@@ -3038,41 +3033,36 @@ func TestDeleteSessionEndpointRemovesPersistedSession(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg.TranscriptsDir, "transcript_delete_me.json"), []byte("bye"), 0644); err != nil {
 		t.Fatalf("write transcript: %v", err)
 	}
-	statePath := filepath.Join(cfg.SessionsDir, opened.SessionID, "state.json")
-	var state agent.SessionState
-	stateData, err := os.ReadFile(statePath)
+	store, err := sessionstore.NewSQLiteStore(filepath.Join(cfg.StateDir, "session-store.sqlite"))
 	if err != nil {
-		t.Fatalf("read state: %v", err)
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(stateData, &state); err != nil {
+	defer store.Close()
+	data, ok, err := store.Load(context.Background(), opened.SessionID)
+	if err != nil || !ok {
+		t.Fatalf("load session: ok=%v err=%v", ok, err)
+	}
+	var state agent.SessionState
+	if err := json.Unmarshal(data.State, &state); err != nil {
 		t.Fatalf("decode state: %v", err)
 	}
 	state.TranscriptRefs = []string{"transcript_delete_me.json"}
-	stateData, err = json.Marshal(state)
+	data.State, err = json.Marshal(state)
 	if err != nil {
 		t.Fatalf("marshal state: %v", err)
 	}
-	if err := os.WriteFile(statePath, stateData, 0644); err != nil {
-		t.Fatalf("rewrite state: %v", err)
-	}
-
-	manifestPath := filepath.Join(cfg.SessionsDir, opened.SessionID, "manifest.json")
 	var manifest backend.SessionManifest
-	manifestData, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatalf("read manifest: %v", err)
-	}
-	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+	if err := json.Unmarshal(data.Manifest, &manifest); err != nil {
 		t.Fatalf("decode manifest: %v", err)
 	}
-	sum := sha256.Sum256(stateData)
+	sum := sha256.Sum256(data.State)
 	manifest.StateDigest = hex.EncodeToString(sum[:])
-	manifestData, err = json.Marshal(manifest)
+	data.Manifest, err = json.Marshal(manifest)
 	if err != nil {
 		t.Fatalf("marshal manifest: %v", err)
 	}
-	if err := os.WriteFile(manifestPath, manifestData, 0644); err != nil {
-		t.Fatalf("rewrite manifest: %v", err)
+	if err := store.Save(context.Background(), data); err != nil {
+		t.Fatalf("save session: %v", err)
 	}
 
 	req, err := http.NewRequest(http.MethodDelete, server.URL+"/sessions/"+opened.SessionID, nil)

@@ -36,10 +36,8 @@ func TestOpenLegacySessionFixtureCompatibility(t *testing.T) {
 		if err := sessionstore.CopySession(t.Context(), service.store, source, legacyFixtureSessionID); err != nil {
 			t.Fatalf("seed legacy fixture: %v", err)
 		}
-		if cfg.Storage.SessionBackend == "sqlite" {
-			if _, err := os.Stat(filepath.Join(cfg.SessionsDir, legacyFixtureSessionID)); !os.IsNotExist(err) {
-				t.Fatalf("sqlite fixture must not fall back to a JSON session directory, stat err=%v", err)
-			}
+		if _, err := os.Stat(filepath.Join(cfg.SessionsDir, legacyFixtureSessionID)); !os.IsNotExist(err) {
+			t.Fatalf("SQLite fixture must not fall back to a JSON session directory, stat err=%v", err)
 		}
 
 		opened, err := service.OpenSession(t.Context(), legacyFixtureLocator)
@@ -149,22 +147,25 @@ func assertLegacyFixtureReplay(t *testing.T, service *Service, sessionID string)
 
 func forEachSessionBackend(t *testing.T, scenario func(*testing.T, *config.Config)) {
 	t.Helper()
-	for _, storage := range []sessionstore.Backend{sessionstore.BackendJSON, sessionstore.BackendSQLite} {
-		t.Run(string(storage), func(t *testing.T) {
-			cfg := newTestConfig(t)
-			cfg.Storage.SessionBackend = string(storage)
-			if storage == sessionstore.BackendSQLite {
-				cfg.Storage.SQLitePath = filepath.Join(cfg.StateDir, "session-store.sqlite")
-			}
-			scenario(t, cfg)
-		})
-	}
+	cfg := newTestConfig(t)
+	cfg.Storage.SessionBackend = string(sessionstore.BackendSQLite)
+	cfg.Storage.SQLitePath = filepath.Join(cfg.StateDir, "session-store.sqlite")
+	scenario(t, cfg)
 }
 
 func assertTestSessionBackend(t *testing.T, cfg *config.Config, service *Service) {
 	t.Helper()
 	diag := service.SessionStoreDiagnostics(t.Context())
-	if !diag.Healthy || diag.Backend != cfg.Storage.SessionBackend || diag.SQLitePath != cfg.Storage.SQLitePath {
+	if !diag.Healthy || diag.Backend != string(sessionstore.BackendSQLite) || diag.SQLitePath != cfg.Storage.SQLitePath {
 		t.Fatalf("expected active %s session store, got %+v", cfg.Storage.SessionBackend, diag)
 	}
+}
+
+func saveRawSessionForTest(store sessionstore.Store, data sessionstore.SessionData) error {
+	if raw, ok := store.(interface {
+		SaveRawTestFixture(context.Context, string, []byte, []byte) error
+	}); ok {
+		return raw.SaveRawTestFixture(context.Background(), data.SessionID, data.Manifest, data.State)
+	}
+	return store.Save(context.Background(), data)
 }

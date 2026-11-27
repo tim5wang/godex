@@ -475,6 +475,8 @@ func TestDefaultConfigIncludesSubagentWorkspacePolicy(t *testing.T) {
 }
 
 func TestDefaultConfigIncludesStoragePolicy(t *testing.T) {
+	workspace := t.TempDir()
+	useTestHome(t, workspace)
 	cfg := DefaultConfig()
 	if cfg.Storage.TmpTTLHours != 72 {
 		t.Fatalf("expected tmp TTL default, got %#v", cfg.Storage)
@@ -497,8 +499,8 @@ func TestDefaultConfigIncludesStoragePolicy(t *testing.T) {
 	if !cfg.Storage.SessionCheckpointAutoPrune {
 		t.Fatalf("expected checkpoint auto prune enabled, got %#v", cfg.Storage)
 	}
-	if cfg.Storage.SessionBackend != "json" {
-		t.Fatalf("expected json session backend default, got %#v", cfg.Storage)
+	if cfg.Storage.SessionBackend != "sqlite" {
+		t.Fatalf("expected sqlite session backend default, got %#v", cfg.Storage)
 	}
 	if cfg.Storage.SQLitePath != "" {
 		t.Fatalf("expected empty sqlite path default, got %#v", cfg.Storage)

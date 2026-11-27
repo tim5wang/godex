@@ -142,7 +142,7 @@ func defaultConfigFile() ConfigFile {
 			SessionCheckpointKeepLatest: 20,
 			SessionCheckpointTTLHours:   168,
 			SessionCheckpointAutoPrune:  true,
-			SessionBackend:              "json",
+			SessionBackend:              "sqlite",
 			SQLitePath:                  "",
 		},
 		Security: SecuritySection{

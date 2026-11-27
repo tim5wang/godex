@@ -6,12 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"os"
-	"path/filepath"
+	"strings"
 
 	"github.com/tim5wang/godex/internal/domain/events"
-	"github.com/tim5wang/godex/internal/platform/fsutil"
 	"github.com/tim5wang/godex/internal/sessionstore"
 )
 
@@ -26,51 +25,29 @@ func (s *Service) readBaseSessionTimeline(sessionID string) []events.Event {
 			return decoded
 		}
 	}
-	if checkpoint, ok, err := s.readSessionCheckpoint(sessionID); ok && err == nil && checkpoint != nil {
-		if s.legacyFileNewerThanCheckpoint(sessionID, timelineFileName) {
-			return s.readRootSessionTimeline(sessionID)
-		}
-		return checkpoint.Timeline
-	}
-	return s.readRootSessionTimeline(sessionID)
+	return nil
 }
 
 func mergeTimelineEvents(base, journal []events.Event) []events.Event {
 	return sessionstore.MergeTimeline(base, journal)
 }
 
-func (s *Service) readRootSessionTimeline(sessionID string) []events.Event {
-	data, exists, err := readOptionalFile(filepath.Join(s.sessionDir(sessionID), timelineFileName))
-	if err != nil || !exists {
-		return nil
-	}
-	var decoded []events.Event
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return nil
-	}
-	return decoded
-}
-
 func (s *Service) readSessionEventJournal(sessionID string) []events.Event {
 	if data, ok, err := s.readSessionStoreData(context.Background(), sessionID); err == nil && ok && len(data.EventJournal) > 0 {
 		return decodeSessionEventJournal(data.EventJournal)
 	}
-	file, err := os.Open(filepath.Join(s.sessionDir(sessionID), eventJournalFileName))
-	if err != nil {
-		return nil
-	}
-	defer file.Close()
-	return decodeSessionEventJournalReader(bufio.NewReader(file))
+	return nil
 }
 
 func decodeSessionEventJournal(data []byte) []events.Event {
-	return decodeSessionEventJournalReader(bufio.NewReader(bytes.NewReader(data)))
+	return decodeSessionEventJournalReader(bytes.NewReader(data))
 }
 
-func decodeSessionEventJournalReader(reader *bufio.Reader) []events.Event {
+func decodeSessionEventJournalReader(reader io.Reader) []events.Event {
+	buffered := bufio.NewReader(reader)
 	var out []events.Event
 	for {
-		line, readErr := reader.ReadBytes('\n')
+		line, readErr := buffered.ReadBytes('\n')
 		line = bytes.TrimSpace(line)
 		if len(line) > 0 {
 			var event events.Event
@@ -98,33 +75,39 @@ func (s *Service) appendSessionEventJournalBatch(session *sessionState, batch []
 	}
 	session.timelineMu.Lock()
 	defer session.timelineMu.Unlock()
-	dir := s.sessionDir(session.id)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(filepath.Join(dir, eventJournalFileName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	if err != nil {
-		return err
-	}
+	var encoded []byte
 	for _, event := range batch {
 		if !events.RecordableEvent(event) || event.Type == events.EventAssistantThinkingDelta {
 			continue
 		}
 		data, err := json.Marshal(event)
 		if err != nil {
-			_ = file.Close()
 			return err
 		}
-		data = append(data, '\n')
-		if _, err := file.Write(data); err != nil {
-			_ = file.Close()
-			return err
-		}
+		encoded = append(encoded, data...)
+		encoded = append(encoded, '\n')
 	}
-	if err := file.Close(); err != nil {
+	if len(encoded) == 0 {
+		return nil
+	}
+	if err := s.sqliteSessionStoreError(); err != nil {
 		return err
 	}
-	return s.syncSessionStoreFromJSON(context.Background(), session)
+	store, ok := s.sqliteSessionStore().(interface {
+		AppendEventJournal(context.Context, string, []byte) error
+	})
+	if !ok {
+		return fmt.Errorf("session store does not support event journal writes")
+	}
+	if err := store.AppendEventJournal(context.Background(), session.id, encoded); err == nil {
+		return nil
+	} else if !strings.Contains(err.Error(), "not found for journal append") {
+		return err
+	}
+	if err := s.persistSession(session, s.now()); err != nil {
+		return err
+	}
+	return store.AppendEventJournal(context.Background(), session.id, encoded)
 }
 
 func (s *Service) rotateSessionEventJournal(session *sessionState) error {
@@ -136,13 +119,16 @@ func (s *Service) rotateSessionEventJournal(session *sessionState) error {
 	}
 	session.timelineMu.Lock()
 	defer session.timelineMu.Unlock()
-	if err := os.Truncate(filepath.Join(s.sessionDir(session.id), eventJournalFileName), 0); err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
+	if err := s.sqliteSessionStoreError(); err != nil {
 		return err
 	}
-	return s.syncSessionStoreFromJSON(context.Background(), session)
+	store, ok := s.sqliteSessionStore().(interface {
+		RotateEventJournal(context.Context, string) error
+	})
+	if !ok {
+		return fmt.Errorf("session store does not support event journal rotation")
+	}
+	return store.RotateEventJournal(context.Background(), session.id)
 }
 
 func (s *Service) writeSessionTimeline(session *sessionState) error {
@@ -151,10 +137,22 @@ func (s *Service) writeSessionTimeline(session *sessionState) error {
 	}
 	session.timelineMu.Lock()
 	defer session.timelineMu.Unlock()
-	if err := fsutil.WriteJSONAtomic(filepath.Join(s.sessionDir(session.id), timelineFileName), session.timeline.Entries(0), 0644); err != nil {
+	data, err := json.MarshalIndent(session.timeline.Entries(0), "", "  ")
+	if err != nil {
 		return err
 	}
-	return s.syncSessionStoreFromJSON(context.Background(), session)
+	store, ok := s.sqliteSessionStore().(interface {
+		SaveTimeline(context.Context, string, json.RawMessage) error
+	})
+	if !ok {
+		return fmt.Errorf("session store does not support timeline updates")
+	}
+	if err := store.SaveTimeline(context.Background(), session.id, data); err == nil {
+		return nil
+	} else if !strings.Contains(err.Error(), "not found for update") {
+		return err
+	}
+	return s.persistSession(session, s.now())
 }
 
 func (s *Service) writeSessionTurns(session *sessionState) error {
@@ -163,18 +161,42 @@ func (s *Service) writeSessionTurns(session *sessionState) error {
 	}
 	session.turnsWriteMu.Lock()
 	defer session.turnsWriteMu.Unlock()
-	if err := fsutil.WriteJSONAtomic(filepath.Join(s.sessionDir(session.id), turnsFileName), session.turnRecords(0), 0644); err != nil {
+	data, err := json.MarshalIndent(session.turnRecords(0), "", "  ")
+	if err != nil {
 		return err
 	}
-	return s.syncSessionStoreFromJSON(context.Background(), session)
+	store, ok := s.sqliteSessionStore().(interface {
+		SaveTurns(context.Context, string, json.RawMessage) error
+	})
+	if !ok {
+		return fmt.Errorf("session store does not support turn updates")
+	}
+	if err := store.SaveTurns(context.Background(), session.id, data); err == nil {
+		return nil
+	} else if !strings.Contains(err.Error(), "not found for update") {
+		return err
+	}
+	return s.persistSession(session, s.now())
 }
 
 func (s *Service) writeSessionQueue(session *sessionState) error {
 	if session == nil {
 		return nil
 	}
-	if err := fsutil.WriteJSONAtomic(filepath.Join(s.sessionDir(session.id), turnQueueFileName), session.queuedTurns(0), 0644); err != nil {
+	data, err := json.MarshalIndent(session.queuedTurns(0), "", "  ")
+	if err != nil {
 		return err
 	}
-	return s.syncSessionStoreFromJSON(context.Background(), session)
+	store, ok := s.sqliteSessionStore().(interface {
+		SaveQueue(context.Context, string, json.RawMessage) error
+	})
+	if !ok {
+		return fmt.Errorf("session store does not support queue updates")
+	}
+	if err := store.SaveQueue(context.Background(), session.id, data); err == nil {
+		return nil
+	} else if !strings.Contains(err.Error(), "not found for update") {
+		return err
+	}
+	return s.persistSession(session, s.now())
 }

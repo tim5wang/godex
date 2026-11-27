@@ -19,6 +19,7 @@ import (
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/domain/task"
 	"github.com/tim5wang/godex/internal/domain/todo"
+	"github.com/tim5wang/godex/internal/sessionstore"
 	"github.com/tim5wang/godex/internal/tools"
 )
 
@@ -628,10 +629,6 @@ func TestExecuteCronRoutesToRuntimeHandler(t *testing.T) {
 
 func writeHistorySessionArchive(t *testing.T, cfg *config.Config, sessionID, title string, updatedAt time.Time, messages []protocol.Message, refs []string) {
 	t.Helper()
-	dir := filepath.Join(cfg.SessionsDir, sessionID)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatalf("mkdir session archive dir: %v", err)
-	}
 	manifestData, err := json.MarshalIndent(map[string]interface{}{
 		"session_id": sessionID,
 		"title":      title,
@@ -640,9 +637,6 @@ func writeHistorySessionArchive(t *testing.T, cfg *config.Config, sessionID, tit
 	if err != nil {
 		t.Fatalf("marshal manifest: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifestData, 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
 	stateData, err := json.MarshalIndent(agent.SessionState{
 		Messages:       messages,
 		TranscriptRefs: refs,
@@ -650,8 +644,13 @@ func writeHistorySessionArchive(t *testing.T, cfg *config.Config, sessionID, tit
 	if err != nil {
 		t.Fatalf("marshal state: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "state.json"), stateData, 0644); err != nil {
-		t.Fatalf("write state: %v", err)
+	store, err := sessionstore.NewSQLiteStore(filepath.Join(cfg.StateDir, "session-store.sqlite"))
+	if err != nil {
+		t.Fatalf("open session store: %v", err)
+	}
+	defer store.Close()
+	if err := store.Save(context.Background(), sessionstore.SessionData{SessionID: sessionID, Manifest: manifestData, State: stateData}); err != nil {
+		t.Fatalf("save session archive: %v", err)
 	}
 }
 

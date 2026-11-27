@@ -723,7 +723,7 @@ Acceptance criteria:
 Implementation note:
 
 - The current implementation adds `internal/sessionstore`, a blob-level store interface with JSON backend, SQLite backend, diagnostics, and a single-session copy/import/export helper.
-- JSON/file storage remains the default; SQLite is enabled only with `storage.session_backend: sqlite` or `GODEX_STORAGE_SESSION_BACKEND=sqlite`. The default SQLite path is `StateDir/session-store.sqlite`, and can be overridden with `storage.sqlite_path` or `GODEX_STORAGE_SQLITE_PATH`.
+- SQLite is the default online backend. Its default path is `StateDir/session-store.sqlite`, overridable with `storage.sqlite_path` or `GODEX_STORAGE_SQLITE_PATH`. `godex migrate sessions` idempotently imports historical JSON sessions and verifies each session digest; after confirmation the JSON directory is archived and the online path no longer falls back to it.
 - When SQLite is enabled, backend persistence and restore use session store blobs for manifest, state, timeline, turns, queue, event journal, graph, and checkpoint data while preserving existing entry/channel behavior.
 - Storage doctor reports the active session backend, path, schema version, and health.
 - Phase 5 does not implement cloud/object storage, server database storage, or forced JSON-to-SQLite migration.

@@ -123,6 +123,28 @@ make release DIST_DIR="$dist_dir"
 make release-startup-check DIST_DIR="$dist_dir"
 ```
 
+### 2026-11-28 Session 存量切换
+
+本机旧 JSON session 目录包含 401 个完整会话、约 4.9 GB。切换使用
+`godex migrate sessions` 一次性导入
+`~/.godex/state/session-store.sqlite`，并为每个会话记录源和目标内容摘要的
+幂等报告。导入结果为 401 个成功、0 个跳过、0 个失败，所有摘要一致。代表性
+长会话 `web-dc810c6bf8ee4aaf` 通过 HTTP 读取到 1,088 条消息，确认历史状态可
+恢复。
+
+迁移完成后原 JSON 目录移至
+`~/.godex/archive/sessions-legacy-json-20261127T174334Z`，`latest` 指针与迁移
+报告保留。在线 `ListSessions`、会话打开、timeline/journal、graph 和损坏审计
+路径均只使用 SQLite。附件仍按 session ID 保存在 `sessions_dir` 下的
+`attachments/` 子目录。
+
+```sh
+godex migrate sessions \
+  --from "$HOME/.godex/sessions" \
+  --to "$HOME/.godex/state/session-store.sqlite" \
+  --report "$HOME/.godex/state/session-migration-report.json"
+```
+
 ## M2 验收
 
 ### 交付与版本

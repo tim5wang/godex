@@ -123,8 +123,9 @@ func (b *sessionEventBatcher) flushBatch(batch []events.Event) {
 	if b == nil || b.service == nil || b.session == nil || len(batch) == 0 {
 		return
 	}
-	_ = b.service.appendSessionEventJournalBatch(b.session, batch)
-	_ = b.service.writeSessionTimeline(b.session)
+	if err := b.service.appendSessionEventJournalBatch(b.session, batch); err == nil {
+		_ = b.service.writeSessionTimeline(b.session)
+	}
 }
 
 // isHighFrequencyRuntimeDelta reports events that stream at high frequency and

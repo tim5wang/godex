@@ -24,12 +24,13 @@ require (
 	github.com/spf13/afero/sftpfs v1.15.0
 	github.com/tetratelabs/wazero v1.12.0
 	github.com/tim5wang/agent-local-voice-engine v0.0.0-20260909152619-71eb1897ab4e
-	github.com/tim5wang/gmem v0.1.1
+	github.com/tim5wang/gmem v0.1.2
 	github.com/tim5wang/min-tui v0.5.13
 	github.com/xuri/excelize/v2 v2.10.0
 	github.com/ysmood/gson v0.7.3
 	golang.org/x/crypto v0.54.0
 	golang.org/x/net v0.56.0
+	golang.org/x/sys v0.47.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.49.1
 )
@@ -60,7 +61,6 @@ require (
 	github.com/ysmood/goob v0.4.0 // indirect
 	github.com/ysmood/got v0.40.0 // indirect
 	github.com/ysmood/leakless v0.9.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
 	golang.org/x/term v0.45.0 // indirect
 	golang.org/x/text v0.40.0 // indirect
 	gopkg.in/check.v1 v1.0.0-20190902080502-41f04d3bba15 // indirect

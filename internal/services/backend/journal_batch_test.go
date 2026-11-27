@@ -2,10 +2,6 @@ package backend
 
 import (
 	"context"
-	"encoding/json"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -107,23 +103,12 @@ func TestSessionEventBatcherWritesThroughTurnBoundary(t *testing.T) {
 
 func readJournalOrEmpty(t *testing.T, service *Service, sessionID string) []events.Event {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(service.sessionDir(sessionID), eventJournalFileName))
-	if os.IsNotExist(err) {
-		return nil
-	}
+	data, exists, err := service.readSessionStoreData(context.Background(), sessionID)
 	if err != nil {
 		t.Fatalf("read event journal: %v", err)
 	}
-	var decoded []events.Event
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		var event events.Event
-		if err := json.Unmarshal([]byte(line), &event); err != nil {
-			t.Fatalf("decode event journal line: %v", err)
-		}
-		decoded = append(decoded, event)
+	if !exists || len(data.EventJournal) == 0 {
+		return nil
 	}
-	return decoded
+	return decodeSessionEventJournal(data.EventJournal)
 }

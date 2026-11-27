@@ -15,29 +15,22 @@ func newSessionStore(cfg *config.Config) (sessionstore.Store, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("missing config")
 	}
-	backend := strings.ToLower(strings.TrimSpace(cfg.Storage.SessionBackend))
-	if backend == "sqlite" {
-		path := strings.TrimSpace(cfg.Storage.SQLitePath)
-		if path == "" {
-			path = filepath.Join(cfg.StateDir, "session-store.sqlite")
-		}
-		return sessionstore.NewSQLiteStore(path)
+	path := strings.TrimSpace(cfg.Storage.SQLitePath)
+	if path == "" {
+		path = filepath.Join(cfg.StateDir, "session-store.sqlite")
 	}
-	return sessionstore.NewJSONStore(cfg.SessionsDir), nil
+	return sessionstore.NewSQLiteStore(path)
 }
 
 func (s *Service) sqliteSessionStore() sessionstore.Store {
 	if s == nil || s.store == nil || s.cfg == nil {
 		return nil
 	}
-	if strings.ToLower(strings.TrimSpace(s.cfg.Storage.SessionBackend)) != "sqlite" {
-		return nil
-	}
 	return s.store
 }
 
 func (s *Service) sqliteSessionStoreError() error {
-	if s == nil || s.cfg == nil || strings.ToLower(strings.TrimSpace(s.cfg.Storage.SessionBackend)) != "sqlite" {
+	if s == nil || s.cfg == nil {
 		return nil
 	}
 	if s.storeErr != nil {
@@ -57,9 +50,9 @@ func (s *Service) SessionStoreDiagnostics(ctx context.Context) sessionstore.Diag
 		backend := ""
 		sqlitePath := ""
 		if s.cfg != nil {
-			backend = strings.ToLower(strings.TrimSpace(s.cfg.Storage.SessionBackend))
+			backend = "sqlite"
 			sqlitePath = strings.TrimSpace(s.cfg.Storage.SQLitePath)
-			if backend == "sqlite" && sqlitePath == "" {
+			if sqlitePath == "" {
 				sqlitePath = filepath.Join(s.cfg.StateDir, "session-store.sqlite")
 			}
 		}
@@ -98,7 +91,14 @@ func (s *Service) ImportSessionFromStore(ctx context.Context, sessionID string, 
 }
 
 func (s *Service) DiagnoseSessions(ctx context.Context, req sessionrepair.Request) (sessionrepair.Report, error) {
-	_ = ctx
+	if req.SessionsDir == "" && singleSessionRequest(req) {
+		sessions, err := s.sqliteRepairInputs(ctx, req.SessionID)
+		if err != nil {
+			return sessionrepair.Report{}, err
+		}
+		req.Sessions = sessions
+		req.SessionsDir = filepath.Join(s.cfg.StateDir, "session-repair")
+	}
 	if strings.TrimSpace(req.SessionsDir) == "" && s != nil && s.cfg != nil {
 		req.SessionsDir = s.cfg.SessionsDir
 	}
@@ -110,7 +110,14 @@ func (s *Service) DiagnoseSessions(ctx context.Context, req sessionrepair.Reques
 }
 
 func (s *Service) RepairSessions(ctx context.Context, req sessionrepair.Request) (sessionrepair.Report, error) {
-	_ = ctx
+	if req.SessionsDir == "" && singleSessionRequest(req) {
+		sessions, err := s.sqliteRepairInputs(ctx, req.SessionID)
+		if err != nil {
+			return sessionrepair.Report{}, err
+		}
+		req.Sessions = sessions
+		req.SessionsDir = filepath.Join(s.cfg.StateDir, "session-repair")
+	}
 	if strings.TrimSpace(req.SessionsDir) == "" && s != nil && s.cfg != nil {
 		req.SessionsDir = s.cfg.SessionsDir
 	}
@@ -118,4 +125,23 @@ func (s *Service) RepairSessions(ctx context.Context, req sessionrepair.Request)
 		req.Now = s.now()
 	}
 	return sessionrepair.Repair(req)
+}
+
+func singleSessionRequest(req sessionrepair.Request) bool {
+	return strings.TrimSpace(req.SessionID) != "" && len(req.Sessions) == 0 && strings.TrimSpace(req.SessionsDir) == ""
+}
+
+func (s *Service) sqliteRepairInputs(ctx context.Context, sessionID string) ([]sessionrepair.SessionInput, error) {
+	data, exists, err := s.readSessionStoreData(ctx, sessionID)
+	if err != nil || !exists {
+		return nil, err
+	}
+	return []sessionrepair.SessionInput{{
+		SessionID: sessionID,
+		Manifest:  data.Manifest,
+		State:     data.State,
+		Turns:     data.Turns,
+		Queue:     data.Queue,
+		Timeline:  data.Timeline,
+	}}, nil
 }

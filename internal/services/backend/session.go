@@ -27,15 +27,22 @@ func (s *Service) recoverQueuedSessions() {
 	if s == nil || s.cfg == nil || strings.TrimSpace(s.cfg.SessionsDir) == "" {
 		return
 	}
-	entries, err := os.ReadDir(s.cfg.SessionsDir)
+	if err := s.sqliteSessionStoreError(); err != nil {
+		return
+	}
+	store := s.sqliteSessionStore()
+	if store == nil {
+		return
+	}
+	ids, err := store.List(context.Background())
 	if err != nil {
 		return
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() || len(s.readSessionQueue(entry.Name())) == 0 {
+	for _, id := range ids {
+		if len(s.readSessionQueue(id)) == 0 {
 			continue
 		}
-		manifest, err := s.readSessionListManifest(context.Background(), entry.Name())
+		manifest, err := s.readSessionListManifest(context.Background(), id)
 		if err != nil || manifest == nil {
 			continue
 		}
@@ -360,19 +367,13 @@ func validateSessionProjectDir(value string) (string, error) {
 // sessions are checked at the boundary, while already-persisted sessions
 // may be reopened even if their workspace was deleted.
 func (s *Service) sessionPersisted(sessionID string) bool {
-	if s == nil || s.cfg == nil || strings.TrimSpace(s.cfg.SessionsDir) == "" {
+	if s == nil || s.cfg == nil {
 		return false
-	}
-	if info, err := os.Stat(s.sessionDir(sessionID)); err == nil && info.IsDir() {
-		return true
 	}
 	if store := s.sqliteSessionStore(); store != nil && s.storeErr == nil {
 		if loader, ok := store.(sessionstore.ManifestLoader); ok {
 			_, exists, err := loader.LoadManifest(context.Background(), sessionID)
 			return err == nil && exists
-		}
-		if _, exists, err := store.Load(context.Background(), sessionID); err == nil && exists {
-			return true
 		}
 	}
 	return false
@@ -411,10 +412,15 @@ func (s *Service) legacySessionIDIfPresent(locator SessionLocator, scopedSession
 	if locator.Channel == "step" && locator.UserID != "" {
 		return ""
 	}
-	if s == nil || s.cfg == nil || strings.TrimSpace(s.cfg.SessionsDir) == "" {
+	if s == nil || s.cfg == nil {
 		return ""
 	}
-	if _, err := os.Stat(filepath.Join(s.cfg.SessionsDir, scopedSessionID)); err == nil {
+	store := s.sqliteSessionStore()
+	if store == nil || s.storeErr != nil {
+		return ""
+	}
+	_, exists, err := manifestForSession(store, context.Background(), scopedSessionID)
+	if err == nil && exists {
 		return ""
 	}
 	legacyLocator := locator
@@ -429,7 +435,8 @@ func (s *Service) legacySessionIDIfPresent(locator SessionLocator, scopedSession
 	if legacySessionID == scopedSessionID {
 		return ""
 	}
-	if _, err := os.Stat(filepath.Join(s.cfg.SessionsDir, legacySessionID)); err == nil {
+	_, exists, err = manifestForSession(store, context.Background(), legacySessionID)
+	if err == nil && exists {
 		return legacySessionID
 	}
 	// Last-resort fallback: the computed id and the metadata-stripped id
@@ -452,33 +459,32 @@ func (s *Service) legacySessionIDIfPresent(locator SessionLocator, scopedSession
 // or more than one directory match, to avoid silently merging unrelated
 // sessions that happen to share the same (channel, key) pair.
 func (s *Service) findExistingOnDiskSessionIDForLocator(locator SessionLocator) string {
-	if s == nil || s.cfg == nil || strings.TrimSpace(s.cfg.SessionsDir) == "" {
+	if s == nil || s.cfg == nil {
 		return ""
 	}
 	normalized := normalizeLocator(locator)
 	targetChannel := normalized.Channel
 	targetKey := normalized.Key
 	targetUserID := normalized.UserID
-	entries, err := os.ReadDir(s.cfg.SessionsDir)
+	store := s.sqliteSessionStore()
+	if store == nil || s.storeErr != nil {
+		return ""
+	}
+	ids, err := store.List(context.Background())
 	if err != nil {
 		return ""
 	}
 	var match string
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		manifestPath := filepath.Join(s.cfg.SessionsDir, entry.Name(), manifestFileName)
-		data, err := os.ReadFile(manifestPath)
-		if err != nil {
-			continue
-		}
-		var manifest SessionManifest
-		if err := json.Unmarshal(data, &manifest); err != nil {
+	for _, id := range ids {
+		manifest, exists, err := manifestForSession(store, context.Background(), id)
+		if err != nil || !exists {
 			continue
 		}
 		ml := normalizeLocator(manifest.Locator)
 		if ml.Channel != targetChannel || ml.Key != targetKey || ml.UserID != targetUserID {
+			continue
+		}
+		if !sameProjectDir(ml.Metadata, normalized.Metadata) {
 			continue
 		}
 		if match != "" {
@@ -487,10 +493,35 @@ func (s *Service) findExistingOnDiskSessionIDForLocator(locator SessionLocator) 
 		}
 		match = strings.TrimSpace(manifest.SessionID)
 		if match == "" {
-			match = entry.Name()
+			match = id
 		}
 	}
 	return match
+}
+
+func sameProjectDir(left, right map[string]string) bool {
+	leftDir := cleanProjectDir(left[sessionProjectDirMetadataKey])
+	rightDir := cleanProjectDir(right[sessionProjectDirMetadataKey])
+	if leftDir == "" || rightDir == "" {
+		return true
+	}
+	return leftDir == rightDir
+}
+
+func manifestForSession(store sessionstore.Store, ctx context.Context, id string) (*SessionManifest, bool, error) {
+	loader, ok := store.(sessionstore.ManifestLoader)
+	if !ok {
+		return nil, false, fmt.Errorf("session store does not support manifest-only reads")
+	}
+	raw, exists, err := loader.LoadManifest(ctx, id)
+	if err != nil || !exists {
+		return nil, exists, err
+	}
+	var manifest SessionManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return nil, true, err
+	}
+	return &manifest, true, nil
 }
 
 // ForkSession creates a new linked session from the current transcript.
@@ -606,17 +637,8 @@ func (s *Service) ForkSession(ctx context.Context, sessionID string, req ForkReq
 // Submit appends an inbound envelope and runs one serialized agent turn.
 func (s *Service) ListSessions(ctx context.Context, filter SessionListFilter) ([]ListedSession, error) {
 	ids := map[string]struct{}{}
-	entries, err := os.ReadDir(s.cfg.SessionsDir)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return nil, err
-		}
-	} else {
-		for _, entry := range entries {
-			if entry.IsDir() {
-				ids[entry.Name()] = struct{}{}
-			}
-		}
+	if err := s.sqliteSessionStoreError(); err != nil {
+		return nil, err
 	}
 	if store := s.sqliteSessionStore(); store != nil && s.storeErr == nil {
 		storeIDs, err := store.List(ctx)
@@ -655,31 +677,13 @@ func (s *Service) ListSessions(ctx context.Context, filter SessionListFilter) ([
 		title := strings.TrimSpace(manifest.Title)
 		if title == "" || title == "New chat" {
 			// Old sessions without a real title are the exceptional slow path:
-			// load state once, derive the title, and persist it. Normal list calls
-			// read manifests only and never deserialize full conversation state.
-			fullManifest, state, err := s.readSessionListFiles(sessionID)
-			if err != nil {
+			// load state once, derive the title, and persist it. Normal list
+			// calls read manifests only.
+			if err := s.backfillSessionTitle(ctx, manifest, &title); err != nil {
 				return nil, err
 			}
-			if fullManifest != nil {
-				manifest = fullManifest
-				manifest.Locator = normalizeLocator(manifest.Locator)
-			}
-			if state == nil {
-				return nil, newSessionCorruptError(sessionID, "missing %s while backfilling title", stateFileName)
-			}
-			derived := deriveSessionTitle(*state)
-			if derived != "" && derived != "New chat" {
+			if derived := title; derived != "" && derived != "New chat" {
 				title = derived
-				manifest.Title = title
-				stateData, err := json.Marshal(state)
-				if err != nil {
-					return nil, err
-				}
-				manifest.StateDigest = stateDigest(stateData)
-				if err := s.writeManifest(*manifest); err != nil {
-					return nil, err
-				}
 			}
 		}
 
@@ -711,8 +715,29 @@ func (s *Service) ListSessions(ctx context.Context, filter SessionListFilter) ([
 	return listed, nil
 }
 
-// readSessionListManifest uses a store's metadata-only path when available.
-// The file fallback only decodes listing metadata and is not a runtime load.
+func (s *Service) backfillSessionTitle(ctx context.Context, manifest *SessionManifest, title *string) error {
+	data, exists, err := s.readSessionStoreData(ctx, manifest.SessionID)
+	if err != nil {
+		return err
+	}
+	if !exists || len(data.State) == 0 {
+		return newSessionCorruptError(manifest.SessionID, "missing %s while backfilling title", stateFileName)
+	}
+	var state agent.SessionState
+	if err := json.Unmarshal(data.State, &state); err != nil {
+		return newSessionCorruptError(manifest.SessionID, "decode %s: %v", stateFileName, err)
+	}
+	derived := deriveSessionTitle(state)
+	if derived == "" || derived == "New chat" {
+		return nil
+	}
+	*title = derived
+	manifest.Title = derived
+	manifest.StateDigest = stateDigest(data.State)
+	return s.writeManifest(*manifest)
+}
+
+// readSessionListManifest uses the store's metadata-only path.
 func (s *Service) readSessionListManifest(ctx context.Context, sessionID string) (*SessionManifest, error) {
 	if s.storeErr != nil {
 		return nil, s.storeErr
@@ -729,8 +754,7 @@ func (s *Service) readSessionListManifest(ctx context.Context, sessionID string)
 			}
 		}
 	}
-	manifest, _, err := s.readSessionListFiles(sessionID)
-	return manifest, err
+	return nil, nil
 }
 
 // DeleteSession permanently removes one persisted session and its attachments.
@@ -768,23 +792,6 @@ func (s *Service) RenameSession(ctx context.Context, sessionID, title string) (*
 	if err := s.writeManifest(*manifest); err != nil {
 		return nil, err
 	}
-	// Keep the SQLite store's manifest blob in sync when it is active.
-	if store := s.sqliteSessionStore(); store != nil && s.storeErr == nil {
-		data, ok, err := store.Load(ctx, sessionID)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			manifestData, err := json.Marshal(manifest)
-			if err != nil {
-				return nil, err
-			}
-			data.Manifest = manifestData
-			if err := store.Save(ctx, data); err != nil {
-				return nil, err
-			}
-		}
-	}
 	return &ListedSession{
 		SessionID:      manifest.SessionID,
 		Locator:        manifest.Locator,
@@ -815,25 +822,15 @@ func (s *Service) DeleteSession(ctx context.Context, sessionID string) error {
 		s.mu.Unlock()
 	}()
 	dir := s.sessionDir(sessionID)
-	if _, err := os.Stat(dir); err != nil {
-		if os.IsNotExist(err) {
-			s.mu.Lock()
-			_, loaded := s.sessions[sessionID]
-			s.mu.Unlock()
-			storeFound := false
-			if s.store != nil && s.storeErr == nil {
-				if _, ok, loadErr := s.store.Load(ctx, sessionID); loadErr != nil {
-					return loadErr
-				} else {
-					storeFound = ok
-				}
-			}
-			if !loaded && !storeFound {
-				return newSessionNotFoundError(sessionID)
-			}
-		} else {
-			return err
-		}
+	s.mu.Lock()
+	_, loaded := s.sessions[sessionID]
+	s.mu.Unlock()
+	_, storeFound, err := s.readSessionStoreData(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if !loaded && !storeFound {
+		return newSessionNotFoundError(sessionID)
 	}
 
 	var (

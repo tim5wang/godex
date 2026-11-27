@@ -3,7 +3,6 @@ package backend
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/sessiongraph"
@@ -28,8 +27,6 @@ func (s *Service) readSessionForOpen(id string) (*sessionOpenSnapshot, error) {
 		if data.Checkpoint != nil && len(data.Checkpoint.Manifest) > 0 && len(data.Checkpoint.State) > 0 {
 			cp, _, cpErr = decodeSessionCheckpoint(id, data.Checkpoint, false)
 		}
-	} else {
-		cp, _, cpErr = s.readFileSessionCheckpoint(id)
 	}
 	if cpErr != nil {
 		cp = nil
@@ -37,8 +34,6 @@ func (s *Service) readSessionForOpen(id string) (*sessionOpenSnapshot, error) {
 	out := &sessionOpenSnapshot{}
 	if stored {
 		out.Manifest, out.State, err = s.decodeStoredSessionFiles(id, data)
-	} else {
-		out.Manifest, out.State, err = s.readSessionFilesWithCheckpoint(id, cp, cpErr)
 	}
 	if err != nil {
 		return nil, err
@@ -46,25 +41,14 @@ func (s *Service) readSessionForOpen(id string) (*sessionOpenSnapshot, error) {
 	if cp != nil {
 		out.Timeline, out.Turns, out.Queue = cp.Timeline, cp.Turns, cp.Queue
 	}
-	readRoot := func(name string, target any) {
-		if raw, ok, err := readOptionalFile(filepath.Join(s.sessionDir(id), name)); err == nil && ok {
-			_ = json.Unmarshal(raw, target)
-		}
-	}
 	if stored && len(data.Timeline) > 0 && json.Unmarshal(data.Timeline, &out.Timeline) == nil {
 		// The store's root snapshot is authoritative.
-	} else if cp == nil || s.legacyFileNewerThanCheckpoint(id, timelineFileName) {
-		out.Timeline = s.readRootSessionTimeline(id)
 	}
 	if stored && len(data.Turns) > 0 {
 		_ = json.Unmarshal(data.Turns, &out.Turns)
-	} else if cp == nil || s.legacyFileNewerThanCheckpoint(id, turnsFileName) {
-		readRoot(turnsFileName, &out.Turns)
 	}
 	if stored && len(data.Queue) > 0 {
 		_ = json.Unmarshal(data.Queue, &out.Queue)
-	} else if cp == nil || s.legacyFileNewerThanCheckpoint(id, turnQueueFileName) {
-		readRoot(turnQueueFileName, &out.Queue)
 	}
 	out.Turns = normalizeTurnRecords(out.Turns)
 	out.Queue = normalizeQueuedTurns(out.Queue)
@@ -85,12 +69,6 @@ func (s *Service) readSessionForOpen(id string) (*sessionOpenSnapshot, error) {
 	var journal []events.Event
 	if stored && len(data.EventJournal) > 0 {
 		journal = decodeSessionEventJournal(data.EventJournal)
-	} else {
-		// Avoid calling readSessionEventJournal, which would Load the entire
-		// SQLite row again just to find an empty journal.
-		if raw, ok, err := readOptionalFile(filepath.Join(s.sessionDir(id), eventJournalFileName)); err == nil && ok {
-			journal = decodeSessionEventJournal(raw)
-		}
 	}
 	out.Timeline = mergeTimelineEvents(out.Timeline, journal)
 	out.Graph, err = s.decodeSessionGraph(id, data.Graph)

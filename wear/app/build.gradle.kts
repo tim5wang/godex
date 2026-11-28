@@ -15,8 +15,8 @@ android {
         applicationId = "com.godex.wear"
         minSdk = 30
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         // The watch talks to one godex node; the base URL is configured at
         // runtime (DataStore) and defaults to the emulator's host loopback.
     }

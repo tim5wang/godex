@@ -107,7 +107,7 @@ func TestDreamWatermarkIgnoresReadsAndDerivedWrites(t *testing.T) {
 	if candidates != 0 {
 		t.Fatal("derived reference became a review task")
 	}
-	runs, _ := s.DreamRuns(ctx, testScope(), c.ID)
+	runs, _ := memoryRuns(t, ctx, s, testScope(), c.ID)
 	raw, _ := json.Marshal(runs[0]["result"])
 	if !strings.Contains(string(raw), `"references"`) {
 		t.Fatal("reference insight missing")
@@ -247,7 +247,7 @@ func TestDreamRollbackPreservesEvidenceAndRefusesConcurrentEdits(t *testing.T) {
 					t.Fatal("generated candidate survived rollback")
 				}
 			}
-			runs, _ := s.DreamRuns(ctx, testScope(), c.ID)
+			runs, _ := memoryRuns(t, ctx, s, testScope(), c.ID)
 			if len(runs) != 1 || runs[0]["status"] != "reverted" {
 				t.Fatalf("history: %+v", runs)
 			}
@@ -287,7 +287,7 @@ func TestDreamExpiredLeaseRecoveredAfterReopen(t *testing.T) {
 	if err = s.FinishDream(ctx, testScope(), *replacement, DreamResult{Summary: "recovered"}, nil, now.Add(4*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	runs, _ := s.DreamRuns(ctx, testScope(), c.ID)
+	runs, _ := memoryRuns(t, ctx, s, testScope(), c.ID)
 	if len(runs) != 2 || runs[1]["status"] != "failed" {
 		t.Fatalf("expired history stuck running: %+v", runs)
 	}

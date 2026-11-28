@@ -12,11 +12,11 @@ import (
 )
 
 type MemoryIssue struct {
-	ID        string `json:"id"`
-	Facts     []Fact `json:"facts"`
-	CreatedAt string `json:"created_at"`
-	issueIDs  []string
-	before    map[string]Fact
+	ID        string          `json:"id"`
+	Facts     []Fact          `json:"facts"`
+	CreatedAt string          `json:"created_at"`
+	IssueIDs  []string        `json:"issue_ids,omitempty"`
+	Before    map[string]Fact `json:"before,omitempty"`
 }
 
 type memoryIssueEvidence struct {
@@ -83,44 +83,6 @@ func persistDreamIssues(ctx context.Context, tx *sql.Tx, tenant string, in Dream
 	return ids, nil
 }
 
-// MemoryIssues coalesces overlapping conflicts into one decision. Evidence
-// changed by a person since detection is not silently acted on by an old issue.
-func (s *Store) MemoryIssues(ctx context.Context, scope Scope, id string) ([]MemoryIssue, error) {
-	tenant, owner := scopeArgs(scope)
-	if _, err := s.getContext(ctx, tenant, owner, id); err != nil {
-		return nil, err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	lifecycle, err := s.checkPhase(ctx, tx, scope, id, false)
-	if err != nil {
-		return nil, err
-	}
-	if lifecycle.Gmem() {
-		target := s.authorityFor(scope, id, lifecycle.Operation)
-		if target == nil {
-			return nil, ErrConflict
-		}
-		c, baseline, err := lockedFactCutover(ctx, tx, scope, id, lifecycle.Operation)
-		if err != nil {
-			return nil, err
-		}
-		facts, err := target.Facts(ctx, c, baseline)
-		if err != nil {
-			return nil, err
-		}
-		byID := make(map[string]Fact, len(facts))
-		for _, f := range facts {
-			byID[f.ID] = f
-		}
-		return memoryIssuesWithFacts(ctx, tx, tenant, id, func(key string) (Fact, error) { return factFromSnapshot(byID, key) })
-	}
-	return memoryIssuesTx(ctx, tx, tenant, id)
-}
-
 func memoryIssuesTx(ctx context.Context, tx *sql.Tx, tenant, id string) ([]MemoryIssue, error) {
 	return memoryIssuesWithFacts(ctx, tx, tenant, id, func(key string) (Fact, error) {
 		return getFactTx(ctx, tx, tenant, id, key)
@@ -153,7 +115,7 @@ func memoryIssuesWithFacts(ctx context.Context, tx *sql.Tx, tenant, id string, l
 		if err = json.Unmarshal([]byte(r.raw), &e); err != nil {
 			return nil, err
 		}
-		issue := MemoryIssue{ID: r.id, CreatedAt: r.created, issueIDs: []string{r.id}, before: map[string]Fact{}}
+		issue := MemoryIssue{ID: r.id, CreatedAt: r.created, IssueIDs: []string{r.id}, Before: map[string]Fact{}}
 		valid := true
 		for _, before := range e.Before {
 			f, e2 := load(before.ID)
@@ -162,7 +124,7 @@ func memoryIssuesWithFacts(ctx context.Context, tx *sql.Tx, tenant, id string, l
 				break
 			}
 			issue.Facts = append(issue.Facts, f)
-			issue.before[f.ID] = before
+			issue.Before[f.ID] = before
 		}
 		if !valid || len(issue.Facts) < 2 {
 			continue
@@ -177,7 +139,7 @@ func coalesceMemoryIssues(groups []MemoryIssue) []MemoryIssue {
 		for j := i + 1; j < len(groups); {
 			found := false
 			for _, f := range groups[j].Facts {
-				if _, ok := groups[i].before[f.ID]; ok {
+				if _, ok := groups[i].Before[f.ID]; ok {
 					found = true
 					break
 				}
@@ -187,15 +149,15 @@ func coalesceMemoryIssues(groups []MemoryIssue) []MemoryIssue {
 				continue
 			}
 			for _, f := range groups[j].Facts {
-				old, ok := groups[i].before[f.ID]
+				old, ok := groups[i].Before[f.ID]
 				if !ok {
 					groups[i].Facts = append(groups[i].Facts, f)
 				}
 				if !ok || old.Status != "confirmed" {
-					groups[i].before[f.ID] = groups[j].before[f.ID]
+					groups[i].Before[f.ID] = groups[j].Before[f.ID]
 				}
 			}
-			groups[i].issueIDs = append(groups[i].issueIDs, groups[j].issueIDs...)
+			groups[i].IssueIDs = append(groups[i].IssueIDs, groups[j].IssueIDs...)
 			groups = append(groups[:j], groups[j+1:]...)
 			j = i + 1
 		}
@@ -263,10 +225,10 @@ func planHumanResolution(issues []MemoryIssue, issueID string, input ResolveMemo
 		if issue.ID != issueID {
 			continue
 		}
-		if _, ok := issue.before[input.KeepID]; !ok {
+		if _, ok := issue.Before[input.KeepID]; !ok {
 			return resolution, ErrInvalid
 		}
-		resolution.IssueIDs = issue.issueIDs
+		resolution.IssueIDs = issue.IssueIDs
 		for _, f := range issue.Facts {
 			if input.Versions[f.ID] != f.Version {
 				return resolution, ErrConflict
@@ -280,7 +242,7 @@ func planHumanResolution(issues []MemoryIssue, issueID string, input ResolveMemo
 			status := "archived"
 			if f.ID == input.KeepID {
 				status = "observed"
-				if issue.before[f.ID].Current(now) {
+				if issue.Before[f.ID].Current(now) {
 					status = "confirmed"
 				}
 			}

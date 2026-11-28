@@ -8,6 +8,7 @@ import (
 
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/message"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 func entityToolProperties() map[string]any {
@@ -40,7 +41,7 @@ func (s *Service) handleMemoryEntity(ctx context.Context, sessionID string, bind
 		return nil, err
 	}
 	if input.Action == "entities" {
-		page, e := store.ListMemoryEntities(ctx, binding.Scope, binding.ContextID, input.Query, input.Cursor, input.Limit)
+		page, e := workcontextmemory.New(store).Entities(ctx, binding.Scope, binding.ContextID, input.Query, input.Cursor, input.Limit)
 		if e != nil {
 			return nil, e
 		}

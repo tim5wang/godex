@@ -7,22 +7,26 @@ import (
 	"strings"
 
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 // Tool-facing operations deliberately exclude host evidence receipts, identity,
 // desktop and authorization fields. Only evidence IDs may come from the model.
 type memoryVerificationToolOperation struct {
-	Action      string                 `json:"action"`
-	FactID      string                 `json:"fact_id,omitempty"`
-	IfVersion   int                    `json:"if_version,omitempty"`
-	FactIDs     []string               `json:"fact_ids,omitempty"`
-	Versions    map[string]int         `json:"versions,omitempty"`
-	KeepID      string                 `json:"keep_id,omitempty"`
-	IssueID     string                 `json:"issue_id,omitempty"`
-	Reason      string                 `json:"reason"`
-	BlockKind   string                 `json:"block_kind,omitempty"`
-	Replacement *workcontext.FactInput `json:"replacement,omitempty"`
-	EvidenceIDs []string               `json:"evidence_ids,omitempty"`
+	Action           string                 `json:"action"`
+	FactID           string                 `json:"fact_id,omitempty"`
+	IfVersion        int                    `json:"if_version,omitempty"`
+	FactIDs          []string               `json:"fact_ids,omitempty"`
+	Versions         map[string]int         `json:"versions,omitempty"`
+	KeepID           string                 `json:"keep_id,omitempty"`
+	IssueID          string                 `json:"issue_id,omitempty"`
+	Reason           string                 `json:"reason"`
+	BlockKind        string                 `json:"block_kind,omitempty"`
+	Replacement      *workcontext.FactInput `json:"replacement,omitempty"`
+	EvidenceIDs      []string               `json:"evidence_ids,omitempty"`
+	SourceSessionID  string                 `json:"source_session_id,omitempty"`
+	SourceTurnID     string                 `json:"source_turn_id,omitempty"`
+	SourceTranscript string                 `json:"source_transcript,omitempty"`
 }
 
 func memoryVerificationToolProperties() map[string]any {
@@ -34,9 +38,10 @@ func memoryVerificationToolProperties() map[string]any {
 			"action":  map[string]any{"type": "string", "enum": []string{"confirm", "archive", "merge", "replace", "resolve_conflict", "block"}},
 			"fact_id": str, "if_version": map[string]any{"type": "integer", "minimum": 1, "description": "Mandatory current fact version for confirm/archive/replace/block; group actions require versions for every member."}, "fact_ids": map[string]any{"type": "array", "minItems": 2, "maxItems": 32, "items": str},
 			"versions": map[string]any{"type": "object", "additionalProperties": map[string]string{"type": "integer"}}, "keep_id": str, "issue_id": str, "reason": str,
-			"block_kind":   map[string]any{"type": "string", "enum": []string{"decision", "missing_evidence", "access"}},
-			"evidence_ids": map[string]any{"type": "array", "maxItems": 8, "items": str, "description": "Objective tool call IDs from THIS task. Confirmation needs successful calls; failed calls may substantiate an access blocker. Never invent IDs or use memory/work_context summaries."},
-			"replacement":  map[string]any{"type": "object", "properties": map[string]any{"title": str, "content": str, "scope": str, "valid_until": str}, "required": []string{"title", "content"}},
+			"block_kind":        map[string]any{"type": "string", "enum": []string{"decision", "missing_evidence", "access"}},
+			"evidence_ids":      map[string]any{"type": "array", "maxItems": 8, "items": str, "description": "Objective tool call IDs from THIS task. Confirmation needs successful calls; failed calls may substantiate an access blocker. Never invent IDs or use memory/work_context summaries."},
+			"replacement":       map[string]any{"type": "object", "properties": map[string]any{"title": str, "content": str, "scope": str, "valid_until": str}, "required": []string{"title", "content"}},
+			"source_session_id": str, "source_turn_id": str, "source_transcript": str,
 		}}},
 	}
 }
@@ -113,7 +118,7 @@ func (s *Service) memoryVerificationInventory(ctx context.Context, v *memoryVeri
 		facts = append(facts, f)
 		pageIDs[f.ID] = true
 	}
-	issues, err := store.MemoryIssues(ctx, v.grant.Scope, v.grant.ContextID)
+	issues, err := workcontextmemory.New(store).Issues(ctx, v.grant.Scope, v.grant.ContextID)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +151,7 @@ func (s *Service) verificationAllowedIDs(ctx context.Context, v *memoryVerificat
 	if err != nil {
 		return nil, err
 	}
-	history, err := store.MemoryVerificationHistory(ctx, v.grant.Scope, v.grant.ContextID, v.sessionID, v.turnID)
+	history, err := workcontextmemory.New(store).VerificationHistory(ctx, v.grant.Scope, v.grant.ContextID, v.sessionID, v.turnID)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +196,7 @@ func (s *Service) applyMemoryVerificationTool(ctx context.Context, v *memoryVeri
 				return nil, fmt.Errorf("fact %s is outside the authorized task inventory", id)
 			}
 		}
-		op := workcontext.VerificationOperation{Action: input.Action, FactID: input.FactID, IfVersion: input.IfVersion, FactIDs: input.FactIDs, Versions: input.Versions, KeepID: input.KeepID, IssueID: input.IssueID, Reason: input.Reason, BlockKind: input.BlockKind, Replacement: input.Replacement}
+		op := workcontext.VerificationOperation{Action: input.Action, FactID: input.FactID, IfVersion: input.IfVersion, FactIDs: input.FactIDs, Versions: input.Versions, KeepID: input.KeepID, IssueID: input.IssueID, Reason: input.Reason, BlockKind: input.BlockKind, Replacement: input.Replacement, SourceSessionID: input.SourceSessionID, SourceTurnID: input.SourceTurnID, SourceTranscript: input.SourceTranscript}
 		for _, id := range input.EvidenceIDs {
 			v.mu.RLock()
 			proof, ok := v.proofs[id]

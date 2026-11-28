@@ -17,12 +17,25 @@ type CutoverDreamFeed struct {
 }
 
 type CutoverDreamReceipt struct {
-	RunID      string                  `json:"run_id"`
-	Result     json.RawMessage         `json:"result"`
-	Issues     []CutoverDreamIssue     `json:"issues,omitempty"`
-	At         time.Time               `json:"at"`
-	Reverts    string                  `json:"reverts,omitempty"`
-	Resolution *CutoverIssueResolution `json:"resolution,omitempty"`
+	RunID           string                       `json:"run_id"`
+	Result          json.RawMessage              `json:"result"`
+	Issues          []CutoverDreamIssue          `json:"issues,omitempty"`
+	Representations []CutoverDreamRepresentation `json:"representations,omitempty"`
+	At              time.Time                    `json:"at"`
+	Reverts         string                       `json:"reverts,omitempty"`
+	Resolution      *CutoverIssueResolution      `json:"resolution,omitempty"`
+}
+
+type CutoverDreamRepresentation struct {
+	Kind        string `json:"kind"`
+	Title       string `json:"title"`
+	Content     string `json:"content"`
+	Trigger     string `json:"trigger,omitempty"`
+	FailureMode string `json:"failure_mode,omitempty"`
+	Method      string `json:"validated_method,omitempty"`
+	Counter     string `json:"counterexample,omitempty"`
+	SourceJSON  string `json:"source_json"`
+	LinksJSON   string `json:"links_json"`
 }
 
 // A nil callback only looks up the committed receipt.
@@ -136,7 +149,22 @@ func planCutoverDream(in DreamInput, result DreamResult, state MemoryState, fact
 		ids = append(ids, issue.ID)
 	}
 	receipt.Result, err = json.Marshal(dreamOutput(in, checked, skipped, state, mutations, ids))
-	return dreamMutationFacts(mutations), receipt, err
+	if err != nil {
+		return nil, receipt, err
+	}
+	for _, rep := range checked.Representations {
+		source, sourceErr := json.Marshal(rep.SourceFactIDs)
+		links, linksErr := json.Marshal(rep.Links)
+		if sourceErr != nil || linksErr != nil {
+			return nil, receipt, fmt.Errorf("%w: encode Dream representation", ErrInvalid)
+		}
+		receipt.Representations = append(receipt.Representations, CutoverDreamRepresentation{
+			Kind: rep.Kind, Title: rep.Title, Content: rep.Content,
+			Trigger: rep.Trigger, FailureMode: rep.FailureMode, Method: rep.ValidatedMethod, Counter: rep.Counterexample,
+			SourceJSON: string(source), LinksJSON: string(links),
+		})
+	}
+	return dreamMutationFacts(mutations), receipt, nil
 }
 
 func dreamMutationFacts(mutations []DreamMutation) []Fact {
@@ -195,10 +223,38 @@ func applyDreamReceipt(ctx context.Context, tx *sql.Tx, tenant, id string, state
 	if err := json.Unmarshal(receipt.Result, &output); err != nil {
 		return err
 	}
+	if err := persistReceiptRepresentations(ctx, tx, tenant, id, receipt, receipt.At); err != nil {
+		return err
+	}
 	if _, err := persistDreamIssues(ctx, tx, tenant, in, receipt.Issues, receipt.At); err != nil {
 		return err
 	}
 	return persistDreamCompletion(ctx, tx, tenant, in, output, state, receipt.At)
+}
+
+func persistReceiptRepresentations(ctx context.Context, tx *sql.Tx, tenant, id string, receipt CutoverDreamReceipt, now time.Time) error {
+	for _, rep := range receipt.Representations {
+		if rep.Kind == "" || rep.Title == "" {
+			// Older receipts predate this side effect; their result still belongs
+			// to the run but there is no validated page to materialize.
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO wc_memory_representations
+			(id,tenant_id,owner_id,context_id,kind,title,content,source_ids_json,links_json,status,version,created_at,updated_at,
+			 trigger_text,failure_mode,validated_method,counterexample)
+			SELECT ?,c.tenant_id,c.owner_id,c.id,?,?,?,?,?,'candidate',1,?,?,?,?,?,? FROM wc_contexts c
+			WHERE c.tenant_id=? AND c.id=?
+			ON CONFLICT(tenant_id,context_id,kind,title) DO UPDATE SET
+				content=excluded.content,source_ids_json=excluded.source_ids_json,links_json=excluded.links_json,
+				trigger_text=excluded.trigger_text,failure_mode=excluded.failure_mode,
+				validated_method=excluded.validated_method,counterexample=excluded.counterexample,
+				version=wc_memory_representations.version+1,updated_at=excluded.updated_at`,
+			"rep-"+newID(), rep.Kind, rep.Title, rep.Content, rep.SourceJSON, rep.LinksJSON,
+			dreamTime(now), dreamTime(now), rep.Trigger, rep.FailureMode, rep.Method, rep.Counter, tenant, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func restoreDreamReceipts(ctx context.Context, tx *sql.Tx, tenant, id string, receipts []CutoverDreamReceipt) error {

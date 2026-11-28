@@ -100,7 +100,14 @@ func (s *Service) captureSinglePassMemory(session *sessionState, turnID, status 
 	if err != nil {
 		return
 	}
-	_, err = store.EnqueueMemoryExtraction(context.Background(), scope, workcontext.ExtractionJob{ContextID: id, SessionID: session.id, TurnID: turnID, Sources: sources})
+	transcript := ""
+	if refs := session.agent.TranscriptRefs(); len(refs) > 0 {
+		transcript = refs[len(refs)-1]
+	}
+	_, err = store.EnqueueMemoryExtraction(context.Background(), scope, workcontext.ExtractionJob{
+		ContextID: id, SessionID: session.id, TurnID: turnID,
+		Transcript: transcript, Sources: sources,
+	})
 	if err != nil {
 		logger.Warnf("queue memory extraction: %v", err)
 		return
@@ -145,11 +152,7 @@ func (s *Service) runMemoryExtractions(parent context.Context, scope workcontext
 		if agentOnly {
 			return
 		}
-		claim := store.ClaimMemoryExtraction
-		if explicitOnly {
-			claim = store.ClaimExplicitMemoryExtraction
-		}
-		job, e := claim(parent, scope, id, s.now())
+		job, e := store.ClaimMemoryExtraction(parent, scope, id, explicitOnly, s.now())
 		if e != nil || job == nil {
 			return
 		}
@@ -230,11 +233,7 @@ func (s *Service) sweepMemoryExtractions(ctx context.Context, store *workcontext
 	if agentOnly {
 		return
 	}
-	pending := store.PendingExtractionTargets
-	if !enabled {
-		pending = store.PendingExplicitExtractionTargets
-	}
-	targets, err := pending(ctx, s.now())
+	targets, err := store.PendingExtractionTargets(ctx, !enabled, s.now())
 	if err != nil {
 		return
 	}

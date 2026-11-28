@@ -18,6 +18,7 @@ import (
 const dreamBatchSize = 16
 const dreamLease = 2 * time.Minute
 const dreamInputBytes = 12000
+const dreamUsageWindow = 7 * 24 * time.Hour
 
 // MemoryState separates source changes from derived maintenance and read receipts.
 type MemoryState struct {
@@ -44,18 +45,19 @@ type MemoryChange struct {
 }
 
 type DreamInput struct {
-	CutoverOperation string         `json:"cutover_operation,omitempty"`
-	TimeoutSeconds   int            `json:"timeout_seconds,omitempty"`
-	Metrics          *DreamMetrics  `json:"-"`
-	RunID            string         `json:"run_id"`
-	ContextID        string         `json:"context_id"`
-	ThroughSeq       int64          `json:"through_seq"`
-	Context          Context        `json:"context"`
-	PreviousSummary  string         `json:"previous_summary"`
-	Changes          []MemoryChange `json:"changes"`
-	Facts            []Fact         `json:"facts"`
-	Records          []DreamRecord  `json:"records,omitempty"`
-	Mode             string         `json:"mode"`
+	CutoverOperation string                    `json:"cutover_operation,omitempty"`
+	TimeoutSeconds   int                       `json:"timeout_seconds,omitempty"`
+	Metrics          *DreamMetrics             `json:"-"`
+	RunID            string                    `json:"run_id"`
+	ContextID        string                    `json:"context_id"`
+	ThroughSeq       int64                     `json:"through_seq"`
+	Context          Context                   `json:"context"`
+	PreviousSummary  string                    `json:"previous_summary"`
+	Changes          []MemoryChange            `json:"changes"`
+	Facts            []Fact                    `json:"facts"`
+	Records          []DreamRecord             `json:"records,omitempty"`
+	Transcripts      []DreamTranscriptEvidence `json:"transcripts,omitempty"`
+	Mode             string                    `json:"mode"`
 }
 
 // DreamRecord contains one changed plan/link's bounded current state. A missing
@@ -64,6 +66,30 @@ type DreamRecord struct {
 	Kind     string `json:"kind"`
 	EntityID string `json:"entity_id"`
 	Value    string `json:"value,omitempty"`
+}
+
+type DreamRepresentation struct {
+	Kind            string   `json:"kind"`
+	Title           string   `json:"title"`
+	Content         string   `json:"content"`
+	Trigger         string   `json:"trigger,omitempty"`
+	FailureMode     string   `json:"failure_mode,omitempty"`
+	ValidatedMethod string   `json:"validated_method,omitempty"`
+	Counterexample  string   `json:"counterexample,omitempty"`
+	SourceFactIDs   []string `json:"source_fact_ids"`
+	Links           []string `json:"links,omitempty"`
+}
+
+// DreamTranscriptEvidence is a bounded, read-only excerpt from a session
+// transcript whose source fact belongs to this desktop. It can support a note
+// review in Dream, but is never emitted as a new fact or instruction.
+type DreamTranscriptEvidence struct {
+	SessionID string `json:"session_id"`
+	TurnID    string `json:"turn_id"`
+	Ref       string `json:"transcript_ref"`
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Digest    string `json:"digest"`
 }
 
 type DreamCandidate struct {
@@ -86,6 +112,7 @@ type DreamResult struct {
 	Duplicates      [][]string            `json:"duplicates,omitempty"`
 	Conflicts       [][]string            `json:"conflicts,omitempty"`
 	Candidates      []DreamCandidate      `json:"candidates,omitempty"`
+	Representations []DreamRepresentation `json:"representations,omitempty"`
 }
 
 // Skipped proposals remain auditable, but are never inserted as work knowledge.
@@ -114,22 +141,6 @@ func dreamScopeKey(scope string) string {
 		}
 	}
 	return "text:" + scope
-}
-
-func dreamScopeGroups(facts []Fact) []dreamScopeGroup {
-	var groups []dreamScopeGroup
-	indices := map[string]int{}
-	for _, fact := range facts {
-		key := dreamScopeKey(fact.Scope)
-		index, exists := indices[key]
-		if !exists {
-			index = len(groups)
-			indices[key] = index
-			groups = append(groups, dreamScopeGroup{ID: fmt.Sprintf("scope-%d", index+1), Scope: textutil.TruncateRunes(fact.Scope, 400)})
-		}
-		groups[index].SourceFactIDs = append(groups[index].SourceFactIDs, fact.ID)
-	}
-	return groups
 }
 
 type DreamTarget struct {
@@ -598,7 +609,7 @@ func (s *Store) FinishDream(ctx context.Context, scope Scope, in DreamInput, res
 	if runErr != nil {
 		err = failDream(ctx, tx, tenant, in, state, runErr, now)
 	} else {
-		err = applyDream(ctx, tx, tenant, owner, in, result, skipped, state, now)
+		err = applyDream(ctx, tx, tenant, in, result, skipped, state, now)
 	}
 	if err != nil {
 		return err
@@ -609,86 +620,11 @@ func (s *Store) FinishDream(ctx context.Context, scope Scope, in DreamInput, res
 	return runErr
 }
 
-func validateDreamEvidence(in DreamInput, result DreamResult, load func(string) (Fact, error)) (DreamResult, []DreamSkippedCandidate, error) {
-	if len([]rune(result.Summary)) > 2400 || len(result.Candidates) > 4 || len(result.Duplicates) > 16 || len(result.Conflicts) > 16 {
-		return result, nil, fmt.Errorf("%w: oversized Dream output", ErrInvalid)
-	}
-	known := map[string]Fact{}
-	for _, f := range in.Facts {
-		known[f.ID] = f
-	}
-	for _, pair := range append(append([][]string{}, result.Duplicates...), result.Conflicts...) {
-		for _, id := range pair {
-			f, ok := known[id]
-			if !ok {
-				return result, nil, fmt.Errorf("%w: Dream referenced outside evidence", ErrInvalid)
-			}
-			current, err := load(id)
-			if err != nil {
-				return result, nil, err
-			}
-			if current.Version != f.Version {
-				return result, nil, ErrConflict
-			}
-		}
-	}
-	var accepted []DreamCandidate
-	var skipped []DreamSkippedCandidate
-	for _, proposal := range result.Candidates {
-		reason, err := validateDreamCandidate(known, proposal, load)
-		if err != nil {
-			return result, nil, err
-		}
-		if reason != "" {
-			skipped = append(skipped, DreamSkippedCandidate{DreamCandidate: proposal, Reason: reason})
-			continue
-		}
-		accepted = append(accepted, proposal)
-	}
-	result.Candidates = accepted
-	result.EvidenceReviews = validateDreamEvidenceReviews(result.EvidenceReviews, known, load)
-	return result, skipped, nil
-}
-
-func validateDreamCandidate(known map[string]Fact, proposal DreamCandidate, load func(string) (Fact, error)) (string, error) {
-	if strings.TrimSpace(proposal.Title) == "" || strings.TrimSpace(proposal.Content) == "" || len([]rune(proposal.Title)) > 200 || len([]rune(proposal.Content)) > 2000 || len(proposal.SourceFactIDs) == 0 {
-		return "", fmt.Errorf("%w: invalid Dream candidate", ErrInvalid)
-	}
-	var scope string
-	mixed, missing := false, false
-	for i, id := range proposal.SourceFactIDs {
-		fact, ok := known[id]
-		if !ok {
-			return "", fmt.Errorf("%w: unknown Dream source", ErrInvalid)
-		}
-		current, err := load(id)
-		if err != nil {
-			return "", err
-		}
-		if current.Version != fact.Version || current.Status == "rejected" || current.Status == "superseded" {
-			return "", ErrConflict
-		}
-		key := dreamScopeKey(fact.Scope)
-		if i == 0 {
-			scope = key
-		} else if scope != key {
-			mixed = true
-		}
-		if strings.TrimSpace(fact.Scope) == "" {
-			missing = true
-		}
-	}
-	if missing {
-		return "missing_applicability", nil
-	}
-	if mixed {
-		return "mixed_applicability", nil
-	}
-	return "", nil
-}
-
-func applyDream(ctx context.Context, tx *sql.Tx, tenant, owner string, in DreamInput, result DreamResult, skipped []DreamSkippedCandidate, state MemoryState, now time.Time) error {
+func applyDream(ctx context.Context, tx *sql.Tx, tenant string, in DreamInput, result DreamResult, skipped []DreamSkippedCandidate, state MemoryState, now time.Time) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO wc_memory_guard VALUES(?,?)`, tenant, in.ContextID); err != nil {
+		return err
+	}
+	if err := persistDreamRepresentations(ctx, tx, tenant, in.ContextID, result.Representations, now); err != nil {
 		return err
 	}
 	mutations, issues, err := organizeDreamFacts(ctx, tx, tenant, in, result, now)
@@ -700,6 +636,34 @@ func applyDream(ctx context.Context, tx *sql.Tx, tenant, owner string, in DreamI
 	}
 	output := dreamOutput(in, result, skipped, state, mutations, issues)
 	return persistDreamCompletion(ctx, tx, tenant, in, output, state, now)
+}
+
+func persistDreamRepresentations(ctx context.Context, tx *sql.Tx, tenant, id string, items []DreamRepresentation, now time.Time) error {
+	for _, item := range items {
+		source, err := json.Marshal(item.SourceFactIDs)
+		if err != nil {
+			return err
+		}
+		links, err := json.Marshal(item.Links)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO wc_memory_representations
+			(id,tenant_id,owner_id,context_id,kind,title,content,source_ids_json,links_json,status,version,created_at,updated_at,
+			 trigger_text,failure_mode,validated_method,counterexample)
+			SELECT ?,c.tenant_id,c.owner_id,c.id,?,?,?,?,?,'candidate',1,?,?,?,?,?,? FROM wc_contexts c
+			WHERE c.tenant_id=? AND c.id=?
+			ON CONFLICT(tenant_id,context_id,kind,title) DO UPDATE SET
+				content=excluded.content,source_ids_json=excluded.source_ids_json,links_json=excluded.links_json,
+				trigger_text=excluded.trigger_text,failure_mode=excluded.failure_mode,
+				validated_method=excluded.validated_method,counterexample=excluded.counterexample,
+				version=wc_memory_representations.version+1,updated_at=excluded.updated_at`,
+			"rep-"+newID(), item.Kind, item.Title, item.Content, string(source), string(links),
+			dreamTime(now), dreamTime(now), item.Trigger, item.FailureMode, item.ValidatedMethod, item.Counterexample, tenant, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func dreamOutput(in DreamInput, result DreamResult, skipped []DreamSkippedCandidate, state MemoryState, mutations []DreamMutation, issues []string) dreamAppliedResult {
@@ -720,7 +684,7 @@ func persistDreamCompletion(ctx context.Context, tx *sql.Tx, tenant string, in D
 	if _, err := tx.ExecContext(ctx, `UPDATE wc_memory_runs SET status='completed',result_json=?,completed_at=? WHERE id=?`, string(raw), dreamTime(now), in.RunID); err != nil {
 		return err
 	}
-	next := now.Add(time.Duration(state.IntervalSeconds) * time.Second)
+	next := now.Add(dreamCadence(ctx, tx, tenant, in.ContextID, state.IntervalSeconds, now))
 	cursor := state.RescanCursor
 	if in.Mode == "full" {
 		cursor = in.ThroughSeq
@@ -735,6 +699,27 @@ func persistDreamCompletion(ctx context.Context, tx *sql.Tx, tenant string, in D
 	return err
 }
 
+// dreamCadence lengthens maintenance for an inactive desktop and shortens it
+// when recent recalls concentrate on a small working set. It changes only the
+// future check time, never the source watermark or fact validity.
+func dreamCadence(ctx context.Context, tx *sql.Tx, tenant, id string, interval int, now time.Time) time.Duration {
+	base := time.Duration(interval) * time.Second
+	since := dreamTime(now.Add(-dreamUsageWindow))
+	var used, total int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(CASE WHEN last_referenced_at>=? THEN 1 ELSE 0 END),0)
+		FROM wc_facts WHERE tenant_id=? AND context_id=? AND status IN ('confirmed','observed') AND (valid_until='' OR valid_until>?)`,
+		since, tenant, id, dreamTime(now)).Scan(&total, &used); err != nil || total == 0 {
+		return base
+	}
+	if used == 0 {
+		return min(2*base, 30*24*time.Hour)
+	}
+	if used*4 >= total {
+		return max(base/2, time.Minute)
+	}
+	return base
+}
+
 func failDream(ctx context.Context, tx *sql.Tx, tenant string, in DreamInput, state MemoryState, runErr error, now time.Time) error {
 	metrics, _ := json.Marshal(dreamAppliedResult{Metrics: in.Metrics})
 	message := textutil.TruncateRunes(runErr.Error(), 600)
@@ -744,95 +729,4 @@ func failDream(ctx context.Context, tx *sql.Tx, tenant string, in DreamInput, st
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE wc_memory_state SET run_id='',lease_until='',status='failed',last_error=?,failure_count=failure_count+1,next_run_at=? WHERE tenant_id=? AND context_id=?`, message, dreamTime(now.Add(backoff)), tenant, in.ContextID)
 	return err
-}
-
-// DreamRuns retains immutable inputs/results for inspection and recovery.
-func (s *Store) DreamRuns(ctx context.Context, scope Scope, id string) ([]map[string]any, error) {
-	tenant, owner := scopeArgs(scope)
-	if _, err := s.getContext(ctx, tenant, owner, id); err != nil {
-		return nil, err
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,status,through_seq,mode,result_json,error,created_at,completed_at FROM wc_memory_runs WHERE tenant_id=? AND context_id=? ORDER BY created_at DESC,rowid DESC LIMIT 20`, tenant, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []map[string]any{}
-	for rows.Next() {
-		var run, status, mode, result, message, created, completed string
-		var seq int64
-		if err = rows.Scan(&run, &status, &seq, &mode, &result, &message, &created, &completed); err != nil {
-			return nil, err
-		}
-		var decoded any
-		_ = json.Unmarshal([]byte(result), &decoded)
-		out = append(out, map[string]any{"id": run, "status": status, "through_seq": seq, "mode": mode, "result": decoded, "error": message, "created_at": created, "completed_at": completed})
-	}
-	return out, rows.Err()
-}
-
-// RevertDream restores derived output only. Any new evidence or human-reviewed
-// generated fact makes the rollback conflict instead of undoing somebody's work.
-func (s *Store) RevertDream(ctx context.Context, scope Scope, id, runID string) (MemoryState, error) {
-	tenant, owner := scopeArgs(scope)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return MemoryState{}, err
-	}
-	defer tx.Rollback()
-	if _, err = requireEditableContextTx(ctx, tx, tenant, owner, id); err != nil {
-		return MemoryState{}, err
-	}
-	cutover, err := s.syncDreamCutover(ctx, tx, scope, id)
-	if err != nil {
-		return MemoryState{}, err
-	}
-	if cutover != nil && cutover.last != nil && cutover.last.Reverts == runID {
-		if err := tx.Commit(); err != nil {
-			return MemoryState{}, err
-		}
-		return s.MemoryState(ctx, scope, id)
-	}
-	state, err := scanMemoryState(tx.QueryRowContext(ctx, `SELECT `+memoryStateColumns+` FROM wc_memory_state WHERE tenant_id=? AND context_id=?`, tenant, id))
-	if err != nil {
-		return state, err
-	}
-	if state.RunID != "" || state.SourceSeq != state.ProcessedSeq || state.RescanCursor >= 0 {
-		return state, ErrConflict
-	}
-	var latest, inputJSON, resultJSON string
-	err = tx.QueryRowContext(ctx, `SELECT id,input_json,result_json FROM wc_memory_runs WHERE tenant_id=? AND context_id=? AND status='completed' ORDER BY created_at DESC,rowid DESC LIMIT 1`, tenant, id).Scan(&latest, &inputJSON, &resultJSON)
-	if errors.Is(err, sql.ErrNoRows) {
-		return state, ErrNotFound
-	}
-	if err != nil {
-		return state, err
-	}
-	if latest != runID {
-		return state, ErrConflict
-	}
-	var input DreamInput
-	var output dreamAppliedResult
-	if err = json.Unmarshal([]byte(inputJSON), &input); err != nil {
-		return state, err
-	}
-	if err = json.Unmarshal([]byte(resultJSON), &output); err != nil {
-		return state, err
-	}
-	if cutover != nil {
-		if err := revertDreamAtCutover(ctx, cutover, runID, output); err != nil {
-			return state, err
-		}
-	} else {
-		if err := revertLegacyDreamFacts(ctx, tx, tenant, id, output); err != nil {
-			return state, err
-		}
-	}
-	if err := persistDreamReversion(ctx, tx, tenant, id, runID, input.PreviousSummary, output.IssueIDs); err != nil {
-		return state, err
-	}
-	if err = tx.Commit(); err != nil {
-		return state, err
-	}
-	return s.MemoryState(ctx, scope, id)
 }

@@ -34,6 +34,28 @@ func init() {
 		`CREATE TRIGGER wc_facts_cutover_delete BEFORE DELETE ON wc_facts WHEN ` + fmt.Sprintf(locked, "OLD") + deny,
 	}
 	migrations[18] = []string{`ALTER TABLE wc_fact_cutovers ADD COLUMN dream_offset INTEGER NOT NULL DEFAULT 0`}
+	migrations[20] = []string{
+		`ALTER TABLE wc_facts ADD COLUMN source_session_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE wc_facts ADD COLUMN source_turn_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE wc_facts ADD COLUMN source_transcript TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE wc_facts ADD COLUMN last_referenced_at TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX wc_facts_source_session_turn ON wc_facts(tenant_id,context_id,source_session_id,source_turn_id)`,
+		`CREATE TABLE wc_memory_representations(
+			id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,owner_id TEXT NOT NULL,context_id TEXT NOT NULL,
+			kind TEXT NOT NULL,title TEXT NOT NULL,content TEXT NOT NULL,
+			source_ids_json TEXT NOT NULL DEFAULT '[]',links_json TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT 'candidate',version INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+			UNIQUE(tenant_id,context_id,kind,title))`,
+		`CREATE INDEX wc_memory_representations_context ON wc_memory_representations(tenant_id,context_id,kind,updated_at DESC)`,
+		`ALTER TABLE wc_memory_representations ADD COLUMN last_referenced_at TEXT NOT NULL DEFAULT ''`,
+	}
+	migrations[21] = []string{
+		`ALTER TABLE wc_memory_representations ADD COLUMN trigger_text TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE wc_memory_representations ADD COLUMN failure_mode TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE wc_memory_representations ADD COLUMN validated_method TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE wc_memory_representations ADD COLUMN counterexample TEXT NOT NULL DEFAULT ''`,
+	}
 }
 
 type FactCutover struct {
@@ -245,11 +267,13 @@ func (s *Store) RollbackFactCutover(ctx context.Context, scope Scope, id, operat
 				err = insertFactTx(ctx, tx, tenant, owner, f)
 			} else {
 				_, err = tx.ExecContext(ctx, `UPDATE wc_facts SET title=?,content=?,kind=?,status=?,scope=?,subject=?,
-					predicate=?,source=?,source_excerpt=?,source_revision=?,observed_at=?,verified_at=?,provenance=?,
-					supersedes_id=?,memory_candidate_id=?,version=?,valid_until=?,frozen=? WHERE tenant_id=? AND context_id=? AND id=?`,
+					predicate=?,source=?,source_excerpt=?,source_revision=?,source_session_id=?,source_turn_id=?,source_transcript=?,
+					observed_at=?,verified_at=?,provenance=?,supersedes_id=?,memory_candidate_id=?,version=?,valid_until=?,frozen=?,last_referenced_at=?
+					WHERE tenant_id=? AND context_id=? AND id=?`,
 					f.Title, f.Content, f.Kind, f.Status, f.Scope, f.Subject, f.Predicate, f.Source, f.SourceExcerpt,
-					f.SourceRevision, f.ObservedAt, f.VerifiedAt, f.Provenance, f.SupersedesID, f.MemoryCandidateID,
-					f.Version, f.ValidUntil, f.Frozen, tenant, id, f.ID)
+					f.SourceRevision, f.SourceSessionID, f.SourceTurnID, f.SourceTranscript,
+					f.ObservedAt, f.VerifiedAt, f.Provenance, f.SupersedesID, f.MemoryCandidateID,
+					f.Version, f.ValidUntil, f.Frozen, f.LastReferencedAt, tenant, id, f.ID)
 			}
 			if err != nil {
 				return err

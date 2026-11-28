@@ -100,6 +100,9 @@ export function KnowledgeCard(props: {
         {fact.valid_until && <div className="wd-muted">{tr("factValidUntil")} · {formatTimestamp(fact.valid_until)}</div>}
         {fact.verified_at && <div className="wd-muted">{tr("verifiedAt")} · {formatTimestamp(fact.verified_at)}</div>}
         {fact.source && <div className="wd-muted">{tr("factSource")} · <Typography.Text code className="wd-wrap">{fact.source}</Typography.Text></div>}
+        {fact.source_transcript && <div className="wd-muted">
+          <Typography.Text code className="wd-wrap">{fact.source_session_id || "-"} / {fact.source_turn_id || "-"} / {fact.source_transcript}</Typography.Text>
+        </div>}
         {/* Evidence keeps its own line breaks: excerpts are quoted from logs/reports
             where the original layout is the evidence. */}
         {fact.source_excerpt && <Typography.Paragraph type="secondary" className="whitespace-pre-wrap break-words">“{fact.source_excerpt}”</Typography.Paragraph>}

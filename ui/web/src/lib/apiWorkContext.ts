@@ -90,6 +90,10 @@ export interface WorkFact {
   source: string;
   source_excerpt: string;
   source_revision: string;
+  source_session_id?: string;
+  source_turn_id?: string;
+  source_transcript?: string;
+  last_referenced_at?: string;
   observed_at: string;
   verified_at: string;
   provenance: string;
@@ -590,10 +594,10 @@ export interface WorkMemoryRun {
   status: string;
   created_at: string;
   error?: string;
-  result?: { summary?: string; evidence_reviews?: Array<{ fact_id: string; fact_version: number; verdict: "supported" | "insufficient"; quote?: string; reason: string }>; duplicates?: string[][]; conflicts?: string[][]; candidates?: Array<{ title: string; content: string }>; references?: Array<{ title: string; content: string; source_fact_ids: string[] }>; mutations?: Array<{ before: WorkFact; after_status: string; reason: string; canonical_id?: string }>; metrics?: { model: string; model_ms: number; input_bytes: number; timeout_seconds: number }; generated_fact_ids?: string[]; skipped_candidates?: Array<{ title: string; content: string; source_fact_ids: string[]; reason: string }> };
+  result?: { summary?: string; evidence_reviews?: Array<{ fact_id: string; fact_version: number; verdict: "supported" | "insufficient"; quote?: string; reason: string }>; duplicates?: string[][]; conflicts?: string[][]; candidates?: Array<{ title: string; content: string }>; representations?: Array<{ kind: string; title: string; content: string; trigger?: string; failure_mode?: string; validated_method?: string; counterexample?: string; source_fact_ids: string[]; links?: string[] }>; references?: Array<{ title: string; content: string; source_fact_ids: string[] }>; mutations?: Array<{ before: WorkFact; after_status: string; reason: string; canonical_id?: string }>; metrics?: { model: string; model_ms: number; input_bytes: number; timeout_seconds: number }; generated_fact_ids?: string[]; skipped_candidates?: Array<{ title: string; content: string; source_fact_ids: string[]; reason: string }> };
 }
 
-export interface WorkMemoryIssue { id: string; facts: WorkFact[]; created_at: string }
+export interface WorkMemoryIssue { id: string; issue_ids?: string[]; facts: WorkFact[]; created_at: string }
 export function getWorkMemoryIssues(token: string | null, contextId: string) {
   return request<WorkMemoryIssue[]>(`/v1/work-contexts/${encodeURIComponent(contextId)}/memory/issues`, { method: "GET" }, token);
 }

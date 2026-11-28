@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -23,6 +24,7 @@ type HumanFactEdit struct {
 	Use       *bool   `json:"use,omitempty"`
 	IfVersion int     `json:"if_version"`
 	Reason    string  `json:"reason"`
+	Previous  *Fact   `json:"-"`
 	previous  *Fact
 }
 
@@ -32,25 +34,10 @@ func (s *Store) EditMemoryFact(ctx context.Context, scope Scope, id, factID stri
 		if edit.Title != nil || edit.Content != nil || edit.Frozen != nil || edit.Use != nil || edit.Confirm {
 			return Fact{}, ErrInvalid
 		}
-		records, err := s.MemoryVerificationHistory(ctx, scope, id, "", "")
-		if err != nil {
-			return Fact{}, err
-		}
-		for _, record := range records {
-			if record.ActorID != owner {
-				continue
-			}
-			for _, entry := range record.Entries {
-				for _, change := range entry.Changes {
-					if change.After.ID == factID && change.After.Version == edit.IfVersion {
-						edit.previous = change.Before
-					}
-				}
-			}
-		}
-		if edit.previous == nil {
+		if edit.Previous == nil || edit.Previous.ID != factID || edit.Previous.ContextID != id {
 			return Fact{}, ErrConflict
 		}
+		edit.previous = edit.Previous
 	}
 	record, err := s.applyMemoryVerification(ctx, scope, id, MemoryVerificationRecord{ActorID: owner}, []VerificationOperation{{
 		Action: "human_edit", FactID: factID, IfVersion: edit.IfVersion, Reason: edit.Reason, humanEdit: &edit,
@@ -136,7 +123,7 @@ func planHumanFactEdit(load func(string) (Fact, error), auditID string, op Verif
 		}
 		next.Frozen = locked
 	}
-	if next == f {
+	if reflect.DeepEqual(next, f) {
 		return nil, fmt.Errorf("%w: no changes to save", ErrInvalid)
 	}
 	return []VerificationChange{verifiedChange(f, next)}, nil

@@ -81,7 +81,7 @@ func TestDreamMixedApplicabilityDoesNotAbortFullOrganization(t *testing.T) {
 	if valid != 0 {
 		t.Fatal("reference became an approval task")
 	}
-	runs, _ := s.DreamRuns(ctx, testScope(), c.ID)
+	runs, _ := memoryRuns(t, ctx, s, testScope(), c.ID)
 	found := false
 	for _, run := range runs {
 		if run["id"] == firstRun {
@@ -115,7 +115,7 @@ func TestDreamEquivalentJSONScopesCanMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("JSON formatting treated as widened scope: %v", err)
 	}
-	runs, _ := s.DreamRuns(ctx, testScope(), c.ID)
+	runs, _ := memoryRuns(t, ctx, s, testScope(), c.ID)
 	raw, _ := json.Marshal(runs[0]["result"])
 	var saved struct {
 		References []DreamCandidate `json:"references"`
@@ -147,7 +147,7 @@ func TestDreamMissingApplicabilityIsSkipped(t *testing.T) {
 	if err != nil || len(detail.Facts) != 1 || detail.Facts[0].ID != f.ID {
 		t.Fatalf("unscoped proposal was saved: %+v %v", detail, err)
 	}
-	runs, err := s.DreamRuns(ctx, testScope(), c.ID)
+	runs, err := memoryRuns(t, ctx, s, testScope(), c.ID)
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("history: %+v %v", runs, err)
 	}

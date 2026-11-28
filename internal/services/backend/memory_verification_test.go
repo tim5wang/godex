@@ -13,6 +13,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 	"github.com/tim5wang/godex/internal/tools"
 )
 
@@ -109,7 +110,7 @@ func TestMemoryVerificationGateReceiptsAndCompletion(t *testing.T) {
 	}
 	history, _ := func() ([]workcontext.MemoryVerificationRecord, error) {
 		store, _ := s.WorkContexts()
-		return store.MemoryVerificationHistory(ctx, desktopTestScope(), v.grant.ContextID, session.id, v.turnID)
+		return workcontextmemory.New(store).VerificationHistory(ctx, desktopTestScope(), v.grant.ContextID, session.id, v.turnID)
 	}()
 	if len(history) != 1 || history[0].Entries[0].Evidence[0].Excerpt != "actual source\n" {
 		t.Fatal("host evidence not persisted", history)
@@ -229,7 +230,7 @@ func TestMemoryVerificationAgentRoundTrip(t *testing.T) {
 		t.Fatalf("turn not completed: %+v", result)
 	}
 	got, _ := store.Fact(context.Background(), desktopTestScope(), c.ID, f.ID)
-	history, _ := store.MemoryVerificationHistory(context.Background(), desktopTestScope(), c.ID, session.id, result.TurnID)
+	history, _ := workcontextmemory.New(store).VerificationHistory(context.Background(), desktopTestScope(), c.ID, session.id, result.TurnID)
 	if got.Version != f.Version+1 || !strings.HasPrefix(got.Source, "verification://") || len(history) != 1 || !strings.Contains(history[0].Entries[0].Evidence[0].Excerpt, "VisionAvailable") {
 		raw, _ := json.Marshal(history)
 		t.Fatalf("roundtrip did not write actual evidence: %+v audit=%s", got, raw)
@@ -288,7 +289,7 @@ func TestMemoryVerificationIncompleteCanResume(t *testing.T) {
 	if len(finished.Turns) != 1 {
 		t.Fatal("resume started a new task", finished.Turns)
 	}
-	history, err := store.MemoryVerificationHistory(context.Background(), desktopTestScope(), c.ID, session.id, result.TurnID)
+	history, err := workcontextmemory.New(store).VerificationHistory(context.Background(), desktopTestScope(), c.ID, session.id, result.TurnID)
 	if err != nil || len(history) != 1 {
 		t.Fatal("resume failed to persist audit", history, err)
 	}
@@ -396,7 +397,7 @@ func TestMemoryVerificationPermissionResumeKeepsOriginalTask(t *testing.T) {
 		t.Fatal("permission task failed", resolution)
 	}
 
-	history, err := store.MemoryVerificationHistory(context.Background(), desktopTestScope(), c.ID, session.id, result.TurnID)
+	history, err := workcontextmemory.New(store).VerificationHistory(context.Background(), desktopTestScope(), c.ID, session.id, result.TurnID)
 	if err != nil || len(history) != 1 || history[0].Entries[0].Evidence[0].ToolCallID != "approved-shell" {
 		t.Fatal("approved evidence not committed", history, err)
 	}

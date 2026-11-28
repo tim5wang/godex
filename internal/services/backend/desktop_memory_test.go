@@ -3,15 +3,19 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/tim5wang/godex/internal/agent"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/message"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 func TestDreamCancellationRetainsWatermarkAndRecordsModelTiming(t *testing.T) {
@@ -31,7 +35,7 @@ func TestDreamCancellationRetainsWatermarkAndRecordsModelTiming(t *testing.T) {
 	if state.Status != "failed" || state.ProcessedSeq != 0 || state.RunID != "" {
 		t.Fatalf("cancellation consumed source or retained lease: %+v", state)
 	}
-	runs, _ := store.DreamRuns(context.Background(), desktopTestScope(), c.ID)
+	runs, _ := workcontextmemory.New(store).DreamRuns(context.Background(), desktopTestScope(), c.ID)
 	raw, _ := json.Marshal(runs[0]["result"])
 	var saved struct {
 		Metrics *workcontext.DreamMetrics `json:"metrics"`
@@ -39,6 +43,106 @@ func TestDreamCancellationRetainsWatermarkAndRecordsModelTiming(t *testing.T) {
 	_ = json.Unmarshal(raw, &saved)
 	if saved.Metrics == nil || saved.Metrics.InputBytes == 0 || saved.Metrics.TimeoutSeconds != 180 {
 		t.Fatalf("failure timing missing: %s", raw)
+	}
+}
+
+func TestDreamReadsOnlyOwnedTranscriptEvidence(t *testing.T) {
+	s := newTestService(newTestConfig(t), &stubCaller{})
+	defer s.CloseWorkContexts()
+	desktop := createDesktopTest(t, s, "desktop")
+	owned := linkDesktopTest(t, s, desktop.ID, "owned")
+	foreign := linkDesktopTest(t, s, desktop.ID, "foreign")
+	store, _ := s.WorkContexts()
+	if err := os.WriteFile(filepath.Join(s.cfg.TranscriptsDir, "transcript-own.json"), []byte(`[{"role":"user","content":[{"type":"text","text":"owned source"}]}]`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.cfg.TranscriptsDir, "transcript-foreign.json"), []byte(`[{"role":"user","content":[{"type":"text","text":"foreign source"}]}]`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	owned.agent.RestoreStateForSession(owned.id, agent.SessionState{TranscriptRefs: []string{"transcript-own.json"}})
+	foreign.agent.RestoreStateForSession(foreign.id, agent.SessionState{TranscriptRefs: []string{"transcript-foreign.json"}})
+	if _, err := store.CreateFact(context.Background(), desktopTestScope(), desktop.ID, workcontext.FactInput{
+		Title: "owned", Content: "owned evidence", Kind: "fact", Scope: `{"fixture":"own"}`,
+		Source: "transcript://own", SourceSessionID: owned.id, SourceTurnID: "turn-own",
+		SourceTranscript: "transcript-own.json",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateFact(context.Background(), desktopTestScope(), desktop.ID, workcontext.FactInput{
+		Title: "foreign", Content: "foreign evidence", Kind: "fact", Scope: `{"fixture":"foreign"}`,
+		Source: "transcript://foreign", SourceSessionID: foreign.id, SourceTurnID: "turn-foreign",
+		SourceTranscript: "transcript-own.json",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := store.Facts(context.Background(), desktopTestScope(), desktop.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := s.dreamTranscriptEvidence(facts)
+	if len(evidence) != 1 || evidence[0].SessionID != owned.id || strings.Contains(evidence[0].Text, "foreign source") {
+		t.Fatalf("Dream transcript evidence crossed session ownership: %+v", evidence)
+	}
+}
+
+func TestDesktopMemoryRecordsOnlyConfirmedInjections(t *testing.T) {
+	s := newTestService(newTestConfig(t), &stubCaller{})
+	defer s.CloseWorkContexts()
+	desktop := createDesktopTest(t, s, "desktop")
+	session := linkDesktopTest(t, s, desktop.ID, "usage")
+	store, _ := s.WorkContexts()
+	fact, err := store.CreateFact(context.Background(), desktopTestScope(), desktop.ID, workcontext.FactInput{
+		Title: "used fact", Content: "used in a model request", Kind: "fact",
+		Scope: `{"env":"test"}`, Source: "fixture://usage",
+		ObservedAt: "2026-11-12T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := &desktopMemory{
+		store: store, binding: workMemoryBinding{Scope: desktopTestScope(), ContextID: desktop.ID},
+		sessionID: session.id, personal: s.personalMemory(memory.Owner{TenantID: "tenant", UserID: "alice"}),
+	}
+	writer.RecordMemoryInjection([]memory.RelevantMemory{{Entry: memory.Entry{ID: fact.ID}}})
+	got, err := store.Fact(context.Background(), desktopTestScope(), desktop.ID, fact.ID)
+	if err != nil || got.LastReferencedAt == "" {
+		t.Fatalf("confirmed injection was not recorded: %+v %v", got, err)
+	}
+}
+
+func TestWorkDesktopInjectsOnlyQueryMatchedKnowledgePages(t *testing.T) {
+	s := newTestService(newTestConfig(t), &stubCaller{})
+	defer s.CloseWorkContexts()
+	desktop := createDesktopTest(t, s, "desktop")
+	session := linkDesktopTest(t, s, desktop.ID, "pages")
+	store, _ := s.WorkContexts()
+	fact, err := store.CreateFact(context.Background(), desktopTestScope(), desktop.ID, workcontext.FactInput{
+		Title: "Build command", Content: "Use make test", Kind: "method",
+		Scope: `{"env":"test"}`, Source: "fixture://page", ObservedAt: "2026-11-12T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workcontextmemory.New(store).Save(context.Background(), desktopTestScope(), desktop.ID, workcontextmemory.Input{
+		Kind: "learning", Title: "Verification lesson", Content: "Run make test before release",
+		Trigger: "before a release", ValidatedMethod: "run make test",
+		SourceFactIDs: []string{fact.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.refreshWorkContextFeedback(session, "How should I verify a release?")
+	text := ""
+	for _, message := range session.agent.GetMessages() {
+		text += protocol.MessageText(message) + "\n"
+	}
+	if !strings.Contains(text, "Verification lesson") || !strings.Contains(text, fact.ID) {
+		t.Fatalf("knowledge page was not injected with provenance: %s", text)
+	}
+	s.refreshWorkContextFeedback(session, "unrelated weather question")
+	for _, message := range session.agent.GetMessages() {
+		if strings.Contains(protocol.MessageText(message), "Verification lesson") {
+			t.Fatal("unrelated query injected a knowledge page")
+		}
 	}
 }
 

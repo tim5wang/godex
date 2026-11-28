@@ -827,8 +827,7 @@ func (a *Agent) RunWithOptions(ctx context.Context, opts RunOptions) error {
 	if strings.TrimSpace(opts.Harness) != "" && opts.Harness != "godex" {
 		return a.runHarnessTurn(ctx, opts)
 	}
-	ctx = tools.WithSessionID(ctx, opts.SessionID)
-	ctx = tools.WithSessionContext(ctx, opts.RuntimeContext)
+	ctx = withTurnRuntimeContext(ctx, opts)
 	ctx = conversation.WithUsageContext(ctx, a.usageContext(opts.RuntimeContext, opts.SessionID, opts.TurnID, ""))
 	ctx = a.toolHandler.WithTaskCapabilities(ctx, opts.TaskCapabilities)
 	ctx = withHistoryRecallTurnState(ctx)
@@ -1148,6 +1147,18 @@ func (a *Agent) RunWithOptions(ctx context.Context, opts RunOptions) error {
 		emit(events.EventErrorRaised, payload)
 	}
 	return err
+}
+
+func withTurnRuntimeContext(ctx context.Context, opts RunOptions) context.Context {
+	ctx = tools.WithSessionID(ctx, opts.SessionID)
+	runtimeContext := opts.RuntimeContext.Clone()
+	if runtimeContext.Metadata == nil {
+		runtimeContext.Metadata = map[string]string{}
+	}
+	if runtimeContext.Metadata["turn_id"] == "" {
+		runtimeContext.Metadata["turn_id"] = strings.TrimSpace(opts.TurnID)
+	}
+	return tools.WithSessionContext(ctx, runtimeContext)
 }
 
 func (a *Agent) usageContext(runtimeCtx automation.SessionContext, sessionID, turnID, jobID string) conversation.UsageContext {

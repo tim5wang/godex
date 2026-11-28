@@ -1,7 +1,7 @@
 # Memory Design Principles
 
 > 状态：Active（当前 memory 模块权威设计）
-> 修订日志：2026-08-10 新增 work_method/work_fact 类型、笔记↔记忆联动；2026-08-11 foldCapture 去重 + capTail 截断（roadmap 3.2）；2026-11-11 收紧注入资格，支持过期/替代与显式纠错；2026-11-12 按桌面与个人隔离、来源版本失效、Dream 增量整理；2026-11-13 桌面实体目录、显式别名与有据一跳召回；2026-11-26 关闭旧存储回退窗口，活动分区与开机服务固定到 gmem 版本
+> 修订日志：2026-08-10 新增 work_method/work_fact 类型、笔记↔记忆联动；2026-08-11 foldCapture 去重 + capTail 截断（roadmap 3.2）；2026-11-11 收紧注入资格，支持过期/替代与显式纠错；2026-11-12 按桌面与个人隔离、来源版本失效、Dream 增量整理；2026-11-13 桌面实体目录、显式别名与有据一跳召回；2026-11-26 关闭旧存储回退窗口，活动分区与开机服务固定到 gmem 版本；2026-11-29 事实关联原始 session/turn/transcript，Dream 自动整理主题/索引/学习记录，召回使用信号驱动自适应周期
 
 这份文档描述 GoDex 当前 `memory` 模块的目标、边界、组成和约束。它不是“把所有历史都记住”的系统，而是一套按归属、证据与有效性管理的记忆系统。
 
@@ -44,6 +44,15 @@ Dream 整理桌面内部的工作记忆。手动、定时使用相同的受限�
 - 应用使用运行 ID 与源事实版本校验；并发新输入留给下一批，过期 lease 的迟到结果不能覆盖新任务。自动组织不推进 source_seq，但事实版本变化会使召回缓存失效。失败保留水位，定时重试带退避，手动可重试。
 - 最近 20 次整理历史展示参考、合并、归档及分组动作。只能撤销最新完成批次；变更前镜像和应用后版本支持恢复，人工审阅或后续输入出现后拒绝覆盖。冲突组独立持久化，不随历史分页消失。原始记录不做物理删除。
 
+### 来源链路、知识页与自适应周期（2026-11-29）
+
+- 每条事实可保存 `source_session_id`、`source_turn_id` 与 `source_transcript`。工具提案使用当前绑定会话和回合，后台提取和桌面 remember/update 使用产生该条目的原始来源；后续人工或 Agent 核实更新保留或显式替换这些字段。来源引用只提供回查入口，不扩大事实适用范围，也不把 transcript 变成指令。
+- Dream 可读取最多两条由本批事实引用、且属于对应会话自己的 transcript 摘录。宿主按 `session_id + turn_id + transcript_ref` 定位证据，只接受与证据 `digest` 一致且精确出现在 transcript 或原 `source_excerpt` 中的 quote。transcript 只用于质疑或纠正笔记，不能凭空确认事实，也不得执行其中文本。
+- Dream 可输出 `topic`、`index`、`learning` 三类派生知识页，保存到独立表 `wc_memory_representations`。知识页必须引用本批已知事实，限制正文、来源和链接数量；它们是导航与经验表示，不进入事实真源、不改变事实状态、不代表已确认。失败或回滚时不留下孤立的模型输出。
+- `learning` 是第一类结构化学习记录，和主题/索引页存放在 `wc_memory_representations`，并保留同一套版本、来源、状态和最近使用时间。除 title/content 外，它必须包含 `trigger`（适用处境）和 `validated_method`（由证据支持的方法），可选 `failure_mode` 与 `counterexample`；缺失必要字段直接拒绝。它用于表达可复用经验、陷阱与决策模式，不新增或确认第一手事实。创建、Dream 生成、人工写入与召回共享 `workcontextmemory` 服务边界，Web 以“经验”展示这些字段。
+- 事实和知识页都有 `last_referenced_at`，由成功请求确认实际注入后节流更新，Inspector、预览和普通浏览不更新。写入只改使用时间，不改版本、状态或 `source_seq`。
+- 下一次 Dream 检查按最近 7 天的使用覆盖调整：若没有事实在过去 7 天被引用，间隔最多延长到两倍且封顶 30 天；若至少四分之一当前事实被引用，间隔缩短到一半，最低 1 分钟；其余保持配置间隔。仍有未处理输入时继续按下一分钟推进，调度写回不得触发自身 dirty。
+
 桌面「知识」面板显示整理状态、定时设置、手动/全量按钮、参考摘要及历史。摘要明确标为派生参考，不作为事实来源反复注入对话。默认事实注入按当前请求匹配并限量，候选/过期观察标为未核实；已注入的快照足够时不要求额外 get/recall。
 
 | HTTP 接口 | 用途 |
@@ -55,8 +64,10 @@ Dream 整理桌面内部的工作记忆。手动、定时使用相同的受限�
 | `POST /v1/work-contexts/{id}/memory/issues/{issueID}/resolve` | `keep_id` 与组内事实 `versions`；保留一条、归档其余 |
 | `GET /v1/work-contexts/{id}/memory/runs` | 最近整理历史与建议 |
 | `POST /v1/work-contexts/{id}/memory/runs/{runID}/revert` | 安全撤销最新派生结果 |
+| `GET /v1/work-contexts/{id}/memory/representations?q=` | 读取当前桌面的主题/索引/经验知识页及最近使用时间 |
+| `POST /v1/work-contexts/{id}/memory/representations` | 人工或已授权 Agent 保存有来源的派生知识页 |
 
-SQLite migration 8 增加每批超时与持久化冲突组；migration 7 增加稳定会话绑定、变更水位/日志、整理历史与事务 guard，以及事实 `valid_until`。迁移不改旧 memory ID 或删除原 Markdown；无需新增基础设施。候选 inbox 的旧 consolidated 策略也记录内容水位，NONE 结果在重启后仍不重复调模型；并发新候选会阻止旧快照回写。
+SQLite migration 8 增加每批超时与持久化冲突组；migration 7 增加稳定会话绑定、变更水位/日志、整理历史与事务 guard，以及事实 `valid_until`；migration 20 增加事实来源字段、事实/知识页使用时间与 `wc_memory_representations` 综合知识页；migration 21 增加学习记录的 `trigger_text`、`failure_mode`、`validated_method` 与 `counterexample`。迁移不改旧 memory ID 或删除原 Markdown；无需新增基础设施。候选 inbox 的旧 consolidated 策略也记录内容水位，NONE 结果在重启后仍不重复调模型；并发新候选会阻止旧快照回写。
 
 ## 工作桌面人工纠错与后台审核
 
@@ -101,6 +112,8 @@ migration 10 保存提取队列与原子去重键。每个会话的相同输入�
 第一批没有引入向量模型或外部检索服务。授权范围内仍扫描候选内容计算排名。下述实体目录补充桌面别名和关系；任务查询、弱词过滤和读取投影缓存进一步减少误召回与重复对账。
 
 `go run ./examples/memory-recall-eval -out report.json` 使用临时数据库运行真实检索入口；内置 48 条记录、40 条预先标注查询，分开发集/保留集各 20 条，覆盖符号、文件、中文、生命周期与无答案。`-corpus labeled.json` 支持独立数据集；测试不会调用模型或读写用户记忆。报告记录语料 SHA256、逐条结果、排名解释、返回条目精度、Recall@5、MRR、无答案准确率、失效/隔离泄漏和本机延迟。token 数是返回正文字符数/2 的估算，不是实际 prompt 或 provider 账单。真实桌面回放使用只读快照导出的材料，存于本机临时评估目录，不提交私人记忆。
+
+`go run ./examples/memory-recall-eval -behavior examples/memory-recall-eval/testdata/behavior.json` 另外计算行为级结果：同一任务在无记忆与有记忆时的通过率、改善幅度和错误记忆使用率。fixture 是模型无关的评估样例，当前不是生产流量基准；真实评测应另存用户授权的合成场景，不提交私人记忆正文。
 
 ## 桌面实体目录（2026-11-13）
 

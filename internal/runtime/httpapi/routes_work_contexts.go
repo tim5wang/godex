@@ -11,6 +11,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/services/backend"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 // registerWorkContextRoutes keeps this first personal desktop on the same
@@ -236,10 +237,10 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 		return s.ExtractionHistory(r.Context(), scope, id(r))
 	})
 	handle("GET /v1/work-contexts/{id}/memory/verifications", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
-		return s.MemoryVerificationHistory(r.Context(), scope, id(r), "", "")
+		return workcontextmemory.New(s).VerificationHistory(r.Context(), scope, id(r), "", "")
 	})
 	handle("GET /v1/work-contexts/{id}/memory/issues", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
-		return s.MemoryIssues(r.Context(), scope, id(r))
+		return workcontextmemory.New(s).Issues(r.Context(), scope, id(r))
 	})
 	handle("POST /v1/work-contexts/{id}/memory/issues/{issueID}/resolve", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		var input workcontext.ResolveMemoryIssue
@@ -255,7 +256,7 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 		return s.RevertDream(r.Context(), scope, id(r), r.PathValue("runID"))
 	})
 	handle("GET /v1/work-contexts/{id}/memory/runs", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
-		return s.DreamRuns(r.Context(), scope, id(r))
+		return workcontextmemory.New(s).DreamRuns(r.Context(), scope, id(r))
 	})
 	handle("GET /v1/work-contexts/{id}/events/{eventID}", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		return s.EventDetail(r.Context(), scope, id(r), r.PathValue("eventID"))
@@ -344,6 +345,24 @@ func curateWorkFact(r *http.Request, store *workcontext.Store, scope workcontext
 	var input workcontext.HumanFactEdit
 	if err := decodeJSON(r, &input); err != nil {
 		return nil, fmt.Errorf("%w: %v", workcontext.ErrInvalid, err)
+	}
+	if input.Undo {
+		records, err := workcontextmemory.New(store).VerificationHistory(r.Context(), scope, strings.TrimSpace(r.PathValue("id")), "", "")
+		if err != nil {
+			return nil, err
+		}
+		for _, record := range records {
+			if record.ActorID != scope.OwnerID {
+				continue
+			}
+			for _, entry := range record.Entries {
+				for _, change := range entry.Changes {
+					if change.After.ID == r.PathValue("factID") && change.After.Version == input.IfVersion {
+						input.Previous = change.Before
+					}
+				}
+			}
+		}
 	}
 	return store.EditMemoryFact(r.Context(), scope, strings.TrimSpace(r.PathValue("id")), r.PathValue("factID"), input)
 }

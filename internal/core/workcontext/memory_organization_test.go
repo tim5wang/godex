@@ -57,7 +57,7 @@ func TestDreamOrganizationReducesReviewWorkAndCanRevert(t *testing.T) {
 	if state.SourceSeq != before.SourceSeq {
 		t.Fatal("organization dirtied itself")
 	}
-	runs, _ := s.DreamRuns(ctx, testScope(), c.ID)
+	runs, _ := memoryRuns(t, ctx, s, testScope(), c.ID)
 	raw, _ := json.Marshal(runs[0]["result"])
 	if !strings.Contains(string(raw), `"references"`) || !strings.Contains(string(raw), `"mutations"`) {
 		t.Fatalf("missing references/audit: %s", raw)
@@ -89,7 +89,7 @@ func TestDreamConflictsBecomeOneVersionedDecision(t *testing.T) {
 	if err = s.FinishDream(ctx, testScope(), *in, result, nil, now); err != nil {
 		t.Fatal(err)
 	}
-	issues, err := s.MemoryIssues(ctx, testScope(), c.ID)
+	issues, err := memoryIssuesForTest(s, ctx, testScope(), c.ID)
 	if err != nil || len(issues) != 1 || len(issues[0].Facts) != 3 {
 		t.Fatalf("conflicts did not coalesce: %+v %v", issues, err)
 	}
@@ -115,7 +115,7 @@ func TestDreamConflictsBecomeOneVersionedDecision(t *testing.T) {
 	if err = s.ResolveMemoryIssue(ctx, testScope(), c.ID, issues[0].ID, ResolveMemoryIssue{KeepID: a.ID, Versions: versions}); err != nil {
 		t.Fatal(err)
 	}
-	issues, err = s.MemoryIssues(ctx, testScope(), c.ID)
+	issues, err = memoryIssuesForTest(s, ctx, testScope(), c.ID)
 	if err != nil || len(issues) != 0 {
 		t.Fatalf("resolved issue remains: %+v %v", issues, err)
 	}

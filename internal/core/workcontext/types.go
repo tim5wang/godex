@@ -154,6 +154,10 @@ type Fact struct {
 	Source            string             `json:"source"`
 	SourceExcerpt     string             `json:"source_excerpt"`
 	SourceRevision    string             `json:"source_revision"`
+	SourceSessionID   string             `json:"source_session_id,omitempty"`
+	SourceTurnID      string             `json:"source_turn_id,omitempty"`
+	SourceTranscript  string             `json:"source_transcript,omitempty"`
+	LastReferencedAt  string             `json:"last_referenced_at,omitempty"`
 	ObservedAt        string             `json:"observed_at"`
 	VerifiedAt        string             `json:"verified_at"`
 	Provenance        string             `json:"provenance"`
@@ -163,27 +167,33 @@ type Fact struct {
 	MemoryCandidateID string             `json:"memory_candidate_id"`
 }
 type FactInput struct {
-	ValidUntil     string `json:"valid_until,omitempty"`
-	Title          string `json:"title"`
-	Content        string `json:"content"`
-	Kind           string `json:"kind"`
-	Scope          string `json:"scope"`
-	Subject        string `json:"subject"`
-	Predicate      string `json:"predicate"`
-	Source         string `json:"source"`
-	SourceExcerpt  string `json:"source_excerpt"`
-	SourceRevision string `json:"source_revision"`
-	ObservedAt     string `json:"observed_at"`
-	Provenance     string `json:"provenance"`
-	SupersedesID   string `json:"supersedes_id"`
+	ValidUntil       string `json:"valid_until,omitempty"`
+	Title            string `json:"title"`
+	Content          string `json:"content"`
+	Kind             string `json:"kind"`
+	Scope            string `json:"scope"`
+	Subject          string `json:"subject"`
+	Predicate        string `json:"predicate"`
+	Source           string `json:"source"`
+	SourceExcerpt    string `json:"source_excerpt"`
+	SourceRevision   string `json:"source_revision"`
+	SourceSessionID  string `json:"source_session_id,omitempty"`
+	SourceTurnID     string `json:"source_turn_id,omitempty"`
+	SourceTranscript string `json:"source_transcript,omitempty"`
+	ObservedAt       string `json:"observed_at"`
+	Provenance       string `json:"provenance"`
+	SupersedesID     string `json:"supersedes_id"`
 }
 type FactReview struct {
-	ObservedAt     *string `json:"observed_at,omitempty"`
-	Source         *string `json:"source,omitempty"`
-	SourceRevision *string `json:"source_revision,omitempty"`
-	ValidUntil     *string `json:"valid_until,omitempty"`
-	Status         string  `json:"status"`
-	IfVersion      int     `json:"if_version"`
+	ObservedAt       *string `json:"observed_at,omitempty"`
+	Source           *string `json:"source,omitempty"`
+	SourceRevision   *string `json:"source_revision,omitempty"`
+	SourceSessionID  *string `json:"source_session_id,omitempty"`
+	SourceTurnID     *string `json:"source_turn_id,omitempty"`
+	SourceTranscript *string `json:"source_transcript,omitempty"`
+	ValidUntil       *string `json:"valid_until,omitempty"`
+	Status           string  `json:"status"`
+	IfVersion        int     `json:"if_version"`
 }
 type Relation struct {
 	ID        string `json:"id"`

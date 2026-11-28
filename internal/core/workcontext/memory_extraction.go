@@ -24,14 +24,15 @@ type ExtractionSource struct {
 	Successful  bool   `json:"successful"`
 }
 type ExtractionJob struct {
-	Explicit  bool               `json:"explicit,omitempty"`
-	ID        string             `json:"id"`
-	ContextID string             `json:"context_id"`
-	SessionID string             `json:"session_id"`
-	TurnID    string             `json:"turn_id"`
-	InputHash string             `json:"input_hash"`
-	Sources   []ExtractionSource `json:"sources"`
-	Attempt   int                `json:"attempt"`
+	Explicit   bool               `json:"explicit,omitempty"`
+	ID         string             `json:"id"`
+	ContextID  string             `json:"context_id"`
+	SessionID  string             `json:"session_id"`
+	TurnID     string             `json:"turn_id"`
+	Transcript string             `json:"transcript_ref,omitempty"`
+	InputHash  string             `json:"input_hash"`
+	Sources    []ExtractionSource `json:"sources"`
+	Attempt    int                `json:"attempt"`
 }
 type ExtractedObservation struct {
 	Title     string   `json:"title"`
@@ -184,7 +185,9 @@ func addObservationTx(ctx context.Context, tx *sql.Tx, tenant, owner, id string,
 func newObservationFact(id string, input FactInput, status, createdAt string) Fact {
 	f := Fact{ID: newID(), ContextID: id, Title: strings.TrimSpace(input.Title), Content: strings.TrimSpace(input.Content),
 		Kind: input.Kind, Scope: input.Scope, Subject: input.Subject, Predicate: input.Predicate, Source: input.Source,
-		SourceExcerpt: input.SourceExcerpt, SourceRevision: input.SourceRevision, ObservedAt: input.ObservedAt,
+		SourceExcerpt: input.SourceExcerpt, SourceRevision: input.SourceRevision,
+		SourceSessionID: input.SourceSessionID, SourceTurnID: input.SourceTurnID, SourceTranscript: input.SourceTranscript,
+		ObservedAt: input.ObservedAt,
 		ValidUntil: input.ValidUntil, Provenance: provenanceDerived, Status: status, Version: 1, CreatedAt: createdAt}
 	if status == "confirmed" {
 		f.VerifiedAt = createdAt
@@ -248,15 +251,7 @@ func (s *Store) EnqueueMemoryExtraction(ctx context.Context, scope Scope, job Ex
 
 // ClaimMemoryExtraction leases exactly one persisted batch. A failed batch is
 // retried with a one-minute backoff, at most three attempts, never a model loop.
-func (s *Store) ClaimMemoryExtraction(ctx context.Context, scope Scope, id string, now time.Time) (*ExtractionJob, error) {
-	return s.claimMemoryExtraction(ctx, scope, id, now, false)
-}
-
-func (s *Store) ClaimExplicitMemoryExtraction(ctx context.Context, scope Scope, id string, now time.Time) (*ExtractionJob, error) {
-	return s.claimMemoryExtraction(ctx, scope, id, now, true)
-}
-
-func (s *Store) claimMemoryExtraction(ctx context.Context, scope Scope, id string, now time.Time, explicitOnly bool) (*ExtractionJob, error) {
+func (s *Store) ClaimMemoryExtraction(ctx context.Context, scope Scope, id string, explicitOnly bool, now time.Time) (*ExtractionJob, error) {
 	tenant, owner := scopeArgs(scope)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -439,19 +434,15 @@ func extractionFactInput(job ExtractionJob, o ExtractedObservation, sources map[
 		excerpts = append(excerpts, id+" ["+s.Kind+"]: "+textutil.TruncateRunes(s.Text, 400))
 	}
 	scope, _ := json.Marshal(map[string]string{"work_context": job.ContextID})
-	input := FactInput{Title: o.Title, Content: o.Content, Kind: o.Kind, Scope: string(scope), Source: "extraction://" + job.ID, SourceExcerpt: strings.Join(excerpts, "\n"), SourceRevision: job.InputHash, ObservedAt: nowRFC3339(), Provenance: "derived"}
+	input := FactInput{Title: o.Title, Content: o.Content, Kind: o.Kind, Scope: string(scope),
+		Source: "extraction://" + job.ID, SourceExcerpt: strings.Join(excerpts, "\n"),
+		SourceRevision: job.InputHash, SourceSessionID: job.SessionID, SourceTurnID: job.TurnID,
+		SourceTranscript: job.Transcript,
+		ObservedAt:       nowRFC3339(), Provenance: "derived"}
 	return input, validateObservation(input)
 }
 
-func (s *Store) PendingExtractionTargets(ctx context.Context, now time.Time) ([]DreamTarget, error) {
-	return s.pendingExtractionTargets(ctx, now, false)
-}
-
-func (s *Store) PendingExplicitExtractionTargets(ctx context.Context, now time.Time) ([]DreamTarget, error) {
-	return s.pendingExtractionTargets(ctx, now, true)
-}
-
-func (s *Store) pendingExtractionTargets(ctx context.Context, now time.Time, explicitOnly bool) ([]DreamTarget, error) {
+func (s *Store) PendingExtractionTargets(ctx context.Context, explicitOnly bool, now time.Time) ([]DreamTarget, error) {
 	managed := s.managedFacts != nil
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT x.tenant_id,x.owner_id,x.context_id
 		FROM wc_memory_extractions x JOIN wc_contexts c ON c.tenant_id=x.tenant_id AND c.id=x.context_id

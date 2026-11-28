@@ -18,6 +18,7 @@ import (
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/platform/textutil"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 type memoryVerificationGrant struct {
@@ -146,6 +147,9 @@ func (s *Service) beginMemoryVerification(ctx context.Context, session *sessionS
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	v := &memoryVerificationRuntime{grant: g, sessionID: session.id, turnID: turnID, ctx: runCtx, proofs: map[string]workcontext.VerificationEvidence{}}
+	// A successful transcript lookup (performed with an objective history_search
+	// call) can support a correction only; it is never a substitute for source
+	// execution when code or runtime behavior is being verified.
 	if session.timeline != nil {
 		for _, event := range session.timeline.Entries(0) {
 			v.Emit(event)
@@ -269,7 +273,7 @@ func (s *Service) memoryVerificationStatus(ctx context.Context, v *memoryVerific
 	if err != nil {
 		return status, err
 	}
-	records, err := store.MemoryVerificationHistory(ctx, v.grant.Scope, v.grant.ContextID, v.sessionID, v.turnID)
+	records, err := workcontextmemory.New(store).VerificationHistory(ctx, v.grant.Scope, v.grant.ContextID, v.sessionID, v.turnID)
 	if err != nil {
 		return status, err
 	}

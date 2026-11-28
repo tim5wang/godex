@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 func TestDesktopCutoverCaptureRecovery(t *testing.T) {
@@ -55,6 +56,10 @@ func TestDesktopCutoverCaptureRecovery(t *testing.T) {
 			if err != nil || !added || first.Status != "candidate" {
 				t.Fatal(first, added, err)
 			}
+			firstV, err := pilot.Fact(ctx, scope, desk.ID, first.ID)
+			if err != nil || firstV.SourceSessionID != "" || firstV.SourceTurnID != "" {
+				t.Fatalf("provenance default changed unexpectedly: %+v %v", firstV, err)
+			}
 			deadline := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
 			archived, err := pilot.ReviewFact(ctx, scope, desk.ID, first.ID,
 				workcontext.FactReview{Status: "archived", IfVersion: first.Version, ValidUntil: &deadline})
@@ -78,7 +83,7 @@ func TestDesktopCutoverCaptureRecovery(t *testing.T) {
 			if _, err := db.ExecContext(ctx, "UPDATE wc_memory_extractions SET attempt=2"); err != nil {
 				t.Fatal(err)
 			}
-			claimed, err := pilot.ClaimMemoryExtraction(ctx, scope, desk.ID, time.Now())
+			claimed, err := pilot.ClaimMemoryExtraction(ctx, scope, desk.ID, false, time.Now())
 			if err != nil || claimed == nil || claimed.Attempt != 3 {
 				t.Fatal(claimed, err)
 			}
@@ -150,11 +155,11 @@ func TestDesktopCutoverCaptureRecovery(t *testing.T) {
 			} else {
 				reopened = openPilot()
 				later := time.Now().Add(2 * time.Minute)
-				targets, err := reopened.PendingExtractionTargets(ctx, later)
+				targets, err := reopened.PendingExtractionTargets(ctx, false, later)
 				if err != nil || len(targets) != 1 || targets[0].ContextID != desk.ID {
 					t.Fatal(targets, err)
 				}
-				if next, err := reopened.ClaimMemoryExtraction(ctx, scope, desk.ID, later); err != nil || next != nil {
+				if next, err := reopened.ClaimMemoryExtraction(ctx, scope, desk.ID, false, later); err != nil || next != nil {
 					t.Fatalf("committed receipt prompted another model attempt: %v %v", next, err)
 				}
 			}
@@ -166,7 +171,7 @@ func TestDesktopCutoverCaptureRecovery(t *testing.T) {
 			if receipt["added"] != 1.0 || receipt["duplicates"] != 1.0 {
 				t.Fatalf("capture receipt lost the original counts: %v", receipt)
 			}
-			verificationHistory, err := reopened.MemoryVerificationHistory(ctx, scope, desk.ID, "s", "verify")
+			verificationHistory, err := workcontextmemory.New(reopened).VerificationHistory(ctx, scope, desk.ID, "s", "verify")
 			if err != nil || len(verificationHistory) != 1 || verificationHistory[0].ID != verified.ID ||
 				verificationHistory[0].Entries[1].Changes[1].After != replacement {
 				t.Fatalf("verification receipt lost by %s: %+v %v", action, verificationHistory, err)
@@ -178,7 +183,8 @@ func TestDesktopCutoverCaptureRecovery(t *testing.T) {
 			if _, err := reopened.ReviewFact(ctx, scope, desk.ID, locked.ID, workcontext.FactReview{Status: "archived", IfVersion: locked.Version}); !errors.Is(err, workcontext.ErrConflict) {
 				t.Fatalf("frozen fact accepted review after %s: %v", action, err)
 			}
-			reverted, err := reopened.EditMemoryFact(ctx, scope, desk.ID, locked.ID, workcontext.HumanFactEdit{Undo: true, IfVersion: locked.Version, Reason: "Undo freeze"})
+			reverted, err := reopened.EditMemoryFact(ctx, scope, desk.ID, locked.ID, workcontext.HumanFactEdit{Undo: true,
+				Previous: &replacement, IfVersion: locked.Version, Reason: "Undo freeze"})
 			if err != nil || reverted.Frozen || reverted.Version != locked.Version+1 {
 				t.Fatalf("audit-based undo after %s: %+v %v", action, reverted, err)
 			}
@@ -189,7 +195,7 @@ func TestDesktopCutoverCaptureRecovery(t *testing.T) {
 			if queued, err := reopened.EnqueueMemoryExtraction(ctx, scope, addition); err != nil || !queued {
 				t.Fatalf("queue explicit memory after %s: %v %v", action, queued, err)
 			}
-			claimed, err = reopened.ClaimMemoryExtraction(ctx, scope, desk.ID, time.Now())
+			claimed, err = reopened.ClaimMemoryExtraction(ctx, scope, desk.ID, false, time.Now())
 			if err != nil || claimed == nil {
 				t.Fatalf("claim explicit memory: %+v %v", claimed, err)
 			}
@@ -203,10 +209,11 @@ func TestDesktopCutoverCaptureRecovery(t *testing.T) {
 				t.Fatalf("confirm explicit after %s: %v", action, err)
 			}
 			currentFacts, err := reopened.RecallCurrent(ctx, scope, desk.ID, "src/client.go")
-			if err != nil || len(currentFacts) != 1 || currentFacts[0].Content != direct.Content || currentFacts[0].Provenance != "human_report" {
+			if err != nil || len(currentFacts) != 1 || currentFacts[0].Content != direct.Content || currentFacts[0].Provenance != "human_report" ||
+				currentFacts[0].SourceSessionID != "s" || currentFacts[0].SourceTurnID != "explicit" {
 				t.Fatalf("confirmed memory not recallable after %s: %+v %v", action, currentFacts, err)
 			}
-			entities, err := reopened.ListMemoryEntities(ctx, scope, desk.ID, "client.go", 0, 10)
+			entities, err := workcontextmemory.New(reopened).Entities(ctx, scope, desk.ID, "client.go", 0, 10)
 			if err != nil || len(entities.Items) == 0 || !entities.Items[0].Active {
 				t.Fatalf("current fact not visible in the concept browser: %+v %v", entities, err)
 			}

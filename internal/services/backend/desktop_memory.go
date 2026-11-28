@@ -13,6 +13,7 @@ import (
 	"github.com/tim5wang/godex/internal/domain/events"
 	"github.com/tim5wang/godex/internal/platform/retrieval"
 	"github.com/tim5wang/godex/internal/platform/textutil"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 type workMemoryBinding struct {
@@ -51,6 +52,7 @@ type desktopMemory struct {
 	store     *workcontext.Store
 	binding   workMemoryBinding
 	sessionID string
+	turnID    string
 	personal  *memory.Manager
 }
 
@@ -110,6 +112,12 @@ func desktopRecord(f workcontext.Fact) memory.StoredMemory {
 func (w *desktopMemory) localFacts() ([]workcontext.Fact, error) {
 	return w.store.Facts(context.Background(), w.binding.Scope, w.binding.ContextID)
 }
+
+// RecordMemoryInjection records only references that reached a confirmed model request.
+func (w *desktopMemory) RecordMemoryInjection(items []memory.RelevantMemory) {
+	_ = workcontextmemory.New(w.store).RecordMemoryInjection(context.Background(), w.binding.Scope, w.binding.ContextID, items)
+}
+
 func (w *desktopMemory) Get(key string) (*memory.StoredMemory, error) {
 	key = strings.TrimPrefix(key, "fact:")
 	facts, err := w.localFacts()
@@ -212,7 +220,11 @@ func (w *desktopMemory) remember(input memory.SaveInput, background bool) (*memo
 	if background {
 		capture = w.store.CaptureObservation
 	}
-	f, _, err := capture(context.Background(), w.binding.Scope, w.binding.ContextID, workcontext.FactInput{ValidUntil: expiry, Title: input.Title, Content: input.Content, Kind: desktopMemoryKind(input.Type), Scope: `{"work_context":"` + w.binding.ContextID + `"}`, Source: source, Provenance: "derived"})
+	f, _, err := capture(context.Background(), w.binding.Scope, w.binding.ContextID, workcontext.FactInput{
+		ValidUntil: expiry, Title: input.Title, Content: input.Content,
+		Kind: desktopMemoryKind(input.Type), Scope: `{"work_context":"` + w.binding.ContextID + `"}`,
+		Source: source, SourceSessionID: w.sessionID, SourceTurnID: w.turnID, Provenance: "derived",
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +262,12 @@ func (w *desktopMemory) Update(input memory.UpdateInput) (*memory.Entry, error) 
 				expiry = input.ExpiresAt.Format(time.RFC3339Nano)
 			}
 		}
-		f, e := w.store.CreateFact(context.Background(), w.binding.Scope, w.binding.ContextID, workcontext.FactInput{ValidUntil: expiry, Title: title, Content: content, Kind: old.Kind, Scope: old.Scope, Subject: old.Subject, Predicate: old.Predicate, Source: source, Provenance: "derived", SupersedesID: old.ID})
+		f, e := w.store.CreateFact(context.Background(), w.binding.Scope, w.binding.ContextID, workcontext.FactInput{
+			ValidUntil: expiry, Title: title, Content: content, Kind: old.Kind,
+			Scope: old.Scope, Subject: old.Subject, Predicate: old.Predicate,
+			Source: source, SourceSessionID: w.sessionID, SourceTurnID: w.turnID,
+			Provenance: "derived", SupersedesID: old.ID,
+		})
 		if e != nil {
 			return nil, e
 		}

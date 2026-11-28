@@ -43,30 +43,30 @@ func (s *Store) CreateFact(ctx context.Context, scope Scope, contextID string, i
 	if err := validateObservedAt(input.ObservedAt); err != nil {
 		return Fact{}, err
 	}
-	if strings.TrimSpace(input.Title) == "" {
-		return Fact{}, fmt.Errorf("%w: title is required", ErrInvalid)
-	}
 	now := nowRFC3339()
 	supersedesID := strings.TrimSpace(input.SupersedesID)
 	item := Fact{
-		ValidUntil:     input.ValidUntil,
-		ID:             newID(),
-		ContextID:      contextID,
-		Title:          strings.TrimSpace(input.Title),
-		Content:        strings.TrimSpace(input.Content),
-		Kind:           input.Kind,
-		Status:         "candidate",
-		Scope:          strings.TrimSpace(input.Scope),
-		Subject:        strings.TrimSpace(input.Subject),
-		Predicate:      strings.TrimSpace(input.Predicate),
-		Source:         strings.TrimSpace(input.Source),
-		SourceExcerpt:  input.SourceExcerpt,
-		SourceRevision: strings.TrimSpace(input.SourceRevision),
-		ObservedAt:     strings.TrimSpace(input.ObservedAt),
-		Provenance:     provenance,
-		SupersedesID:   supersedesID,
-		Version:        1,
-		CreatedAt:      now,
+		ValidUntil:       input.ValidUntil,
+		ID:               newID(),
+		ContextID:        contextID,
+		Title:            strings.TrimSpace(input.Title),
+		Content:          strings.TrimSpace(input.Content),
+		Kind:             input.Kind,
+		Status:           "candidate",
+		Scope:            strings.TrimSpace(input.Scope),
+		Subject:          strings.TrimSpace(input.Subject),
+		Predicate:        strings.TrimSpace(input.Predicate),
+		Source:           strings.TrimSpace(input.Source),
+		SourceExcerpt:    input.SourceExcerpt,
+		SourceRevision:   strings.TrimSpace(input.SourceRevision),
+		SourceSessionID:  strings.TrimSpace(input.SourceSessionID),
+		SourceTurnID:     strings.TrimSpace(input.SourceTurnID),
+		SourceTranscript: strings.TrimSpace(input.SourceTranscript),
+		ObservedAt:       strings.TrimSpace(input.ObservedAt),
+		Provenance:       provenance,
+		SupersedesID:     supersedesID,
+		Version:          1,
+		CreatedAt:        now,
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -168,8 +168,12 @@ func (s *Store) ReviewFact(ctx context.Context, scope Scope, contextID, factID s
 		return Fact{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE wc_facts SET status=?, verified_at=?, version=?,source=?,observed_at=?,source_revision=?,valid_until=? WHERE tenant_id=? AND id=? AND context_id=? AND version=?`,
-		item.Status, item.VerifiedAt, item.Version, item.Source, item.ObservedAt, item.SourceRevision, item.ValidUntil, tenantID, factID, contextID, review.IfVersion); err != nil {
+		UPDATE wc_facts SET status=?, verified_at=?, version=?,source=?,observed_at=?,source_revision=?,
+			source_session_id=?,source_turn_id=?,source_transcript=?,valid_until=?
+		WHERE tenant_id=? AND id=? AND context_id=? AND version=?`,
+		item.Status, item.VerifiedAt, item.Version, item.Source, item.ObservedAt, item.SourceRevision,
+		item.SourceSessionID, item.SourceTurnID, item.SourceTranscript, item.ValidUntil,
+		tenantID, factID, contextID, review.IfVersion); err != nil {
 		return Fact{}, err
 	}
 	// Supersession is deferred to confirmation: the earlier confirmed fact is
@@ -231,6 +235,15 @@ func reviewedFact(item Fact, review FactReview, status, now string) (Fact, error
 	if review.SourceRevision != nil {
 		item.SourceRevision = strings.TrimSpace(*review.SourceRevision)
 	}
+	if review.SourceSessionID != nil {
+		item.SourceSessionID = strings.TrimSpace(*review.SourceSessionID)
+	}
+	if review.SourceTurnID != nil {
+		item.SourceTurnID = strings.TrimSpace(*review.SourceTurnID)
+	}
+	if review.SourceTranscript != nil {
+		item.SourceTranscript = strings.TrimSpace(*review.SourceTranscript)
+	}
 	if review.ValidUntil != nil {
 		item.ValidUntil = strings.TrimSpace(*review.ValidUntil)
 	}
@@ -263,6 +276,7 @@ func reviewedFact(item Fact, review FactReview, status, now string) (Fact, error
 	if status == "confirmed" {
 		item.VerifiedAt = now
 	}
+	item.LastReferencedAt = ""
 	return item, nil
 }
 
@@ -353,6 +367,30 @@ func (s *Store) RecallCurrent(ctx context.Context, scope Scope, contextID, query
 		return nil, err
 	}
 	return s.recallCurrentSnapshot(ctx, scope, contextID, query, nil)
+}
+
+// MarkFactsReferenced stores a throttled use signal without changing source_seq,
+// versions or truth status. Callers invoke it only after a successful request.
+func (s *Store) MarkFactsReferenced(ctx context.Context, scope Scope, contextID string, ids []string) error {
+	tenant, owner := scopeArgs(scope)
+	now := time.Now().UTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := getContextTx(ctx, tx, tenant, owner, contextID); err != nil {
+		return err
+	}
+	cutoff := dreamTime(now.Add(-time.Hour))
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `UPDATE wc_facts SET last_referenced_at=?
+			WHERE tenant_id=? AND context_id=? AND id=? AND (last_referenced_at='' OR last_referenced_at<=?)`,
+			dreamTime(now), tenant, contextID, strings.TrimSpace(id), cutoff); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) recall(ctx context.Context, scope Scope, contextID, rangeScope, query string) ([]Fact, error) {
@@ -479,146 +517,6 @@ func (s *Store) factsForContexts(ctx context.Context, scope Scope, contextIDs []
 }
 
 // insertFactTx inserts a fact row.
-func insertFactTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID string, item Fact) error {
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO wc_facts(tenant_id, id, context_id, owner_id, title, content, kind, status, scope,
-			subject, predicate, source, source_excerpt, source_revision, observed_at, verified_at,
-			provenance, supersedes_id, memory_candidate_id, version, created_at, valid_until, frozen)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		tenantID, item.ID, item.ContextID, ownerID, item.Title, item.Content, item.Kind, item.Status, item.Scope,
-		item.Subject, item.Predicate, item.Source, item.SourceExcerpt, item.SourceRevision, item.ObservedAt, item.VerifiedAt,
-		item.Provenance, item.SupersedesID, item.MemoryCandidateID, item.Version, item.CreatedAt, item.ValidUntil, item.Frozen)
-	return err
-}
-
-// validatedPredecessorTx loads the fact a new candidate supersedes and rejects
-// cross-owner/context references and scope/subject/predicate mismatches.
-func validatedPredecessorTx(ctx context.Context, tx *sql.Tx, tenantID, contextID, predecessorID string, input FactInput) (Fact, error) {
-	predecessor, err := getFactTx(ctx, tx, tenantID, contextID, predecessorID)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return Fact{}, err
-	}
-	return predecessor, validatePredecessor(predecessor, input)
-}
-
-func validatePredecessor(predecessor Fact, input FactInput) error {
-	if predecessor.ID == "" {
-		return fmt.Errorf("%w: supersedes target not found in this context", ErrInvalid)
-	}
-	if strings.TrimSpace(input.Scope) != strings.TrimSpace(predecessor.Scope) {
-		return fmt.Errorf("%w: supersedes scope must match the predecessor", ErrInvalid)
-	}
-	if strings.TrimSpace(input.Subject) != strings.TrimSpace(predecessor.Subject) {
-		return fmt.Errorf("%w: supersedes subject must match the predecessor", ErrInvalid)
-	}
-	if strings.TrimSpace(input.Predicate) != strings.TrimSpace(predecessor.Predicate) {
-		return fmt.Errorf("%w: supersedes predicate must match the predecessor", ErrInvalid)
-	}
-	if predecessor.Frozen {
-		return errFrozenFact
-	}
-	if predecessor.Status == "rejected" {
-		return fmt.Errorf("%w: cannot supersede a rejected fact", ErrInvalid)
-	}
-	return nil
-}
-
-// supersedeFactTx marks a predecessor fact as superseded.
-func supersedeFactTx(ctx context.Context, tx *sql.Tx, tenantID, contextID, predecessorID string) error {
-	res, err := tx.ExecContext(ctx, `
-		UPDATE wc_facts SET status='superseded', version=version+1
-		WHERE tenant_id=? AND context_id=? AND id=? AND status<>'rejected'`, tenantID, contextID, predecessorID)
-	if err != nil {
-		return err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
-		return fmt.Errorf("%w: superseded fact %s not found", ErrNotFound, predecessorID)
-	}
-	return nil
-}
-
-// factColumns matches the order expected by scanFactRow.
-const factColumns = `id, context_id, title, content, kind, status, scope, subject, predicate,
-	source, source_excerpt, source_revision, observed_at, verified_at,
-	provenance, supersedes_id, memory_candidate_id, version, created_at, valid_until, frozen`
-
-// getFactTx loads one fact scoped by tenant and context.
-func getFactTx(ctx context.Context, tx *sql.Tx, tenantID, contextID, factID string) (Fact, error) {
-	row := tx.QueryRowContext(ctx, `SELECT `+factColumns+`
-		FROM wc_facts WHERE tenant_id=? AND context_id=? AND id=?`, tenantID, contextID, factID)
-	item, err := scanFactRow(row)
-	if err != nil {
-		return Fact{}, notFound(err)
-	}
-	return item, nil
-}
-
-// listFacts returns all facts for one context, newest first.
-func (s *Store) listFacts(ctx context.Context, scope Scope, contextID string) ([]Fact, error) {
-	tenant, owner := scopeArgs(scope)
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	if _, err := getContextTx(ctx, tx, tenant, owner, contextID); err != nil {
-		return nil, err
-	}
-	lifecycle, err := s.checkPhase(ctx, tx, scope, contextID, false)
-	if err != nil {
-		return nil, err
-	}
-	if lifecycle.Gmem() {
-		if err := tx.Rollback(); err != nil {
-			return nil, err
-		}
-		return s.targetFacts(ctx, scope, contextID, lifecycle.Operation)
-	}
-	return listFactsFrom(ctx, tx, tenant, contextID)
-}
-
-func listFactsFrom(ctx context.Context, db interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, tenantID, contextID string) ([]Fact, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+factColumns+`
-		FROM wc_facts WHERE tenant_id=? AND context_id=?
-		ORDER BY created_at DESC, id`, tenantID, contextID)
-	if err != nil {
-		return nil, err
-	}
-	return readFactRows(rows)
-}
-
-func readFactRows(rows *sql.Rows) ([]Fact, error) {
-	defer rows.Close()
-	out := []Fact{}
-	for rows.Next() {
-		item, err := scanFactRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
-}
-
-// scanFactRow scans the standard fact column set.
-func scanFactRow(scanner interface{ Scan(...any) error }) (Fact, error) {
-	var item Fact
-	err := scanner.Scan(&item.ID, &item.ContextID, &item.Title, &item.Content, &item.Kind, &item.Status,
-		&item.Scope, &item.Subject, &item.Predicate, &item.Source, &item.SourceExcerpt, &item.SourceRevision,
-		&item.ObservedAt, &item.VerifiedAt, &item.Provenance, &item.SupersedesID, &item.MemoryCandidateID,
-		&item.Version, &item.CreatedAt, &item.ValidUntil, &item.Frozen)
-	if err != nil {
-		return Fact{}, err
-	}
-	return item, nil
-}
-
 // Current distinguishes a past confirmed observation from a presently valid fact.
 func (f Fact) Current(now time.Time) bool {
 	if f.Status != "confirmed" {

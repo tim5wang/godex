@@ -1,6 +1,8 @@
 package backend
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/tim5wang/godex/internal/contracts/protocol"
+	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/platform/textutil"
 	"github.com/tim5wang/godex/internal/platform/workspacepath"
 	"github.com/tim5wang/godex/internal/services/contextinspection"
 )
@@ -99,6 +103,65 @@ func (s *Service) readTranscriptArchiveFile(ref string) ([]protocol.Message, err
 		return nil, fmt.Errorf("parse transcript %s: %w", ref, err)
 	}
 	return messages, nil
+}
+
+// transcriptEvidenceForDream reads at most two distinct, session-owned
+// transcript excerpts cited by the supplied facts. The bound lives here so a
+// Dream model cannot request arbitrary history or trigger extra file reads.
+func (s *Service) transcriptEvidenceForDream(sessionID string, facts []workcontext.Fact) []workcontext.DreamTranscriptEvidence {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	session, err := s.requireSession(sessionID)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]workcontext.DreamTranscriptEvidence, 0, 2)
+	for _, fact := range facts {
+		ref := strings.TrimSpace(fact.SourceTranscript)
+		if ref == "" || seen[ref] || !s.ownsTranscriptRef(session, ref) {
+			continue
+		}
+		messages, err := s.readTranscriptArchiveFile(ref)
+		if err != nil {
+			continue
+		}
+		var b strings.Builder
+		for _, msg := range messages {
+			if msg.Metadata != nil && msg.Metadata.Ephemeral {
+				continue
+			}
+			text := strings.TrimSpace(protocol.MessageText(msg))
+			if text == "" {
+				continue
+			}
+			if b.Len() > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(msg.Role)
+			b.WriteString(": ")
+			b.WriteString(text)
+			if b.Len() >= 1600 {
+				break
+			}
+		}
+		text := textutil.TruncateRunes(b.String(), 1600)
+		if text == "" {
+			continue
+		}
+		sum := sha256.Sum256([]byte(text))
+		out = append(out, workcontext.DreamTranscriptEvidence{
+			SessionID: sessionID, TurnID: fact.SourceTurnID, Ref: ref,
+			Text: text, Truncated: len([]rune(b.String())) > len([]rune(text)),
+			Digest: hex.EncodeToString(sum[:]),
+		})
+		seen[ref] = true
+		if len(out) == 2 {
+			break
+		}
+	}
+	return out
 }
 
 func validTranscriptRef(ref string) bool {

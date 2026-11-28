@@ -162,6 +162,10 @@ func (a *Agent) buildContext(ctx context.Context) (*BuildContextResult, error) {
 			}
 			before := a.memoryContextRevision()
 			memoryManager.RecordInjection(injectedMemory)
+			if tracker, ok := a.memoryWriter.(tools.MemoryInjectionTracker); ok {
+				items := append(append(append([]memory.RelevantMemory{}, injectedMemory.Identity...), injectedMemory.Core...), injectedMemory.Relevant...)
+				tracker.RecordMemoryInjection(items)
+			}
 			if a.memorySharedMgr != nil {
 				a.memorySharedMgr.RecordInjection(injectedMemory)
 			}

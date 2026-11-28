@@ -14,6 +14,7 @@ import (
 	"github.com/tim5wang/gmem/recall"
 	"github.com/tim5wang/gmem/store"
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 func TestDesktopCutoverDreamRecovery(t *testing.T) {
@@ -85,7 +86,16 @@ func TestDesktopCutoverDreamRecovery(t *testing.T) {
 				WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT,'test Dream acknowledgement failure'); END`); err != nil {
 				t.Fatal(err)
 			}
-			result := workcontext.DreamResult{Summary: "Two versions to review", Conflicts: [][]string{{old.ID, fresh.ID}}}
+			result := workcontext.DreamResult{
+				Summary: "Two versions to review", Conflicts: [][]string{{old.ID, fresh.ID}},
+				Representations: []workcontext.DreamRepresentation{{
+					Kind: "learning", Title: "Key rollout", Content: "Change the signing key through a verified rollout.",
+					Trigger: "rotating the signing key", FailureMode: "retaining the previous key indefinitely",
+					ValidatedMethod: "stage the new key and verify the old-key rollback path",
+					Counterexample:  "an unsigned local fixture does not prove production rotation",
+					SourceFactIDs:   []string{old.ID, fresh.ID},
+				}},
+			}
 			if err := pilot.FinishDream(ctx, scope, *in, result, nil, now); err == nil || !strings.Contains(err.Error(), "acknowledgement failure") {
 				t.Fatalf("completion failure was not injected: %v", err)
 			}
@@ -141,16 +151,21 @@ func TestDesktopCutoverDreamRecovery(t *testing.T) {
 					t.Fatalf("committed Dream was not recovered: %+v %+v %v", next, state, err)
 				}
 			}
-			issues, err := reopened.MemoryIssues(ctx, scope, desk.ID)
+			issues, err := workcontextmemory.New(reopened).Issues(ctx, scope, desk.ID)
 			if err != nil || len(issues) != 1 || len(issues[0].Facts) != 2 {
 				t.Fatalf("recovered Dream issue: %+v %v", issues, err)
 			}
-			runs, err := reopened.DreamRuns(ctx, scope, desk.ID)
+			runs, err := workcontextmemory.New(reopened).DreamRuns(ctx, scope, desk.ID)
 			completed := slices.ContainsFunc(runs, func(run map[string]any) bool {
 				return run["id"] == in.RunID && run["status"] == "completed"
 			})
 			if err != nil || !completed {
 				t.Fatalf("recovered Dream run: %+v %v", runs, err)
+			}
+			representations, err := workcontextmemory.New(reopened).List(ctx, scope, desk.ID, "Key rollout")
+			if err != nil || len(representations) != 1 || representations[0].ValidatedMethod == "" ||
+				representations[0].Trigger != "rotating the signing key" {
+				t.Fatalf("Dream learning record was not recovered: %+v %v", representations, err)
 			}
 			if strings.HasPrefix(action, "restart and revert") {
 				oldProjection := MemoryID(trial.key(), old.ID)
@@ -250,7 +265,7 @@ func TestDesktopCutoverDreamRecovery(t *testing.T) {
 				if _, err := trial.rollback(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if stillOpen, err := legacy.MemoryIssues(ctx, scope, desk.ID); err != nil || len(stillOpen) != 0 {
+				if stillOpen, err := workcontextmemory.New(legacy).Issues(ctx, scope, desk.ID); err != nil || len(stillOpen) != 0 {
 					t.Fatalf("resolution was lost on rollback: %+v %v", stillOpen, err)
 				}
 			}

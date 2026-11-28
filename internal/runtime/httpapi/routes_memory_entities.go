@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/tim5wang/godex/internal/core/workcontext"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 func registerMemoryEntityRoutes(handle func(string, func(*http.Request, *workcontext.Store, workcontext.Scope) (any, error))) {
@@ -19,7 +20,7 @@ func registerMemoryEntityRoutes(handle func(string, func(*http.Request, *workcon
 			return nil, err
 		}
 		query := r.URL.Query()
-		return s.ListMemoryConcepts(r.Context(), scope, r.PathValue("id"), query.Get("q"), cursor, limit, query.Get("weight") == "recent")
+		return workcontextmemory.New(s).Concepts(r.Context(), scope, r.PathValue("id"), query.Get("q"), cursor, limit, query.Get("weight") == "recent")
 	})
 	handle("GET /v1/work-contexts/{id}/memory/entities", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		cursor, err := optionalEntityInt(r, "cursor", 0)
@@ -30,7 +31,7 @@ func registerMemoryEntityRoutes(handle func(string, func(*http.Request, *workcon
 		if err != nil {
 			return nil, err
 		}
-		return s.ListMemoryEntities(r.Context(), scope, r.PathValue("id"), r.URL.Query().Get("q"), cursor, limit)
+		return workcontextmemory.New(s).Entities(r.Context(), scope, r.PathValue("id"), r.URL.Query().Get("q"), cursor, limit)
 	})
 	handle("POST /v1/work-contexts/{id}/memory/entities", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		var input workcontext.EntityInput
@@ -40,7 +41,7 @@ func registerMemoryEntityRoutes(handle func(string, func(*http.Request, *workcon
 		return s.SaveMemoryEntity(r.Context(), scope, r.PathValue("id"), input)
 	})
 	handle("GET /v1/work-contexts/{id}/memory/entities/{entityID}/neighbors", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
-		return s.MemoryNeighborhood(r.Context(), scope, r.PathValue("id"), r.PathValue("entityID"))
+		return workcontextmemory.New(s).Neighborhood(r.Context(), scope, r.PathValue("id"), r.PathValue("entityID"))
 	})
 	handle("GET /v1/work-contexts/{id}/memory/entity-relations", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		return s.ListEntityRelations(r.Context(), scope, r.PathValue("id"))
@@ -53,7 +54,17 @@ func registerMemoryEntityRoutes(handle func(string, func(*http.Request, *workcon
 		return s.SaveEntityRelation(r.Context(), scope, r.PathValue("id"), input)
 	})
 	handle("GET /v1/work-contexts/{id}/memory/entity-audits", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
-		return s.EntityAuditHistory(r.Context(), scope, r.PathValue("id"))
+		return workcontextmemory.EntityAuditHistory(r.Context(), s, scope, r.PathValue("id"))
+	})
+	handle("GET /v1/work-contexts/{id}/memory/representations", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
+		return workcontextmemory.New(s).List(r.Context(), scope, r.PathValue("id"), r.URL.Query().Get("q"))
+	})
+	handle("POST /v1/work-contexts/{id}/memory/representations", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
+		var input workcontextmemory.Input
+		if err := decodeJSON(r, &input); err != nil {
+			return nil, workcontext.ErrInvalid
+		}
+		return workcontextmemory.New(s).Save(r.Context(), scope, r.PathValue("id"), input)
 	})
 }
 func optionalEntityInt(r *http.Request, key string, fallback int) (int, error) {

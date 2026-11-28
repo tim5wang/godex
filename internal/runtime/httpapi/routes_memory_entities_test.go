@@ -11,6 +11,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/identity"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/services/backend"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 func TestMemoryEntityHTTPDirectoryWritesAndOwnerIsolation(t *testing.T) {
@@ -77,8 +78,18 @@ func TestMemoryEntityHTTPDirectoryWritesAndOwnerIsolation(t *testing.T) {
 	if w = call("GET", base+"entity-audits", nil); w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte("curated equivalent name")) {
 		t.Fatal(w.Code, w.Body.String())
 	}
+	rep := workcontextmemory.Input{
+		Kind: "topic", Title: "Screenshot tools", Content: "The desktop uses the node's native screenshot capability.",
+		SourceFactIDs: []string{f.ID},
+	}
+	if w = call("POST", base+"representations", rep); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w = call("GET", base+"representations?q=Screenshot", nil); w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte("Screenshot tools")) {
+		t.Fatal(w.Code, w.Body.String())
+	}
 	principal = identity.NewPrincipal("tenant", "bob", "", identity.KindUser, identity.EntitlementCenterExecution)
-	for _, suffix := range []string{"entities", "entity-relations", "entity-audits"} {
+	for _, suffix := range []string{"entities", "entity-relations", "entity-audits", "representations?q=Screenshot"} {
 		if w = call("GET", base+suffix, nil); w.Code != 404 {
 			t.Fatal("catalog metadata crossed owners", suffix, w.Code)
 		}

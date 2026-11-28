@@ -56,6 +56,31 @@ export interface WorkMemoryConcept {
   recent_fact_count?: number;
 }
 
+export interface WorkMemoryRepresentation {
+  id: string;
+  kind: "topic" | "index" | "learning";
+  title: string;
+  content: string;
+  trigger?: string;
+  failure_mode?: string;
+  validated_method?: string;
+  counterexample?: string;
+  source_fact_ids: string[];
+  links?: string[];
+  status: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  last_referenced_at?: string;
+}
+
+export function getWorkMemoryRepresentations(token: string | null, contextId: string, query = "") {
+  const params = new URLSearchParams({ q: query });
+  return request<WorkMemoryRepresentation[]>(
+    `/v1/work-contexts/${encodeURIComponent(contextId)}/memory/representations?${params}`, { method: "GET" }, token,
+  );
+}
+
 export type ConceptWeight = "facts" | "recent";
 
 export function getWorkMemoryConcepts(token: string | null, contextId: string, query: string, weight: ConceptWeight) {

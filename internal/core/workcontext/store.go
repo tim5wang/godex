@@ -26,7 +26,7 @@ import (
 // funcs run AFTER the literal is built, so a number used in both is silently overwritten
 // by the init() one — which is exactly how a new migration can be defined, type-check,
 // and never run. Numbers 7-12 are owned by those init() funcs; new tables start at 13.
-const schemaVersion = 19
+const schemaVersion = 21
 
 // statusArkid is the terminal read-only status.
 const statusArchived = "archived"
@@ -80,6 +80,16 @@ type Store struct {
 	managedFacts    *ManagedFactAuthorities
 	recallMu        sync.Mutex
 	recallSnapshots map[string]recallSnapshot
+}
+
+// DB exposes the single owner of the work-context SQLite connection to the
+// memory-evolution subpackage. Callers outside this module should use the
+// domain methods rather than issuing direct queries.
+func (s *Store) DB() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	return s.db
 }
 
 type rowQueryer interface {

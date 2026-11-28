@@ -21,6 +21,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/platform/retrieval"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 //go:embed testdata/corpus.json
@@ -77,6 +78,7 @@ type report struct {
 	Metrics   map[string]metrics  `json:"metrics"`
 	Results   map[string][]result `json:"results"`
 	Shadow    *shadowReport       `json:"gmem_shadow,omitempty"`
+	Behavior  *BehaviorReport     `json:"behavior,omitempty"`
 }
 
 type evaluationFixture struct {
@@ -113,6 +115,7 @@ type shadowReport struct {
 func main() {
 	out := flag.String("out", "", "JSON output file; stdout if empty")
 	label := flag.String("label", "current", "report label")
+	behaviorPath := flag.String("behavior", "", "optional JSON fixture measuring task outcomes with and without memory")
 	noCatalog := flag.Bool("without-catalog", false, "ablate the scoped catalog while keeping the same eligible facts and ranking kernel")
 	literal := flag.Bool("literal-query", false, "ablate task-aware planning and search only the latest message")
 	corpusPath := flag.String("corpus", "", "optional labeled JSON corpus; defaults to embedded fixture")
@@ -131,6 +134,20 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	if *behaviorPath != "" {
+		rawBehavior, err := os.ReadFile(*behaviorPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		var cases []BehaviorCase
+		if err := json.Unmarshal(rawBehavior, &cases); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		behavior := EvaluateBehavior(cases)
+		r.Behavior = &behavior
 	}
 	raw, _ := json.MarshalIndent(r, "", "  ")
 	raw = append(raw, '\n')
@@ -386,7 +403,7 @@ func seedEntityCatalog(ctx context.Context, store *workcontext.Store, scope work
 			return fmt.Errorf("unknown entity proof %s", spec.FactID)
 		}
 		input := workcontext.EntityInput{Kind: spec.Kind, Name: spec.Name, Aliases: spec.Aliases, FactID: fact.ID, FactVersion: fact.Version, Reason: "evaluation: explicit curated identity from this source"}
-		page, err := store.ListMemoryEntities(ctx, scope, fact.ContextID, spec.Name, 0, 100)
+		page, err := workcontextmemory.New(store).Entities(ctx, scope, fact.ContextID, spec.Name, 0, 100)
 		if err != nil {
 			return err
 		}

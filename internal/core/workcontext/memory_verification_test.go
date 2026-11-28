@@ -47,7 +47,7 @@ func TestMemoryVerificationConfirmAuditAndAtomicRollback(t *testing.T) {
 	if _, err := s.ApplyMemoryVerification(ctx, testScope(), c.ID, "session", "turn", []VerificationOperation{op, bad}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("expected CAS failure: %v", err)
 	}
-	history, _ := s.MemoryVerificationHistory(ctx, testScope(), c.ID, "session", "turn")
+	history, _ := verificationHistoryForTest(s, ctx, testScope(), c.ID, "session", "turn")
 	got, _ := s.Fact(ctx, testScope(), c.ID, a.ID)
 	if len(history) != 0 || got.Version != a.Version || got.Source != a.Source {
 		t.Fatal("failed batch left partial writes")
@@ -67,7 +67,7 @@ func TestMemoryVerificationConfirmAuditAndAtomicRollback(t *testing.T) {
 	if after.SourceSeq <= state.SourceSeq {
 		t.Fatal("verified source did not dirty derived context")
 	}
-	if _, err = s.MemoryVerificationHistory(ctx, Scope{TenantID: testScope().TenantID, OwnerID: "other"}, c.ID, "", ""); err == nil {
+	if _, err = verificationHistoryForTest(s, ctx, Scope{TenantID: testScope().TenantID, OwnerID: "other"}, c.ID, "", ""); err == nil {
 		t.Fatal("audit crossed owners")
 	}
 }
@@ -114,7 +114,7 @@ func TestMemoryVerificationResolveConflictAndBlockers(t *testing.T) {
 	if err := s.FinishDream(ctx, testScope(), *in, DreamResult{Conflicts: [][]string{{a.ID, b.ID}}}, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	issues, _ := s.MemoryIssues(ctx, testScope(), c.ID)
+	issues, _ := memoryIssuesForTest(s, ctx, testScope(), c.ID)
 	versions := map[string]int{}
 	for _, f := range issues[0].Facts {
 		versions[f.ID] = f.Version
@@ -123,7 +123,7 @@ func TestMemoryVerificationResolveConflictAndBlockers(t *testing.T) {
 	if _, err := s.ApplyMemoryVerification(ctx, testScope(), c.ID, "session", "turn", []VerificationOperation{op}); err != nil {
 		t.Fatal(err)
 	}
-	issues, _ = s.MemoryIssues(ctx, testScope(), c.ID)
+	issues, _ = memoryIssuesForTest(s, ctx, testScope(), c.ID)
 	if len(issues) != 0 || factStatus(t, s, c.ID, b.ID) != "archived" {
 		t.Fatal("conflict did not close")
 	}
@@ -178,7 +178,7 @@ func TestMemoryVerificationExpiredFactsAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	history, err := s.MemoryVerificationHistory(ctx, testScope(), c.ID, "session", "turn")
+	history, err := verificationHistoryForTest(s, ctx, testScope(), c.ID, "session", "turn")
 	if err != nil || len(history) != 1 || history[0].Entries[0].Changes[0].Before.Content != "old" {
 		t.Fatal("audit not durable", history, err)
 	}

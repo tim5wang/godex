@@ -21,9 +21,6 @@ var backendFileLineBudget = map[string]int{
 	"internal/services/backend/helpers.go":              815,
 	"internal/services/backend/flow_session_runtime.go": 965,
 	"internal/core/workcontext/store.go":                900,
-	"internal/core/workcontext/memory.go":               840,
-	"internal/core/workcontext/memory_entities.go":      800,
-	"internal/core/workcontext/facts.go":                715,
 }
 
 func TestBackendProductionLineBudget(t *testing.T) {

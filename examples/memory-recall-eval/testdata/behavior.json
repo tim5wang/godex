@@ -1,0 +1,34 @@
+[
+  {
+    "id": "reuse-verified-command",
+    "task": "Run the verified build command without rediscovering it",
+    "memory_source": "desktop fact with tool evidence",
+    "baseline_passed": false,
+    "with_memory_passed": true,
+    "wrong_memory_used": false
+  },
+  {
+    "id": "avoid-known-trap",
+    "task": "Avoid a previously observed dead-end and use the tested alternative",
+    "memory_source": "learning representation",
+    "baseline_passed": false,
+    "with_memory_passed": true,
+    "wrong_memory_used": false
+  },
+  {
+    "id": "reject-stale-rule",
+    "task": "Do not apply a superseded rule",
+    "memory_source": "expired fact filtered from automatic recall",
+    "baseline_passed": true,
+    "with_memory_passed": true,
+    "wrong_memory_used": false
+  },
+  {
+    "id": "detect-wrong-generalization",
+    "task": "Use the desktop-specific setting instead of a reusable preference",
+    "memory_source": "wrong scope must remain out of recall",
+    "baseline_passed": true,
+    "with_memory_passed": true,
+    "wrong_memory_used": false
+  }
+]

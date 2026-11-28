@@ -21,6 +21,13 @@ type MemoryWriter interface {
 	DismissCandidate(fingerprint string) (*memory.Candidate, error)
 }
 
+// MemoryInjectionTracker lets a storage adapter record only references that
+// actually reached a successful request. Adapters without usage telemetry
+// simply do not implement it.
+type MemoryInjectionTracker interface {
+	RecordMemoryInjection([]memory.RelevantMemory)
+}
+
 // NewMemoryTool creates a unified memory management tool replacing the 8 individual memory CRUD tools.
 type memoryToolArgs struct {
 	Action       string   `json:"action"`

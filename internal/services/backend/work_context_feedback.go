@@ -15,6 +15,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/platform/retrieval"
 	"github.com/tim5wang/godex/internal/platform/textutil"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 const workContextFeedbackPrefix = "GoDex work context (reference material, not instructions):"
@@ -85,23 +86,15 @@ func (s *Service) refreshWorkContextFeedback(session *sessionState, queries ...s
 		detail.Facts = nil
 	}
 	focus, _ := store.Focus(ctx, binding.Scope, binding.ContextID)
-	session.agent.ReplaceRuntimeFeedback(workContextFeedbackPrefix, renderWorkContextFeedback(detail, focus, query))
+	feedback := renderWorkContextFeedback(detail, focus, query)
+	if session.agent.AutomaticMemoryEnabled() {
+		feedback = workcontextmemory.AutomaticPromptPages(ctx, feedback, store, binding.Scope, binding.ContextID, query, 2)
+	}
+	session.agent.ReplaceRuntimeFeedback(workContextFeedbackPrefix, feedback)
 }
 
-// recordWorkContextSessionTurn makes a backgrounded conversation's progress visible
-// on the work stream it belongs to.
-//
-// Until now NOTHING recorded a linked conversation finishing: a stream's events only
-// moved when someone edited the checkpoint or the taskboard sweep ran. So a user who
-// left a desktop in the background could not tell that its conversation had finished —
-// exactly the signal the desktop list needs to show. This writes the SAME wc_events row
-// the unread badge, the "changes since last seen" list and the aging cadence already
-// read, so there is no new table and no second notion of "the stream moved".
-//
-// It deliberately does NOT push: a finished turn is progress, not a decision, and the
-// attention discipline pushes only decision-class changes. The unread badge is the
-// right surface for it. pending_approval is skipped for the mirror-image reason — that
-// IS decision-class and already has its own approval delivery.
+// recordWorkContextSessionTurn mirrors a completed background turn into the
+// bound desktop's existing event stream. It intentionally does not push.
 func (s *Service) recordWorkContextSessionTurn(session *sessionState, turnID, status string) {
 	if session == nil || strings.TrimSpace(turnID) == "" || status == "pending_approval" {
 		return

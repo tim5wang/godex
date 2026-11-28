@@ -66,6 +66,9 @@ func TestWorkContextHTTPMemoryTimeoutAndGroupedResolution(t *testing.T) {
 	if err = json.Unmarshal(w.Body.Bytes(), &issues); err != nil || w.Code != 200 || len(issues) != 1 {
 		t.Fatalf("issues: %d %s %v", w.Code, w.Body.String(), err)
 	}
+	if len(issues[0].IssueIDs) != 1 || len(issues[0].Before) != 2 {
+		t.Fatalf("issue lost its internal merge/version evidence: %+v", issues[0])
+	}
 	versions := map[string]int{}
 	for _, f := range issues[0].Facts {
 		versions[f.ID] = f.Version

@@ -48,11 +48,6 @@ type EntityInput struct {
 	Archived    bool     `json:"archived"`
 	Reason      string   `json:"reason"`
 }
-type EntityPage struct {
-	Items      []MemoryEntity `json:"items"`
-	Total      int            `json:"total"`
-	NextCursor int            `json:"next_cursor"`
-}
 type EntityRelation struct {
 	ID          string `json:"id"`
 	FromID      string `json:"from_id"`
@@ -144,6 +139,15 @@ func (s *Store) RefreshMemoryEntities(ctx context.Context, scope Scope, id strin
 	if _, err := s.getContext(ctx, tenant, owner, id); err != nil {
 		return err
 	}
+	lifecycle, err := s.checkPhase(ctx, s.db, scope, id, false)
+	if err != nil {
+		return err
+	}
+	// Managed fact authorities rebuild mentions from their own snapshot. The
+	// local wc_facts table is only the frozen compatibility projection.
+	if lifecycle.Gmem() {
+		return nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -197,25 +201,23 @@ func refreshFactEntitiesTx(ctx context.Context, tx *sql.Tx, tenant, id, key stri
 	_, err = tx.ExecContext(ctx, `DELETE FROM wc_entity_dirty WHERE tenant_id=? AND context_id=? AND fact_id=?`, tenant, id, key)
 	return err
 }
-func (s *Store) entityDirectory(ctx context.Context, scope Scope, id string) ([]MemoryEntity, map[string]Fact, error) {
-	return s.entityDirectoryWithFacts(ctx, scope, id, nil)
-}
-
-func (s *Store) entityDirectoryWithFacts(ctx context.Context, scope Scope, id string, facts []Fact) ([]MemoryEntity, map[string]Fact, error) {
+func (s *Store) MemoryEntityDirectory(ctx context.Context, scope Scope, id string, facts []Fact) ([]MemoryEntity, map[string]Fact, error) {
 	if err := s.RefreshMemoryEntities(ctx, scope, id); err != nil {
 		return nil, nil, err
 	}
 	tenant, _ := scopeArgs(scope)
+	var err error
 	if facts == nil {
-		var err error
-		facts, err = s.Facts(ctx, scope, id)
-		if err != nil {
+		if facts, err = s.Facts(ctx, scope, id); err != nil {
 			return nil, nil, err
 		}
 	}
 	byFact := map[string]Fact{}
 	for _, f := range facts {
 		byFact[f.ID] = f
+	}
+	if err := s.refreshAuthoritativeEntityMentions(ctx, tenant, id, facts); err != nil {
+		return nil, nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+entityColumns+` FROM wc_memory_entities WHERE tenant_id=? AND context_id=? ORDER BY kind,name,id`, tenant, id)
 	if err != nil {
@@ -275,176 +277,39 @@ func (s *Store) entityDirectoryWithFacts(ctx context.Context, scope Scope, id st
 	}
 	return entities, byFact, nil
 }
+
+// refreshAuthoritativeEntityMentions keeps automatic discovery aligned with the
+// active fact authority. Managed facts live in gmem, so their mentions cannot
+// depend on the local wc_facts compatibility projection.
+func (s *Store) refreshAuthoritativeEntityMentions(ctx context.Context, tenant, id string, facts []Fact) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, fact := range facts {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM wc_entity_mentions
+			WHERE tenant_id=? AND context_id=? AND fact_id=?`, tenant, id, fact.ID); err != nil {
+			return err
+		}
+		for _, mention := range retrieval.DiscoverEntities(fact.Title + "\n" + fact.Content + "\n" + fact.Subject) {
+			entity := entityID(tenant, id, mention.Kind, mention.Name, fact.Scope)
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO wc_memory_entities
+				(id,tenant_id,context_id,kind,name,identity_key,applicability,created_at,updated_at)
+				VALUES(?,?,?,?,?,?,?,?,?)`,
+				entity, tenant, id, mention.Kind, mention.Name, mention.Name, fact.Scope, nowRFC3339(), nowRFC3339()); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO wc_entity_mentions
+				VALUES(?,?,?,?,?)`, tenant, id, entity, fact.ID, fact.Version); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
 func entityEvidence(f Fact, version int) EntityEvidence {
 	return EntityEvidence{FactID: f.ID, Version: version, Source: f.Source, SourceRevision: f.SourceRevision, Current: f.Version == version && f.Current(time.Now())}
-}
-func (s *Store) ListMemoryEntities(ctx context.Context, scope Scope, id, query string, cursor, limit int) (EntityPage, error) {
-	page := EntityPage{Items: []MemoryEntity{}, NextCursor: -1}
-	if cursor < 0 {
-		return page, ErrInvalid
-	}
-	if limit <= 0 {
-		limit = 30
-	}
-	limit = min(limit, 100)
-	entities, _, err := s.browseMemoryEntities(ctx, scope, id)
-	if err != nil {
-		return page, err
-	}
-	filtered := []MemoryEntity{}
-	q := retrieval.EntityNameKey(query)
-	for _, e := range entities {
-		if memoryEntityMatches(e, q) {
-			filtered = append(filtered, e)
-		}
-	}
-	page.Total = len(filtered)
-	if cursor > page.Total {
-		return page, ErrInvalid
-	}
-	end := min(cursor+limit, page.Total)
-	page.Items = filtered[cursor:end]
-	if end < page.Total {
-		page.NextCursor = end
-	}
-	return page, nil
-}
-
-func memoryEntityMatches(e MemoryEntity, normalizedQuery string) bool {
-	return normalizedQuery == "" || strings.Contains(retrieval.EntityNameKey(e.Name+" "+strings.Join(e.Aliases, " ")), normalizedQuery)
-}
-
-type MemoryConceptVariant struct {
-	ID            string `json:"id"`
-	Kind          string `json:"kind"`
-	Applicability string `json:"applicability"`
-	Active        bool   `json:"active"`
-}
-
-type MemoryConcept struct {
-	Name            string                 `json:"name"`
-	Variants        []MemoryConceptVariant `json:"variants"`
-	Evidence        []EntityEvidence       `json:"evidence"`
-	RecentFactCount int                    `json:"recent_fact_count,omitempty"`
-}
-
-type MemoryConceptPage struct {
-	Items      []MemoryConcept `json:"items"`
-	Total      int             `json:"total"`
-	NextCursor int             `json:"next_cursor"`
-}
-
-// ListMemoryConcepts groups visible labels before pagination. A single label
-// can cover several typed or scoped identities without changing their graph.
-func (s *Store) ListMemoryConcepts(ctx context.Context, scope Scope, id, query string, cursor, limit int, recent bool) (MemoryConceptPage, error) {
-	page := MemoryConceptPage{Items: []MemoryConcept{}, NextCursor: -1}
-	if cursor < 0 {
-		return page, ErrInvalid
-	}
-	if limit <= 0 {
-		limit = 30
-	}
-	entities, facts, err := s.browseMemoryEntities(ctx, scope, id)
-	if err != nil {
-		return page, err
-	}
-	groups := groupMemoryConcepts(entities, retrieval.EntityNameKey(query))
-	if recent && len(groups) != 0 {
-		now := time.Now().UTC()
-		since := now.AddDate(0, 0, -30)
-		records, err := s.memoryVerificationHistory(ctx, scope, id, "", "", dreamTime(since))
-		if err != nil {
-			return page, err
-		}
-		recentFacts := recentlyChangedFacts(facts, records, since, now)
-		for i := range groups {
-			for _, proof := range groups[i].Evidence {
-				if recentFacts[proof.FactID] {
-					groups[i].RecentFactCount++
-				}
-			}
-		}
-	}
-	sort.SliceStable(groups, func(i, j int) bool {
-		if recent && groups[i].RecentFactCount != groups[j].RecentFactCount {
-			return groups[i].RecentFactCount > groups[j].RecentFactCount
-		}
-		return len(groups[i].Evidence) > len(groups[j].Evidence)
-	})
-	page.Total = len(groups)
-	if cursor > page.Total {
-		return page, ErrInvalid
-	}
-	end := min(cursor+min(limit, 100), page.Total)
-	page.Items = groups[cursor:end]
-	if end < page.Total {
-		page.NextCursor = end
-	}
-	return page, nil
-}
-
-// Only creation or a recorded content change makes a fact recent. Rechecks,
-// locks and Dream state transitions leave its weight alone.
-func recentlyChangedFacts(facts map[string]Fact, records []MemoryVerificationRecord, since, now time.Time) map[string]bool {
-	recent := make(map[string]bool)
-	inWindow := func(stamp string) bool {
-		at, err := time.Parse(time.RFC3339Nano, stamp)
-		return err == nil && !at.Before(since) && !at.After(now)
-	}
-	for id, fact := range facts {
-		if inWindow(fact.CreatedAt) {
-			recent[id] = true
-		}
-	}
-	for _, record := range records {
-		if !inWindow(record.CreatedAt) {
-			continue
-		}
-		for _, entry := range record.Entries {
-			for _, change := range entry.Changes {
-				if change.Before != nil && change.After.Content != change.Before.Content &&
-					change.After.Version <= facts[change.After.ID].Version {
-					recent[change.After.ID] = true
-				}
-			}
-		}
-	}
-	return recent
-}
-
-func groupMemoryConcepts(entities []MemoryEntity, query string) []MemoryConcept {
-	matches := map[string]bool{}
-	for _, entity := range entities {
-		if memoryEntityMatches(entity, query) {
-			matches[entity.Name] = true
-		}
-	}
-	groups := []MemoryConcept{}
-	positions := map[string]int{}
-	seenProof := map[[2]string]bool{}
-	for _, entity := range entities {
-		if !matches[entity.Name] {
-			continue
-		}
-		index := len(groups)
-		if i, exists := positions[entity.Name]; exists {
-			index = i
-		} else {
-			positions[entity.Name] = index
-			groups = append(groups, MemoryConcept{Name: entity.Name, Evidence: []EntityEvidence{}})
-		}
-		group := &groups[index]
-		group.Variants = append(group.Variants, MemoryConceptVariant{ID: entity.ID, Kind: entity.Kind, Applicability: entity.Applicability, Active: entity.Active})
-		for _, proof := range entity.Evidence {
-			key := [2]string{entity.Name, proof.FactID}
-			if !proof.Current || seenProof[key] {
-				continue
-			}
-			seenProof[key] = true
-			group.Evidence = append(group.Evidence, proof)
-		}
-	}
-	return groups
 }
 func normalizeEntityInput(input EntityInput) (EntityInput, error) {
 	input.Name = strings.TrimSpace(input.Name)
@@ -540,7 +405,7 @@ func (s *Store) MemoryEntityCatalog(ctx context.Context, scope Scope, id string)
 
 func (s *Store) memoryEntityCatalogWithFacts(ctx context.Context, scope Scope, id string, known []Fact) (retrieval.Catalog, error) {
 	catalog := retrieval.Catalog{Groups: map[string]string{}}
-	entities, facts, err := s.entityDirectoryWithFacts(ctx, scope, id, known)
+	entities, facts, err := s.MemoryEntityDirectory(ctx, scope, id, known)
 	if err != nil {
 		return catalog, err
 	}
@@ -569,11 +434,15 @@ func (s *Store) memoryEntityCatalogWithFacts(ctx context.Context, scope Scope, i
 	return catalog, nil
 }
 func (s *Store) ListEntityRelations(ctx context.Context, scope Scope, id string) ([]EntityRelation, error) {
-	entities, facts, err := s.entityDirectory(ctx, scope, id)
+	facts, err := s.Facts(ctx, scope, id)
 	if err != nil {
 		return nil, err
 	}
-	return s.listEntityRelations(ctx, scope, id, facts, entities)
+	entities, factsByID, err := s.MemoryEntityDirectory(ctx, scope, id, facts)
+	if err != nil {
+		return nil, err
+	}
+	return s.listEntityRelations(ctx, scope, id, factsByID, entities)
 }
 func (s *Store) listEntityRelations(ctx context.Context, scope Scope, id string, facts map[string]Fact, entities []MemoryEntity) ([]EntityRelation, error) {
 	tenant, _ := scopeArgs(scope)
@@ -659,139 +528,4 @@ func (s *Store) SaveEntityRelation(ctx context.Context, scope Scope, id string, 
 		return out, err
 	}
 	return out, tx.Commit()
-}
-
-func (s *Store) EntityAuditHistory(ctx context.Context, scope Scope, id string) ([]map[string]any, error) {
-	tenant, owner := scopeArgs(scope)
-	if _, err := s.getContext(ctx, tenant, owner, id); err != nil {
-		return nil, err
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT action,item_id,reason,before_json,after_json,created_at FROM wc_entity_audits WHERE tenant_id=? AND context_id=? ORDER BY rowid DESC LIMIT 50`, tenant, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []map[string]any{}
-	for rows.Next() {
-		var action, item, reason, before, after, created string
-		if err = rows.Scan(&action, &item, &reason, &before, &after, &created); err != nil {
-			return nil, err
-		}
-		var b, a any
-		_ = json.Unmarshal([]byte(before), &b)
-		_ = json.Unmarshal([]byte(after), &a)
-		out = append(out, map[string]any{"action": action, "item_id": item, "reason": reason, "before": b, "after": a, "created_at": created})
-	}
-	return out, rows.Err()
-}
-
-// MemoryNeighborhood exposes a bounded, evidence-backed view around one
-// desktop entity. Relations that no longer have current evidence are omitted.
-type MemoryNeighborhood struct {
-	Focus     MemoryEntity     `json:"focus"`
-	Neighbors []MemoryEntity   `json:"neighbors"`
-	Relations []EntityRelation `json:"relations"`
-}
-
-func (s *Store) MemoryNeighborhood(ctx context.Context, scope Scope, id, focus string) (MemoryNeighborhood, error) {
-	out := MemoryNeighborhood{Neighbors: []MemoryEntity{}, Relations: []EntityRelation{}}
-	entities, facts, err := s.browseMemoryEntities(ctx, scope, id)
-	if err != nil {
-		return out, err
-	}
-	byID := make(map[string]MemoryEntity, len(entities))
-	for _, entity := range entities {
-		byID[entity.ID] = entity
-	}
-	var exists bool
-	out.Focus, exists = byID[focus]
-	if !exists {
-		return out, ErrNotFound
-	}
-	relations, err := s.listEntityRelations(ctx, scope, id, facts, entities)
-	if err != nil {
-		return out, err
-	}
-	seen := map[string]bool{}
-	for _, relation := range relations {
-		if !relation.Active || (relation.FromID != focus && relation.ToID != focus) {
-			continue
-		}
-		other := relation.FromID
-		if other == focus {
-			other = relation.ToID
-		}
-		if !seen[other] {
-			out.Neighbors = append(out.Neighbors, byID[other])
-			seen[other] = true
-		}
-		out.Relations = append(out.Relations, relation)
-		if len(out.Relations) == 12 {
-			break
-		}
-	}
-	return out, nil
-}
-
-// The frozen SQLite index can only describe facts that existed at cutover.
-// Browse current gmem facts directly for literal mentions, reusing entity IDs
-// without inventing edges or widening existing curated applicability.
-func (s *Store) browseMemoryEntities(ctx context.Context, scope Scope, id string) ([]MemoryEntity, map[string]Fact, error) {
-	entities, facts, err := s.entityDirectory(ctx, scope, id)
-	if err != nil {
-		return nil, nil, err
-	}
-	tenant, _ := scopeArgs(scope)
-	lifecycle, err := s.checkPhase(ctx, s.db, scope, id, false)
-	if err != nil || !lifecycle.Gmem() {
-		return entities, facts, err
-	}
-	positions := make(map[string]int, len(entities))
-	for i, entity := range entities {
-		positions[entity.ID] = i
-	}
-	now := time.Now()
-	for _, fact := range facts {
-		if !fact.Current(now) {
-			continue
-		}
-		for _, mention := range retrieval.DiscoverEntities(fact.Title + "\n" + fact.Content + "\n" + fact.Subject) {
-			key := entityID(tenant, id, mention.Kind, mention.Name, fact.Scope)
-			i, exists := positions[key]
-			if !exists {
-				i = len(entities)
-				positions[key] = i
-				entities = append(entities, MemoryEntity{ID: key, Kind: mention.Kind, Name: mention.Name,
-					Applicability: fact.Scope, Origin: "literal_mention", Aliases: []string{}, Version: 1})
-			}
-			entity := &entities[i]
-			found := false
-			for _, proof := range entity.Evidence {
-				if proof.FactID == fact.ID && proof.Version == fact.Version {
-					found = true
-					break
-				}
-			}
-			if !found {
-				entity.Evidence = append(entity.Evidence, entityEvidence(fact, fact.Version))
-			}
-			entity.Active = !entity.Archived
-		}
-	}
-	for i := range entities {
-		sort.SliceStable(entities[i].Evidence, func(a, b int) bool {
-			return entities[i].Evidence[a].FactID < entities[i].Evidence[b].FactID
-		})
-	}
-	sort.Slice(entities, func(i, j int) bool {
-		a, b := entities[i], entities[j]
-		if a.Kind != b.Kind {
-			return a.Kind < b.Kind
-		}
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		return a.ID < b.ID
-	})
-	return entities, facts, nil
 }

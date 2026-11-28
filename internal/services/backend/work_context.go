@@ -502,5 +502,10 @@ func (s *Service) CaptureWorkResult(ctx context.Context, scope workcontext.Scope
 	if len(evidence) == 0 {
 		return workcontext.Fact{}, fmt.Errorf("%w: task has no recorded evidence; add verification evidence before capturing", workcontext.ErrInvalid)
 	}
-	return store.CreateFact(ctx, scope, id, workcontext.FactInput{Title: card.Title + " · 工作结果", Content: strings.Join(evidence, "\n"), Kind: "decision", Scope: "taskboard / " + card.ProjectID, Source: source, SourceExcerpt: strings.Join(evidence, "\n"), SourceRevision: fmt.Sprint(card.Version), ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), Provenance: "derived"})
+	return store.CreateFact(ctx, scope, id, workcontext.FactInput{
+		Title: card.Title + " · 工作结果", Content: strings.Join(evidence, "\n"),
+		Kind: "decision", Scope: "taskboard / " + card.ProjectID, Source: source,
+		SourceExcerpt: strings.Join(evidence, "\n"), SourceRevision: fmt.Sprint(card.Version),
+		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), Provenance: "derived",
+	})
 }

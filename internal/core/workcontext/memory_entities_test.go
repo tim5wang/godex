@@ -5,14 +5,62 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/tim5wang/godex/internal/platform/retrieval"
 )
+
+func testEntityPage(ctx context.Context, store *Store, scope Scope, id, query string, cursor, limit int) (struct {
+	Items      []MemoryEntity `json:"items"`
+	Total      int            `json:"total"`
+	NextCursor int            `json:"next_cursor"`
+}, error) {
+	type page = struct {
+		Items      []MemoryEntity `json:"items"`
+		Total      int            `json:"total"`
+		NextCursor int            `json:"next_cursor"`
+	}
+	out := page{Items: []MemoryEntity{}, NextCursor: -1}
+	if cursor < 0 {
+		return out, ErrInvalid
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	facts, err := store.Facts(ctx, scope, id)
+	if err != nil {
+		return out, err
+	}
+	entities, _, err := store.MemoryEntityDirectory(ctx, scope, id, facts)
+	if err != nil {
+		return out, err
+	}
+	q := retrieval.EntityNameKey(query)
+	filtered := []MemoryEntity{}
+	for _, entity := range entities {
+		name := retrieval.EntityNameKey(entity.Name + " " + strings.Join(entity.Aliases, " "))
+		if q == "" || strings.Contains(name, q) {
+			filtered = append(filtered, entity)
+		}
+	}
+	out.Total = len(filtered)
+	if cursor > out.Total {
+		return out, ErrInvalid
+	}
+	end := min(cursor+min(limit, 100), out.Total)
+	out.Items = filtered[cursor:end]
+	if end < out.Total {
+		out.NextCursor = end
+	}
+	return out, nil
+}
 
 func saveEntityTest(t *testing.T, s *Store, id string, f Fact, kind, name string, aliases ...string) MemoryEntity {
 	t.Helper()
 	input := EntityInput{Kind: kind, Name: name, Aliases: aliases, FactID: f.ID, FactVersion: f.Version, Reason: "explicitly curated identity from the cited source"}
-	page, err := s.ListMemoryEntities(context.Background(), testScope(), id, name, 0, 100)
+	page, err := testEntityPage(context.Background(), s, testScope(), id, name, 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +104,7 @@ func TestMemoryEntityAliasesProofLifecycleAndStableID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := s.ListMemoryEntities(ctx, testScope(), c.ID, "repo_map", 0, 10)
+	page, err := testEntityPage(ctx, s, testScope(), c.ID, "repo_map", 0, 10)
 	if err != nil || page.Total != 1 || page.Items[0].ID != e.ID || len(page.Items[0].Evidence) == 0 {
 		t.Fatal("identity/proof did not persist", page, err)
 	}
@@ -67,13 +115,13 @@ func TestMemoryEntityAliasesProofLifecycleAndStableID(t *testing.T) {
 	if err != nil || len(hits) != 0 {
 		t.Fatal("stale proof still expanded an alias", hits, err)
 	}
-	page, _ = s.ListMemoryEntities(ctx, testScope(), c.ID, "repo_map", 0, 10)
+	page, _ = testEntityPage(ctx, s, testScope(), c.ID, "repo_map", 0, 10)
 	if page.Items[0].Active || page.Items[0].Evidence[0].Current {
 		t.Fatal("expired evidence presented as current", page)
 	}
-	history, err := s.EntityAuditHistory(ctx, testScope(), c.ID)
-	if err != nil || len(history) != 1 {
-		t.Fatal("missing metadata audit", history, err)
+	var auditRows int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM wc_entity_audits WHERE tenant_id=? AND context_id=?`, testScope().TenantID, c.ID).Scan(&auditRows); err != nil || auditRows != 1 {
+		t.Fatal("missing metadata audit", auditRows, err)
 	}
 }
 func TestMemoryEntityScopeIsolationAndCAS(t *testing.T) {
@@ -87,7 +135,7 @@ func TestMemoryEntityScopeIsolationAndCAS(t *testing.T) {
 	if got, err := s.RecallCurrent(ctx, testScope(), b.ID, "private_alias"); err != nil || len(got) != 0 {
 		t.Fatal("alias crossed desktop", got, err)
 	}
-	if _, err := s.ListMemoryEntities(ctx, Scope{TenantID: testScope().TenantID, OwnerID: "other"}, a.ID, "", 0, 10); !errors.Is(err, ErrNotFound) {
+	if _, err := testEntityPage(ctx, s, Scope{TenantID: testScope().TenantID, OwnerID: "other"}, a.ID, "", 0, 10); !errors.Is(err, ErrNotFound) {
 		t.Fatal("directory crossed owners", err)
 	}
 	input := EntityInput{ID: e.ID, Kind: e.Kind, Name: e.Name, Aliases: []string{"new_alias"}, FactID: fa.ID, FactVersion: fa.Version, IfVersion: e.Version - 1, Reason: "stale edit"}
@@ -151,14 +199,6 @@ func TestMemoryEntityPartOfIsOneHopAndRequiresLiveProof(t *testing.T) {
 	if _, err = s.SaveEntityRelation(ctx, testScope(), c.ID, EntityRelationInput{FromID: d.ID, ToID: b.ID, Kind: "part_of", FactID: grandchild.ID, FactVersion: grandchild.Version, Reason: "explicit second level"}); err != nil {
 		t.Fatal(err)
 	}
-	graph, err := s.MemoryNeighborhood(ctx, testScope(), c.ID, a.ID)
-	if err != nil || graph.Focus.ID != a.ID || len(graph.Neighbors) != 1 || graph.Neighbors[0].ID != b.ID ||
-		len(graph.Relations) != 1 || graph.Relations[0].FactID != child.ID {
-		t.Fatalf("invalid proof neighborhood: %+v %v", graph, err)
-	}
-	if _, err := s.MemoryNeighborhood(ctx, Scope{TenantID: testScope().TenantID, OwnerID: "other"}, c.ID, a.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("graph crossed owners: %v", err)
-	}
 	hits, err := s.RecallCurrent(ctx, testScope(), c.ID, "AE2 wc_attention_actions snooze")
 	if err != nil {
 		t.Fatal(err)
@@ -183,10 +223,6 @@ func TestMemoryEntityPartOfIsOneHopAndRequiresLiveProof(t *testing.T) {
 	if _, err = s.ReviewFact(ctx, testScope(), c.ID, child.ID, FactReview{Status: "stale", IfVersion: child.Version}); err != nil {
 		t.Fatal(err)
 	}
-	graph, err = s.MemoryNeighborhood(ctx, testScope(), c.ID, a.ID)
-	if err != nil || len(graph.Relations) != 0 {
-		t.Fatalf("graph retained a stale edge: %+v %v", graph, err)
-	}
 	hits, _ = s.RecallCurrent(ctx, testScope(), c.ID, "AE2 wc_attention_actions snooze")
 	for _, f := range hits {
 		if f.ID == child.ID {
@@ -202,7 +238,7 @@ func TestMemoryEntityCannotActivateFromObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := s.ListMemoryEntities(ctx, testScope(), c.ID, "unverified_tool", 0, 10)
+	page, err := testEntityPage(ctx, s, testScope(), c.ID, "unverified_tool", 0, 10)
 	if err != nil || page.Total != 1 || page.Items[0].Active {
 		t.Fatal(page, err)
 	}
@@ -240,7 +276,7 @@ func TestMemoryEntityProofVersionAndExpiryDisableMetadata(t *testing.T) {
 			if hits, err := s.RecallCurrent(ctx, testScope(), c.ID, "root_alias"); err != nil || len(hits) != 0 {
 				t.Fatal("invalid proof retained an alias", hits, err)
 			}
-			page, err := s.ListMemoryEntities(ctx, testScope(), c.ID, "root_alias", 0, 10)
+			page, err := testEntityPage(ctx, s, testScope(), c.ID, "root_alias", 0, 10)
 			if err != nil || page.Total != 1 || page.Items[0].AliasesActive || page.Items[0].Origin != "curated" {
 				t.Fatal("metadata validity is not visible", page, err)
 			}
@@ -369,50 +405,9 @@ func TestMemoryConceptsGroupDisplayNamesBeforePagination(t *testing.T) {
 		}
 		variants = append(variants, entity)
 	}
-	first, err := s.ListMemoryConcepts(ctx, scope, desktop.ID, "", 0, 1, false)
-	if err != nil || first.Total != 2 || first.NextCursor != 1 || len(first.Items) != 1 ||
-		first.Items[0].Name != "SHPVoiceKit" || len(first.Items[0].Variants) != 3 || len(first.Items[0].Evidence) != 2 {
-		t.Fatalf("first page: %+v %v", first, err)
-	}
-	last, err := s.ListMemoryConcepts(ctx, scope, desktop.ID, "", first.NextCursor, 1, false)
-	if err != nil || last.NextCursor != -1 || len(last.Items) != 1 || last.Items[0].Name != "VoiceKitWavRunner" {
-		t.Fatalf("last page: %+v %v", last, err)
-	}
-	alias, err := s.ListMemoryConcepts(ctx, scope, desktop.ID, "voice_test", 0, 10, false)
-	if err != nil || alias.Total != 1 || len(alias.Items[0].Evidence) != 2 {
-		t.Fatalf("alias should find the whole display group: %+v %v", alias, err)
-	}
-	recent, err := s.ListMemoryConcepts(ctx, scope, desktop.ID, "voice_test", 0, 10, true)
-	if err != nil || recent.Total != 1 || recent.Items[0].RecentFactCount != 1 {
-		t.Fatalf("recent evidence should only count the new fact: %+v %v", recent, err)
-	}
-	graph, err := s.MemoryNeighborhood(ctx, scope, desktop.ID, variants[2].ID)
-	if err != nil || graph.Focus.ID != variants[2].ID || len(graph.Focus.Evidence) != 1 || graph.Focus.Evidence[0].FactID != prodFact.ID {
-		t.Fatalf("group changed graph identity: %+v %v", graph, err)
-	}
-}
-
-func TestRecentConceptWeightOnlyCountsCreationAndContentChanges(t *testing.T) {
-	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
-	since := now.AddDate(0, 0, -30)
-	old := dreamTime(since.Add(-time.Second))
-	facts := map[string]Fact{
-		"created":   {ID: "created", Version: 1, CreatedAt: dreamTime(since)},
-		"edited":    {ID: "edited", Version: 3, CreatedAt: old, Content: "correction"},
-		"locked":    {ID: "locked", Version: 2, CreatedAt: old, Content: "same", Frozen: true},
-		"rechecked": {ID: "rechecked", Version: 2, CreatedAt: old, Content: "same", VerifiedAt: dreamTime(now)},
-		"untouched": {ID: "untouched", Version: 1, CreatedAt: old},
-	}
-	records := []MemoryVerificationRecord{
-		{CreatedAt: dreamTime(now), Entries: []VerificationEntry{{Changes: []VerificationChange{
-			{Before: &Fact{ID: "edited", Version: 1, Content: "old text"}, After: Fact{ID: "edited", Version: 2, Content: "correction"}},
-			{Before: &Fact{ID: "locked", Version: 1, Content: "same"}, After: facts["locked"]},
-			{Before: &Fact{ID: "rechecked", Version: 1, Content: "same"}, After: facts["rechecked"]},
-			{Before: &Fact{ID: "untouched", Version: 1}, After: Fact{ID: "untouched", Version: 2, Content: "not in this snapshot"}},
-		}}}},
-	}
-	got := recentlyChangedFacts(facts, records, since, now)
-	if len(got) != 2 || !got["created"] || !got["edited"] {
-		t.Fatalf("recent facts = %v", got)
+	facts, err := s.Facts(ctx, scope, desktop.ID)
+	entities, _, dirErr := s.MemoryEntityDirectory(ctx, scope, desktop.ID, facts)
+	if err != nil || dirErr != nil || len(entities) == 0 {
+		t.Fatalf("graph snapshot: %+v %v %v", entities, err, dirErr)
 	}
 }

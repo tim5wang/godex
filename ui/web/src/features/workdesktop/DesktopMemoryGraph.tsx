@@ -3,7 +3,7 @@ import { Alert, Button, Collapse, Empty, Input, Segmented, Select, Space, Spin, 
 import { useQuery } from "@tanstack/react-query";
 import { useI18n } from "../../i18n";
 import { workContextQueryKey } from "../../lib/apiWorkContext";
-import { getWorkMemoryConcepts, getWorkMemoryNeighborhood, type ConceptWeight, type WorkMemoryEntity } from "../../lib/apiWorkMemoryCuration";
+import { getWorkMemoryConcepts, getWorkMemoryNeighborhood, getWorkMemoryRepresentations, type ConceptWeight, type WorkMemoryEntity, type WorkMemoryRepresentation } from "../../lib/apiWorkMemoryCuration";
 import { useSettingsStore } from "../../store/settings";
 import { useNodeContextStore } from "../../store/nodeContext";
 
@@ -16,6 +16,7 @@ export function DesktopMemoryGraph({ contextId, onFact }: { contextId: string; o
   const [query, setQuery] = useState("");
   const [focusId, setFocusId] = useState("");
   const [weight, setWeight] = useState<ConceptWeight>("facts");
+  const [representationKind, setRepresentationKind] = useState<"all" | WorkMemoryRepresentation["kind"]>("all");
   const concepts = useQuery({
     queryKey: workContextQueryKey(token, nodeID, "memory-concepts", contextId, query, weight),
     queryFn: () => getWorkMemoryConcepts(token, contextId, query, weight),
@@ -25,6 +26,11 @@ export function DesktopMemoryGraph({ contextId, onFact }: { contextId: string; o
     queryKey: workContextQueryKey(token, nodeID, "memory-neighborhood", contextId, focusId),
     queryFn: () => getWorkMemoryNeighborhood(token, contextId, focusId),
     enabled: open && !!focusId,
+  });
+  const representations = useQuery({
+    queryKey: workContextQueryKey(token, nodeID, "memory-representations", contextId, query),
+    queryFn: () => getWorkMemoryRepresentations(token, contextId, query),
+    enabled: open,
   });
   const selected = concepts.data?.items.find((concept) => concept.variants.some((variant) => variant.id === focusId));
   const focus = neighborhood.data?.focus;
@@ -69,6 +75,27 @@ export function DesktopMemoryGraph({ contextId, onFact }: { contextId: string; o
       {evidence.map((proof) => <Button key={proof.fact_id} type="link" size="small" onClick={() => onFact(proof.fact_id)}>
         {proof.source || proof.fact_id} · v{proof.fact_version}
       </Button>)}
+      {representations.data?.length ? <>
+        <Typography.Text strong>{tr("memoryRepresentations")}</Typography.Text>
+        <Segmented<string> size="small" value={representationKind} onChange={(value) => setRepresentationKind(value as typeof representationKind)} options={[
+          { value: "all", label: tr("memoryRepresentationAll") },
+          { value: "topic", label: tr("memoryRepresentationTopic") },
+          { value: "index", label: tr("memoryRepresentationIndex") },
+          { value: "learning", label: tr("memoryRepresentationLearning") },
+        ]} />
+        <Space orientation="vertical" style={{ width: "100%" }}>
+          {representations.data.filter((item) => representationKind === "all" || item.kind === representationKind).map((item) => <div key={item.id}>
+            <Typography.Text strong>{item.title}</Typography.Text>
+            <Typography.Paragraph type="secondary" style={{ whiteSpace: "pre-wrap", marginBottom: 4 }}>{item.content}</Typography.Paragraph>
+            {item.trigger ? <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}><Typography.Text strong>{tr("memoryRepresentationTrigger")}</Typography.Text> {item.trigger}</Typography.Paragraph> : null}
+            {item.failure_mode ? <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}><Typography.Text strong>{tr("memoryRepresentationFailure")}</Typography.Text> {item.failure_mode}</Typography.Paragraph> : null}
+            {item.validated_method ? <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}><Typography.Text strong>{tr("memoryRepresentationMethod")}</Typography.Text> {item.validated_method}</Typography.Paragraph> : null}
+            {item.counterexample ? <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}><Typography.Text strong>{tr("memoryRepresentationCounterexample")}</Typography.Text> {item.counterexample}</Typography.Paragraph> : null}
+            {item.last_referenced_at ? <Typography.Text type="secondary">{tr("memoryRepresentationUsed", { time: new Date(item.last_referenced_at).toLocaleString() })}</Typography.Text> : null}
+            <Space wrap>{item.source_fact_ids.map((id) => <Button key={id} size="small" type="link" onClick={() => onFact(id)}>{tr("conceptEvidence")}</Button>)}</Space>
+          </div>)}
+        </Space>
+      </> : null}
     </Space>,
   }]} />;
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/domain/message"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 func TestEntityMaintenanceAuthorizationIsMetadataOnly(t *testing.T) {
@@ -65,7 +66,7 @@ func TestEntityToolRoundTripCannotConfirmFactsOrCaptureItself(t *testing.T) {
 	if afterFact.Version != f.Version || afterFact.Status != f.Status || len(facts) != 1 || after.SourceSeq != before.SourceSeq || extractionCalls.Load() != 0 {
 		t.Fatal("entity maintenance mutated or recaptured underlying facts", afterFact, len(facts), extractionCalls.Load())
 	}
-	page, err := store.ListMemoryEntities(context.Background(), desktopTestScope(), c.ID, "vision_ocr", 0, 10)
+	page, err := workcontextmemory.New(store).Entities(context.Background(), desktopTestScope(), c.ID, "vision_ocr", 0, 10)
 	if err != nil || page.Total != 1 || page.Items[0].Aliases[0] != "vision_ocr" {
 		t.Fatal(page, err)
 	}

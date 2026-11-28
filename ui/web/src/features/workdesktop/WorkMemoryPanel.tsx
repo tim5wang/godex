@@ -112,6 +112,10 @@ export function WorkMemoryPanel({ contextId, readOnly, onChanged, facts = [] }: 
           />)}
           {run.result?.mutations?.map((change, index) => <Typography.Paragraph key={`change:${index}`} type="secondary">{tr(change.reason === "duplicate" ? "dreamMerged" : change.reason === "conflict" ? "dreamConflictGrouped" : change.reason === "observation" ? "dreamObservation" : "dreamArchived")} · {change.before.title}{change.canonical_id ? ` → ${facts.find((f) => f.id === change.canonical_id)?.title || change.canonical_id}` : ""}</Typography.Paragraph>)}
           {run.result?.references?.map((reference, index) => <Alert key={`reference:${index}`} type="info" title={`${tr("dreamReference")} · ${reference.title}`} description={reference.content} style={{ marginBottom: 8 }} />)}
+          {run.result?.representations?.map((page, index) => <Alert key={`representation:${index}`} type="success"
+            title={`${tr("dreamKnowledgePage")} · ${page.title}`}
+            description={<>{page.content}{page.validated_method ? <><br /><strong>{tr("memoryRepresentationMethod")}</strong> {page.validated_method}</> : null}</>}
+            style={{ marginBottom: 8 }} />)}
           {(["duplicates", "conflicts"] as const).map((kind) => run.result?.[kind]?.map((ids, index) => <Typography.Paragraph key={`${kind}:${index}`} type="secondary">{tr(kind === "duplicates" ? "dreamDuplicates" : "dreamConflicts")} · {ids.map((id) => facts.find((fact) => fact.id === id)?.title || id).join(" / ")}</Typography.Paragraph>))}
           {run.result?.skipped_candidates?.map((candidate, index) => <Alert key={`skipped:${index}`} type="warning" title={candidate.title} description={tr(candidate.reason === "missing_applicability" ? "dreamSkippedMissingScope" : "dreamSkippedMixedScope")} style={{ marginBottom: 8 }} />)}
           {run.error && <Typography.Text type="danger">{run.error}</Typography.Text>}

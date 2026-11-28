@@ -17,7 +17,7 @@ func extractionFixture(t *testing.T, s *Store, id, turn string) ExtractionJob {
 	if _, err := s.EnqueueMemoryExtraction(context.Background(), testScope(), job); err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := s.ClaimMemoryExtraction(context.Background(), testScope(), id, time.Now())
+	claimed, err := s.ClaimMemoryExtraction(context.Background(), testScope(), id, false, time.Now())
 	if err != nil || claimed == nil {
 		t.Fatal(claimed, err)
 	}
@@ -97,7 +97,7 @@ func TestMemoryExtractionEmptyResultWatermarkSurvivesRestart(t *testing.T) {
 	if err != nil || queued {
 		t.Fatal("unchanged source requeued after empty result/restart", queued, err)
 	}
-	next, err := s.ClaimMemoryExtraction(ctx, testScope(), c.ID, time.Now())
+	next, err := s.ClaimMemoryExtraction(ctx, testScope(), c.ID, false, time.Now())
 	if err != nil || next != nil {
 		t.Fatal(next, err)
 	}
@@ -146,11 +146,11 @@ func TestMemoryExtractionLeaseAndRetryBackoff(t *testing.T) {
 	if _, err := s.EnqueueMemoryExtraction(ctx, testScope(), job); err != nil {
 		t.Fatal(err)
 	}
-	old, err := s.ClaimMemoryExtraction(ctx, testScope(), c.ID, time.Now().Add(-2*time.Minute))
+	old, err := s.ClaimMemoryExtraction(ctx, testScope(), c.ID, false, time.Now().Add(-2*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
-	renewed, err := s.ClaimMemoryExtraction(ctx, testScope(), c.ID, time.Now())
+	renewed, err := s.ClaimMemoryExtraction(ctx, testScope(), c.ID, false, time.Now())
 	if err != nil || renewed == nil || renewed.Attempt != 2 {
 		t.Fatal(renewed, err)
 	}
@@ -160,17 +160,17 @@ func TestMemoryExtractionLeaseAndRetryBackoff(t *testing.T) {
 	if err = s.FinishMemoryExtraction(ctx, testScope(), *renewed, ExtractionResult{}, fmt.Errorf("provider unavailable")); err != nil {
 		t.Fatal(err)
 	}
-	if next, _ := s.ClaimMemoryExtraction(ctx, testScope(), c.ID, time.Now()); next != nil {
+	if next, _ := s.ClaimMemoryExtraction(ctx, testScope(), c.ID, false, time.Now()); next != nil {
 		t.Fatal("failure triggered a model retry loop")
 	}
-	next, err := s.ClaimMemoryExtraction(ctx, testScope(), c.ID, time.Now().Add(2*time.Minute))
+	next, err := s.ClaimMemoryExtraction(ctx, testScope(), c.ID, false, time.Now().Add(2*time.Minute))
 	if err != nil || next == nil || next.Attempt != 3 {
 		t.Fatal(next, err)
 	}
 	if err = s.FinishMemoryExtraction(ctx, testScope(), *next, ExtractionResult{}, fmt.Errorf("still unavailable")); err != nil {
 		t.Fatal(err)
 	}
-	if fourth, _ := s.ClaimMemoryExtraction(ctx, testScope(), c.ID, time.Now().Add(time.Hour)); fourth != nil {
+	if fourth, _ := s.ClaimMemoryExtraction(ctx, testScope(), c.ID, false, time.Now().Add(time.Hour)); fourth != nil {
 		t.Fatal("retry budget exceeded")
 	}
 }

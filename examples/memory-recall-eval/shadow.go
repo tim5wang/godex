@@ -20,6 +20,7 @@ import (
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/platform/retrieval"
 	"github.com/tim5wang/godex/internal/services/memorymigration"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 )
 
 const shadowWorkspace = "recall-evaluation"
@@ -74,7 +75,7 @@ func evaluateShadow(ctx context.Context, fixture evaluationFixture, out *report)
 		}
 		detail := memorymigration.DesktopSnapshot{Context: desktop, Facts: rows}
 		for cursor := 0; cursor >= 0; {
-			page, err := fixture.Desktop.ListMemoryEntities(ctx, fixture.Scope, desktop.ID, "", cursor, 100)
+			page, err := workcontextmemory.New(fixture.Desktop).Entities(ctx, fixture.Scope, desktop.ID, "", cursor, 100)
 			if err != nil {
 				return err
 			}

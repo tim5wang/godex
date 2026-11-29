@@ -14,7 +14,6 @@ import (
 	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/modelcontext"
-	"github.com/tim5wang/godex/internal/core/notes"
 	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/domain/automation"
 	"github.com/tim5wang/godex/internal/domain/message"
@@ -665,7 +664,11 @@ func (a *Agent) collectMemoryMessagesReadOnly(history []protocol.Message) ([]pro
 		}
 	}
 	if len(layers.Identity) == 0 && len(layers.Core) == 0 && len(layers.Relevant) == 0 {
-		return nil, layers, nil
+		// Notes can still be relevant with no memory layer hit, so the empty-memory
+		// early return moves below the note lookup.
+		if a.notesMgr == nil || strings.TrimSpace(query) == "" {
+			return nil, layers, nil
+		}
 	}
 
 	formatted := ""
@@ -673,24 +676,20 @@ func (a *Agent) collectMemoryMessagesReadOnly(history []protocol.Message) ([]pro
 		formatted = formatMemoryLayers(memory.ContextLayers{Relevant: layers.Relevant})
 	}
 
-	// Append relevant note references if notes manager is available.
-	if a.memoryScopeKey == "" && a.notesMgr != nil && strings.TrimSpace(query) != "" {
-		notes, listErr := a.notesMgr.List(notes.SearchOptions{Query: query})
-		if listErr == nil && len(notes) > 0 {
+	// Append relevant note references. Notes are the user's own Markdown assets
+	// shared with the Notes workbench, so a desktop-bound session must see them
+	// too: gating on an empty memoryScopeKey silently excluded every session
+	// working in a work desktop, which is exactly where durable notes matter most.
+	if a.notesMgr != nil && strings.TrimSpace(query) != "" {
+		if matched := selectRelatedNotes(a.notesMgr, query, maxRelatedNoteRefs); len(matched) > 0 {
 			var noteRefs strings.Builder
 			noteRefs.WriteString("\n\nRelated notes:\n")
-			seen := 0
-			for _, n := range notes {
-				if seen >= 3 {
-					noteRefs.WriteString(fmt.Sprintf("- … and %d more (use `note list` or open the notes app)\n", len(notes)-seen))
-					break
-				}
+			for _, n := range matched {
 				summary := strings.TrimSpace(n.Summary)
 				if summary == "" {
 					summary = n.Title
 				}
 				noteRefs.WriteString(fmt.Sprintf("- %s: %s\n", n.Title, summary))
-				seen++
 			}
 			formatted += noteRefs.String()
 		}

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { godexPalette } from "../../../theme/palette";
 import { RecallDiagnosticsPanel } from "./RecallDiagnosticsPanel";
-import type { SessionContextInspector, SessionContextUsage, SkillActivation, ProtocolMessage } from "../../../lib/types";
+import type { SessionContextInspector, SessionContextUsage, SkillActivation, ProtocolMessage, KnowledgePagePreview } from "../../../lib/types";
 import { useI18n } from "../../../i18n";
 import { Tag, Popover, Alert, Space, Descriptions, Card, Typography, List, Popconfirm, Button, Progress, Empty, Modal } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -329,6 +329,7 @@ export function ContextRecallPanel({
     core: inspector?.memory_preview?.core ?? [],
     relevant: inspector?.memory_preview?.relevant ?? [],
   };
+  const knowledgePages = inspector?.knowledge_pages ?? [];
   const breakdownItems = [
     { key: "system", label: t("chat.contextInspectorBreakdownSystem"), value: breakdown?.system ?? 0 },
     { key: "history", label: t("chat.contextInspectorBreakdownHistory"), value: breakdown?.history ?? historyTokens },
@@ -515,6 +516,7 @@ export function ContextRecallPanel({
       <MemoryPreviewSection title={t("chat.contextInspectorMemoryIdentity")} items={memoryPreview.identity} />
       <MemoryPreviewSection title={t("chat.contextInspectorMemoryCore")} items={memoryPreview.core} />
       <MemoryPreviewSection title={t("chat.contextInspectorMemoryRelevant")} items={memoryPreview.relevant} />
+      <KnowledgePagesSection pages={knowledgePages} />
       <RecallDiagnosticsPanel diagnostics={inspector?.recall_diagnostics ?? []} mode={inspector?.recall_mode} />
       <Card size="small" title={t("chat.contextArchiveTitle")}>
         {inspector?.transcript_refs?.length ? (
@@ -612,6 +614,72 @@ function ArchiveMessageRow({ msg }: { msg: ProtocolMessage }) {
         ) : null}
       </Space>
     </List.Item>
+  );
+}
+
+/**
+ * KnowledgePagesSection lists the derived knowledge pages automatic recall could
+ * inject for the current query.
+ *
+ * It exists because the injected page IDs previously travelled only in the
+ * capture-only ContextSources field, which never reaches the UI. The Inspector
+ * showed memory layers but was silent about derived pages, so a user could not
+ * tell whether a page was injected at all. Rows stay collapsed to title, kind and
+ * the bounded excerpt the server already truncated, and the footer states the
+ * budget rule instead of implying a guaranteed page count.
+ */
+export function KnowledgePagesSection({ pages }: { pages: KnowledgePagePreview[] }) {
+  const { t } = useI18n();
+  const kindLabel = (kind: string) => {
+    const key = `chat.knowledgePageKind_${kind}`;
+    const translated = t(key);
+    return translated === key ? kind : translated;
+  };
+  return (
+    <Card size="small" title={t("chat.contextInspectorKnowledgePages")} extra={<Tag>{pages.length}</Tag>}>
+      <Space direction="vertical" size={6} style={{ width: "100%" }}>
+        <Typography.Text type="secondary">{t("chat.contextInspectorKnowledgePagesHint")}</Typography.Text>
+        {pages.length === 0 ? (
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("chat.contextInspectorKnowledgePagesEmpty")} />
+        ) : (
+          <List
+            size="small"
+            dataSource={pages}
+            renderItem={(page) => (
+              <List.Item>
+                <Space direction="vertical" size={2} style={{ width: "100%" }}>
+                  <Space wrap>
+                    <Typography.Text strong>{page.title}</Typography.Text>
+                    <Tag>{kindLabel(page.kind)}</Tag>
+                  </Space>
+                  <Typography.Text type="secondary">{page.content}</Typography.Text>
+                  {page.validated_method ? (
+                    <Typography.Text type="secondary">
+                      {t("chat.contextInspectorKnowledgePageMethod", { method: page.validated_method })}
+                    </Typography.Text>
+                  ) : null}
+                  {page.links?.length ? (
+                    <Typography.Text type="secondary">
+                      {t("chat.contextInspectorKnowledgePageLinks")} {page.links.join(", ")}
+                    </Typography.Text>
+                  ) : null}
+                  <Typography.Text type="secondary">
+                    {page.last_referenced_at
+                      ? t("chat.contextInspectorKnowledgePageUsed", { time: new Date(page.last_referenced_at).toLocaleString() })
+                      : t("chat.contextInspectorKnowledgePageNeverUsed")}
+                  </Typography.Text>
+                  <Space wrap>
+                    {page.source_fact_ids.map((id) => (
+                      <Tag key={id}>{id}</Tag>
+                    ))}
+                  </Space>
+                </Space>
+              </List.Item>
+            )}
+          />
+        )}
+      </Space>
+    </Card>
   );
 }
 

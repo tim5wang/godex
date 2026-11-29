@@ -264,7 +264,23 @@ export interface SessionContextInspector {
   recall_mode?: string;
   recall_diagnostics?: RecallDiagnostic[];
   memory_preview: MemoryContextLayers;
+  knowledge_pages?: KnowledgePagePreview[];
   history_recall?: HistoryRecallDecisionSummary | null;
+}
+
+/** A derived knowledge page that automatic recall would inject for this query.
+ *  It is a live preview: reading it never records usage, so opening the
+ *  Inspector cannot change what the next turn sends. */
+export interface KnowledgePagePreview {
+  id: string;
+  kind: "topic" | "index" | "learning";
+  title: string;
+  content: string;
+  validated_method?: string;
+  source_fact_ids: string[];
+  links?: string[];
+  status: string;
+  last_referenced_at?: string;
 }
 
 export interface RecallDiagnostic {

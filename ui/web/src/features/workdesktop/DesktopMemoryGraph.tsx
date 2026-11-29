@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useI18n } from "../../i18n";
 import { workContextQueryKey } from "../../lib/apiWorkContext";
 import { getWorkMemoryConcepts, getWorkMemoryNeighborhood, getWorkMemoryRepresentations, type ConceptWeight, type WorkMemoryEntity, type WorkMemoryRepresentation } from "../../lib/apiWorkMemoryCuration";
+import { knowledgePageNavigation } from "./memoryNavigation";
 import { useSettingsStore } from "../../store/settings";
 import { useNodeContextStore } from "../../store/nodeContext";
 
@@ -38,6 +39,9 @@ export function DesktopMemoryGraph({ contextId, onFact }: { contextId: string; o
   const labels = new Map([...(focus ? [focus] : []), ...neighbors].map((entity) => [entity.id, entity.name]));
   const edges = neighborhood.data?.relations ?? [];
   const evidence = selected?.evidence ?? focus?.evidence.filter((proof) => proof.current) ?? [];
+  // Navigation is resolved against the whole loaded page set, not the filtered
+  // view: hiding a page by kind must not silently break the link to it.
+  const navigation = knowledgePageNavigation(representations.data ?? []);
   return <Collapse size="small" onChange={(keys) => setOpen(keys.length > 0)} items={[{
     key: "concepts", label: tr("conceptGraph"), children: <Space orientation="vertical" style={{ width: "100%" }}>
       <Input.Search allowClear placeholder={tr("conceptSearch")} onSearch={(value) => { setFocusId(""); setQuery(value); }} />
@@ -91,6 +95,7 @@ export function DesktopMemoryGraph({ contextId, onFact }: { contextId: string; o
             {item.failure_mode ? <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}><Typography.Text strong>{tr("memoryRepresentationFailure")}</Typography.Text> {item.failure_mode}</Typography.Paragraph> : null}
             {item.validated_method ? <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}><Typography.Text strong>{tr("memoryRepresentationMethod")}</Typography.Text> {item.validated_method}</Typography.Paragraph> : null}
             {item.counterexample ? <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}><Typography.Text strong>{tr("memoryRepresentationCounterexample")}</Typography.Text> {item.counterexample}</Typography.Paragraph> : null}
+            <NavigationLines navigation={navigation.get(item.id)} outgoingLabel={tr("memoryRepresentationLinks")} incomingLabel={tr("memoryRepresentationBacklinks")} />
             {item.last_referenced_at ? <Typography.Text type="secondary">{tr("memoryRepresentationUsed", { time: new Date(item.last_referenced_at).toLocaleString() })}</Typography.Text> : null}
             <Space wrap>{item.source_fact_ids.map((id) => <Button key={id} size="small" type="link" onClick={() => onFact(id)}>{tr("conceptEvidence")}</Button>)}</Space>
           </div>)}
@@ -100,6 +105,29 @@ export function DesktopMemoryGraph({ contextId, onFact }: { contextId: string; o
   }]} />;
 }
 
+
+// NavigationLines renders the one-hop relations of a knowledge page.
+//
+// The links column was already stored but never displayed, so a page that pointed
+// at four siblings looked isolated in the UI. Both directions are shown because
+// they answer different questions: outgoing is "what does this page lead to",
+// incoming is "which pages cite it". Nothing is rendered when neither direction
+// resolves, so an unlinked page does not get an empty labelled row.
+function NavigationLines({ navigation, outgoingLabel, incomingLabel }: {
+  navigation?: { outgoing: string[]; incoming: string[] };
+  outgoingLabel: string;
+  incomingLabel: string;
+}) {
+  if (!navigation || (!navigation.outgoing.length && !navigation.incoming.length)) return null;
+  return <>
+    {navigation.outgoing.length ? <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}>
+      <Typography.Text strong>{outgoingLabel}</Typography.Text> {navigation.outgoing.join(", ")}
+    </Typography.Paragraph> : null}
+    {navigation.incoming.length ? <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}>
+      <Typography.Text strong>{incomingLabel}</Typography.Text> {navigation.incoming.join(", ")}
+    </Typography.Paragraph> : null}
+  </>;
+}
 
 const graphWidth = 560;
 const graphHeight = 320;

@@ -3,12 +3,14 @@ package backend
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/tim5wang/godex/internal/core/memory"
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/platform/retrieval"
 	"github.com/tim5wang/godex/internal/platform/textutil"
 	"github.com/tim5wang/godex/internal/services/contextinspection"
+	"github.com/tim5wang/godex/internal/services/workcontextmemory"
 	"github.com/tim5wang/godex/internal/tools"
 )
 
@@ -32,7 +34,24 @@ type SessionContextInspector struct {
 	RecallMode         string                        `json:"recall_mode,omitempty"`
 	RecallDiagnostics  []*retrieval.Diagnostics      `json:"recall_diagnostics,omitempty"`
 	MemoryPreview      MemoryContextPreview          `json:"memory_preview"`
+	KnowledgePages     []KnowledgePagePreview        `json:"knowledge_pages,omitempty"`
 	HistoryRecall      *HistoryRecallDecisionSummary `json:"history_recall,omitempty"`
+}
+
+// KnowledgePagePreview is one derived knowledge page that automatic recall
+// would inject for the latest recalled query. It is a live preview only: page
+// prose is bounded and no usage is recorded, so opening the Inspector never
+// changes what the next turn injects.
+type KnowledgePagePreview struct {
+	ID               string   `json:"id"`
+	Kind             string   `json:"kind"`
+	Title            string   `json:"title"`
+	Content          string   `json:"content"`
+	ValidatedMethod  string   `json:"validated_method,omitempty"`
+	SourceFactIDs    []string `json:"source_fact_ids"`
+	Links            []string `json:"links,omitempty"`
+	Status           string   `json:"status"`
+	LastReferencedAt string   `json:"last_referenced_at,omitempty"`
 }
 
 // ContextInspector returns a read-only aggregate of the current context budget,
@@ -67,12 +86,47 @@ func (s *Service) ContextInspector(ctx context.Context, sessionID string) (Sessi
 		if diagnostic := s.desktopRecallDiagnostic(ctx, session, details.RecallQuery); diagnostic != nil {
 			result.RecallDiagnostics = append(result.RecallDiagnostics, diagnostic)
 		}
+		result.KnowledgePages = s.desktopKnowledgePagePreview(ctx, session, details.RecallQuery)
 	}
 	if session.timeline != nil {
 		result.HistoryRecall = contextinspection.LatestHistoryRecall(session.timeline.Entries(snapshotTimelineLimit))
 	}
 
 	return result, nil
+}
+
+// desktopKnowledgePagePreview lists the derived pages that automatic recall
+// would inject for this query. It resolves the selection with the same budget
+// the turn uses but never records usage: the Inspector is a read-only preview,
+// not a confirmed request.
+func (s *Service) desktopKnowledgePagePreview(ctx context.Context, session *sessionState, query string) []KnowledgePagePreview {
+	if strings.TrimSpace(query) == "" {
+		return nil
+	}
+	store, err := s.WorkContexts()
+	if err != nil {
+		return nil
+	}
+	scope, id, err := store.SessionBinding(ctx, session.id)
+	if err != nil || id == "" {
+		return nil
+	}
+	ownerCtx := memory.WithOwner(ctx, memory.Owner{TenantID: scope.TenantID, UserID: scope.OwnerID})
+	if !sessionMemoryOwnerMatches(ownerCtx, session) {
+		return nil
+	}
+	resolved := workcontextmemory.SelectPromptPages(ctx, store, scope, id, query, automaticKnowledgePageBudget)
+	out := make([]KnowledgePagePreview, 0, len(resolved.Pages))
+	for _, page := range resolved.Pages {
+		out = append(out, KnowledgePagePreview{
+			ID: page.ID, Kind: page.Kind, Title: page.Title,
+			Content:         textutil.TruncateRunes(page.Content, 220),
+			ValidatedMethod: textutil.TruncateRunes(page.ValidatedMethod, 180),
+			SourceFactIDs:   page.SourceFactIDs, Links: page.Links,
+			Status: page.Status, LastReferencedAt: page.LastReferencedAt,
+		})
+	}
+	return out
 }
 
 // This is an explicitly labeled live preview, not a replay of an earlier LLM

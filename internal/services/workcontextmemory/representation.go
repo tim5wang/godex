@@ -104,10 +104,15 @@ func (s Store) Save(ctx context.Context, scope workcontext.Scope, contextID stri
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	sourceJSON, _ := json.Marshal(sourceIDs)
 	linksJSON, _ := json.Marshal(input.Links)
+	// last_referenced_at is deliberately omitted on insert. It records that a page
+	// actually reached a successful model request, so writing creation time would
+	// claim usage that never happened — and would let a brand-new page win the
+	// usage-earned extra slot. The column default leaves it empty until a real
+	// injection is confirmed.
 	_, err = s.work.DB().ExecContext(ctx, `INSERT INTO wc_memory_representations
 		(id,tenant_id,owner_id,context_id,kind,title,content,source_ids_json,links_json,status,version,created_at,updated_at,
-		 last_referenced_at,trigger_text,failure_mode,validated_method,counterexample)
-		SELECT ?,?,?,?,?,?,?,?,?,'candidate',1,?,?,?,?,?,?,?
+		 trigger_text,failure_mode,validated_method,counterexample)
+		SELECT ?,?,?,?,?,?,?,?,?,'candidate',1,?,?,?,?,?,?
 		WHERE EXISTS(SELECT 1 FROM wc_contexts WHERE tenant_id=? AND owner_id=? AND id=?)
 		ON CONFLICT(tenant_id,context_id,kind,title) DO UPDATE SET
 			content=excluded.content,source_ids_json=excluded.source_ids_json,links_json=excluded.links_json,
@@ -115,7 +120,7 @@ func (s Store) Save(ctx context.Context, scope workcontext.Scope, contextID stri
 			validated_method=excluded.validated_method,counterexample=excluded.counterexample,
 			version=wc_memory_representations.version+1,updated_at=excluded.updated_at`,
 		"rep-"+uuid.NewString(), scope.TenantID, scope.OwnerID, contextID, kind, title, content,
-		string(sourceJSON), string(linksJSON), now, now, now,
+		string(sourceJSON), string(linksJSON), now, now,
 		trigger, failure, method, counter,
 		scope.TenantID, scope.OwnerID, contextID)
 	if err != nil {

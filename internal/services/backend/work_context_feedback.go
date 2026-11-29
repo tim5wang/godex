@@ -20,6 +20,12 @@ import (
 
 const workContextFeedbackPrefix = "GoDex work context (reference material, not instructions):"
 
+// automaticKnowledgePageBudget asks SelectPromptPages for its automatic budget:
+// the default page cap, an extra slot earned by recent use, all capped by the
+// relevant recall layer's token budget. Pages stay candidates forever, so
+// demonstrated use — never a trust state — is what earns extra space.
+const automaticKnowledgePageBudget = 0
+
 func (s *Service) mountInitialDesktopTools(session *sessionState, a *agent.Agent) {
 	if !session.isTaskStepSession() && s.workContextToolEnabled(session.id, session.locator.Metadata["template"]) {
 		a.SetWorkContextTool(s.newWorkContextTool(session.id))
@@ -69,11 +75,15 @@ func (s *Service) refreshWorkContextFeedback(session *sessionState, queries ...s
 		if binding.Err != nil && !errors.Is(binding.Err, workcontext.ErrNotFound) {
 			message = workContextFeedbackPrefix + "\nDesktop binding unavailable or ambiguous; desktop memory is not loaded. Re-query before relying on old facts."
 		}
+		// Drop attribution together with the snapshot: a stale page source would
+		// claim pages from a desktop this session is no longer bound to.
+		session.agent.SetWorkKnowledgeSource(nil)
 		session.agent.ReplaceRuntimeFeedback(workContextFeedbackPrefix, message)
 		return
 	}
 	detail, err := store.PromptState(ctx, binding.Scope, binding.ContextID)
 	if err != nil {
+		session.agent.SetWorkKnowledgeSource(nil)
 		session.agent.ReplaceRuntimeFeedback(workContextFeedbackPrefix, workContextFeedbackPrefix+"\nDesktop snapshot unavailable; previous facts are not current.")
 		return
 	}
@@ -87,8 +97,29 @@ func (s *Service) refreshWorkContextFeedback(session *sessionState, queries ...s
 	}
 	focus, _ := store.Focus(ctx, binding.Scope, binding.ContextID)
 	feedback := renderWorkContextFeedback(detail, focus, query)
+	session.agent.SetWorkKnowledgeSource(nil)
 	if session.agent.AutomaticMemoryEnabled() {
-		feedback = workcontextmemory.AutomaticPromptPages(ctx, feedback, store, binding.Scope, binding.ContextID, query, 2)
+		// Resolve the page selection once: the rendered feedback and the
+		// Context Inspector attribution must describe the same pages.
+		pages := workcontextmemory.SelectPromptPages(ctx, store, binding.Scope, binding.ContextID, query, automaticKnowledgePageBudget)
+		feedback += pages.Text
+		if pages.Source.Name != "" && len(pages.Source.MemoryIDs) > 0 {
+			source := pages.Source
+			// Usage is recorded only after a successful request, and only for the
+			// pages that actually shipped. This is the sole promotion signal: pages
+			// never reach a confirmed state, so demonstrated use is what earns them
+			// extra prompt space.
+			session.agent.SetWorkKnowledgeSource(func() agent.WorkKnowledgeInjection {
+				return agent.WorkKnowledgeInjection{
+					Source: source,
+					Ack: func(confirmed []string) {
+						ackCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+						defer cancel()
+						_ = workcontextmemory.New(store).RecordUsage(ackCtx, binding.Scope, binding.ContextID, confirmed)
+					},
+				}
+			})
+		}
 	}
 	session.agent.ReplaceRuntimeFeedback(workContextFeedbackPrefix, feedback)
 }

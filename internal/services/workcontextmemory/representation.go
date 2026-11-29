@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"sort"
 	"strings"
 	"time"
 
@@ -166,58 +165,214 @@ func (s Store) RecordMemoryInjection(ctx context.Context, scope workcontext.Scop
 
 // Recall returns active representation pages whose own text matches the
 // query. Pages retain source fact IDs so callers can verify their evidence.
+// Ranking reuses the shared hybrid BM25/entity kernel instead of counting
+// substring hits, so page recall and fact recall share one ranking semantics.
 func (s Store) Recall(ctx context.Context, scope workcontext.Scope, contextID, query string, limit int) ([]Representation, error) {
-	if limit <= 0 {
-		limit = 3
-	}
 	items, err := s.List(ctx, scope, contextID, "")
 	if err != nil {
 		return nil, err
 	}
+	return selectRecallPages(items, query, PromptPageBudget{MaxPages: limit}), nil
+}
+
+// PromptPageBudget bounds how many derived knowledge pages may enter one
+// prompt. Pages are navigation aids derived from facts, never a knowledge dump,
+// so this is prompt hygiene rather than a trust signal. MaxTokens == 0 means no
+// byte cap; prompt callers pass one, explicit lookups do not.
+type PromptPageBudget struct {
+	MaxPages  int
+	MaxTokens int
+}
+
+const (
+	// defaultKnowledgePageMaxPages keeps the historical automatic cap.
+	defaultKnowledgePageMaxPages = 2
+	// recentUsageWindow is how long an injected page counts as recently used
+	// when earning extra slots.
+	recentUsageWindow = 7 * 24 * time.Hour
+)
+
+func (b PromptPageBudget) normalized() PromptPageBudget {
+	if b.MaxPages <= 0 {
+		b.MaxPages = defaultKnowledgePageMaxPages
+	}
+	return b
+}
+
+// withRecentUsageBonus grants at most one extra page slot when the desktop has
+// injected a page recently. This deliberately replaces a confirmed-state
+// promotion path: pages never reach a confirmed state, so demonstrated use is
+// the only honest signal that navigation is worth extra prompt space.
+func (b PromptPageBudget) withRecentUsageBonus(items []Representation, now time.Time) PromptPageBudget {
+	// Only the automatic budget (MaxPages <= 0) may be widened. An explicit
+	// caller cap is honored exactly as given, so a deliberate small selection is
+	// never silently inflated.
+	if b.MaxPages > 0 {
+		return b
+	}
+	b.MaxPages = defaultKnowledgePageMaxPages
+	cutoff := now.Add(-recentUsageWindow)
+	for _, item := range items {
+		referenced, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(item.LastReferencedAt))
+		if err != nil || referenced.Before(cutoff) {
+			continue
+		}
+		b.MaxPages = defaultKnowledgePageMaxPages + 1
+		return b
+	}
+	return b
+}
+
+// selectRecallPages ranks eligible pages against the query. Two rules are kept
+// deliberately separate:
+//
+//   - Eligibility is a single query-term hit (lifecycle filtered first, then
+//     case-insensitive term containment). Pages are few, hand-derived
+//     navigation aids, so one shared term is the intended trigger.
+//   - Ordering reuses the shared hybrid BM25/entity kernel so page order and
+//     fact order cannot disagree.
+//
+// The kernel's own evidence gate is calibrated for large fact corpora (it
+// demands multi-term coverage) and would silently drop a valid single-term page
+// hit, so it must not decide eligibility here. Pages never reach a confirmed
+// state, so status can never manufacture relevance.
+func selectRecallPages(items []Representation, query string, budget PromptPageBudget) []Representation {
+	budget = budget.normalized()
+	limit := budget.MaxPages
 	terms := retrieval.Terms(query)
 	if len(terms) == 0 {
-		return nil, nil
+		return nil
 	}
-	type match struct {
-		score int
-		item  Representation
-	}
-	var candidates []match
+	byID := make(map[string]Representation, len(items))
+	eligible := make([]retrieval.Document, 0, len(items))
 	for _, item := range items {
 		if item.Status != "candidate" {
 			continue
 		}
-		text := strings.ToLower(strings.Join([]string{item.Title, item.Content, item.Trigger, item.FailureMode,
-			item.ValidatedMethod, item.Counterexample}, "\n"))
-		score := 0
-		for _, term := range terms {
-			if strings.Contains(text, term) {
-				score++
-			}
+		if !pageMatchesAnyTerm(pageRecallText(item), terms) {
+			continue
 		}
-		if score != 0 {
-			candidates = append(candidates, match{score: score, item: item})
+		byID[item.ID] = item
+		eligible = append(eligible, retrieval.Document{
+			ID: item.ID, Title: item.Title, Kind: item.Kind, Group: item.Kind,
+			Source: "representation", Version: item.Version, Text: pageRecallText(item),
+		})
+	}
+	if len(eligible) == 0 {
+		return nil
+	}
+	ordered := make([]Representation, 0, limit)
+	seen := make(map[string]bool, len(eligible))
+	for _, match := range retrieval.Rank(query, eligible, limit) {
+		item, ok := byID[match.ID]
+		if !ok || seen[match.ID] {
+			continue
+		}
+		seen[match.ID] = true
+		ordered = append(ordered, item)
+		if len(ordered) >= limit {
+			return capPageTokens(ordered, budget.MaxTokens)
 		}
 	}
-	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].score > candidates[j].score })
-	out := make([]Representation, 0, min(limit, len(candidates)))
-	for i := 0; i < min(limit, len(candidates)); i++ {
-		out = append(out, candidates[i].item)
+	// Pages the kernel declined (single-term evidence) keep their listing order
+	// rather than disappearing.
+	for _, doc := range eligible {
+		if seen[doc.ID] {
+			continue
+		}
+		seen[doc.ID] = true
+		ordered = append(ordered, byID[doc.ID])
+		if len(ordered) >= limit {
+			break
+		}
 	}
-	return out, nil
+	return capPageTokens(ordered, budget.MaxTokens)
+}
+
+// capPageTokens trims the selection to the byte budget while always keeping the
+// top-ranked page, so a long single page cannot starve the prompt completely.
+func capPageTokens(pages []Representation, maxTokens int) []Representation {
+	if maxTokens <= 0 || len(pages) == 0 {
+		return pages
+	}
+	out := make([]Representation, 0, len(pages))
+	used := 0
+	for i, page := range pages {
+		cost := estimatePageTokens(page)
+		if i > 0 && used+cost > maxTokens {
+			break
+		}
+		out = append(out, page)
+		used += cost
+	}
+	return out
+}
+
+// estimatePageTokens approximates prompt cost as rune count / 2, matching the
+// estimate used for capture attribution elsewhere.
+func estimatePageTokens(page Representation) int {
+	return len([]rune(page.Title+page.Content+page.ValidatedMethod)) / 2
+}
+
+// pageRecallText is the lowercased haystack for a page: every field that can
+// carry a topic, plus its links so navigation titles are searchable too.
+func pageRecallText(item Representation) string {
+	return strings.ToLower(strings.Join([]string{item.Title, item.Content, item.Trigger, item.FailureMode,
+		item.ValidatedMethod, item.Counterexample, strings.Join(item.Links, "\n")}, "\n"))
+}
+
+func pageMatchesAnyTerm(text string, terms []string) bool {
+	for _, term := range terms {
+		if strings.Contains(text, term) {
+			return true
+		}
+	}
+	return false
 }
 
 func AppendPromptPages(ctx context.Context, base string, work *workcontext.Store, scope workcontext.Scope, contextID, query string, limit int) string {
-	pages, err := New(work).Recall(ctx, scope, contextID, query, limit)
-	if err != nil || len(pages) == 0 {
-		return base
-	}
-	return base + renderPages(pages)
+	return base + SelectPromptPages(ctx, work, scope, contextID, query, limit).Text
 }
 
-func renderPages(pages []Representation) string {
+// maxRenderedLinks bounds how many sibling page titles one selected page may
+// contribute to the prompt.
+const maxRenderedLinks = 2
+
+// renderPages renders selected pages plus one hop of navigation. pool holds the
+// full page set used to resolve link titles; sibling prose is never copied.
+func renderPages(pages, pool []Representation) string {
 	var b strings.Builder
 	b.WriteString("\n\nDerived knowledge pages (navigation only; verify against source fact IDs):")
+	selected := make(map[string]bool, len(pages))
+	selectedTitles := make(map[string]bool, len(pages))
+	for _, page := range pages {
+		selected[page.ID] = true
+		if key := pageTitleKey(page.Title); key != "" {
+			selectedTitles[key] = true
+		}
+	}
+	byTitle := make(map[string]Representation, len(pool))
+	// incoming indexes backlinks by target page ID so navigation works in both
+	// directions without a schema change: the pool is already in memory.
+	incoming := make(map[string][]string, len(pool))
+	for _, page := range pool {
+		key := pageTitleKey(page.Title)
+		if key == "" {
+			continue
+		}
+		if _, exists := byTitle[key]; !exists {
+			byTitle[key] = page
+		}
+	}
+	for _, page := range pool {
+		for _, link := range page.Links {
+			target, ok := byTitle[pageTitleKey(link)]
+			if !ok || target.ID == page.ID {
+				continue
+			}
+			incoming[target.ID] = appendUniqueTitle(incoming[target.ID], page.Title)
+		}
+	}
 	for _, page := range pages {
 		b.WriteString("\n- ")
 		b.WriteString(page.Title)
@@ -230,27 +385,111 @@ func renderPages(pages []Representation) string {
 		b.WriteString(" [facts: ")
 		b.WriteString(strings.Join(page.SourceFactIDs, ", "))
 		b.WriteString("]")
+		b.WriteString(renderPageLinks(page, byTitle, selected, selectedTitles, incoming))
 	}
 	return b.String()
+}
+
+// renderPageLinks resolves one hop of page navigation, in both directions:
+// outgoing links the page declares, then incoming links from pages that name it.
+// Only sibling titles are rendered; unresolved, self-referencing and already
+// selected pages are skipped, and sibling prose is never copied.
+func renderPageLinks(page Representation, byTitle map[string]Representation, selected, selectedTitles map[string]bool, incoming map[string][]string) string {
+	titles := make([]string, 0, maxRenderedLinks)
+	seen := make(map[string]bool, len(page.Links))
+	for _, link := range page.Links {
+		key := pageTitleKey(link)
+		if key == "" || seen[key] || selectedTitles[key] {
+			continue
+		}
+		target, ok := byTitle[key]
+		if !ok || selected[target.ID] {
+			continue
+		}
+		seen[key] = true
+		titles = append(titles, target.Title)
+		if len(titles) >= maxRenderedLinks {
+			break
+		}
+	}
+	backlinks := make([]string, 0, maxRenderedLinks)
+	for _, title := range incoming[page.ID] {
+		key := pageTitleKey(title)
+		if key == "" || seen[key] || selectedTitles[key] {
+			continue
+		}
+		seen[key] = true
+		backlinks = append(backlinks, title)
+		if len(backlinks) >= maxRenderedLinks {
+			break
+		}
+	}
+	var b strings.Builder
+	if len(titles) > 0 {
+		b.WriteString(" -> related pages: ")
+		b.WriteString(strings.Join(titles, ", "))
+	}
+	if len(backlinks) > 0 {
+		b.WriteString(" <- referenced by: ")
+		b.WriteString(strings.Join(backlinks, ", "))
+	}
+	return b.String()
+}
+
+func pageTitleKey(title string) string { return strings.ToLower(strings.TrimSpace(title)) }
+
+// appendUniqueTitle keeps backlink lists bounded and duplicate-free.
+func appendUniqueTitle(titles []string, title string) []string {
+	for _, existing := range titles {
+		if pageTitleKey(existing) == pageTitleKey(title) {
+			return titles
+		}
+	}
+	return append(titles, title)
 }
 
 func AutomaticPromptPages(ctx context.Context, base string, work *workcontext.Store, scope workcontext.Scope, contextID, query string, limit int) string {
 	return AppendPromptPages(ctx, base, work, scope, contextID, query, limit)
 }
 
-// PromptSource records only page IDs and estimated prompt bytes. It never
-// copies page prose into capture diagnostics.
-func PromptSource(ctx context.Context, work *workcontext.Store, scope workcontext.Scope, contextID, query string, limit int) protocol.ContextSource {
-	out := protocol.ContextSource{Name: "desktop_knowledge_pages"}
-	pages, err := New(work).Recall(ctx, scope, contextID, query, limit)
+// PromptPages is one resolved page selection. Text is the prompt fragment and
+// Source is the matching capture-only attribution, so the rendered prose and
+// the Context Inspector entry can never describe different pages.
+type PromptPages struct {
+	Text   string
+	Source protocol.ContextSource
+	Pages  []Representation
+}
+
+// SelectPromptPages resolves the injected knowledge pages once. A limit <= 0
+// selects the automatic budget: the default page cap (plus a usage-earned extra
+// slot when this desktop injected a page recently) capped by the same token
+// budget the relevant recall layer uses. An explicit limit is a lookup and is
+// not token-capped.
+func SelectPromptPages(ctx context.Context, work *workcontext.Store, scope workcontext.Scope, contextID, query string, limit int) PromptPages {
+	out := PromptPages{Source: protocol.ContextSource{Name: "desktop_knowledge_pages"}}
+	items, err := New(work).List(ctx, scope, contextID, "")
 	if err != nil {
-		out.Note = "unavailable"
+		out.Source.Note = "unavailable"
 		return out
 	}
-	for _, page := range pages {
-		out.MemoryIDs = append(out.MemoryIDs, page.ID)
-		out.EstimatedTokens += len([]rune(page.Content)) / 2
+	budget := PromptPageBudget{MaxPages: limit}
+	if limit <= 0 {
+		budget = budget.withRecentUsageBonus(items, time.Now().UTC())
+		budget.MaxTokens = memory.RelevantLayerTokenBudget()
 	}
+	pages := selectRecallPages(items, query, budget)
+	if len(pages) == 0 {
+		return out
+	}
+	out.Pages = pages
+	out.Text = renderPages(pages, items)
+	// Attribution records page IDs and estimated bytes only; page prose never
+	// enters capture diagnostics.
+	for _, page := range pages {
+		out.Source.MemoryIDs = append(out.Source.MemoryIDs, page.ID)
+	}
+	out.Source.EstimatedTokens = len([]rune(out.Text)) / 2
 	return out
 }
 

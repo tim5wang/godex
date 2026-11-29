@@ -136,6 +136,9 @@ func (a *Agent) buildContext(ctx context.Context) (*BuildContextResult, error) {
 		}
 	}
 
+	// Resolve the knowledge-page selection exactly once: Source and Ack must
+	// describe the same pages, and Ack is only called after a successful request.
+	knowledgeInjection := a.workKnowledgeInjection()
 	return &BuildContextResult{
 		System:                  system,
 		Messages:                combined,
@@ -157,6 +160,11 @@ func (a *Agent) buildContext(ctx context.Context) (*BuildContextResult, error) {
 			if ackRuntime != nil {
 				ackRuntime()
 			}
+			// Knowledge-page usage is recorded before the memory early return so a
+			// turn that injected only pages still earns usage telemetry.
+			if knowledgeInjection.Ack != nil && len(knowledgeInjection.Source.MemoryIDs) > 0 {
+				knowledgeInjection.Ack(knowledgeInjection.Source.MemoryIDs)
+			}
 			if len(injectedMemory.Identity)+len(injectedMemory.Core)+len(injectedMemory.Relevant) == 0 {
 				return
 			}
@@ -176,8 +184,19 @@ func (a *Agent) buildContext(ctx context.Context) (*BuildContextResult, error) {
 			a.mu.Unlock()
 		},
 		HistoryRecall:  historyRecall,
-		ContextSources: append(buildContextSources(system, compactedHistory, memoryIndexMessage, promptStateMessages, volatileMessages, injectedMemory, memoryLayers.Excluded), protocol.ContextSource{Name: "tool_schemas", EstimatedTokens: estimate.Breakdown.ToolSchemas}),
+		ContextSources: contextSourcesFor(system, compactedHistory, memoryIndexMessage, promptStateMessages, volatileMessages, injectedMemory, memoryLayers.Excluded, estimate.Breakdown.ToolSchemas, knowledgeInjection.Source),
 	}, nil
+}
+
+// contextSourcesFor builds capture-only attribution and appends the optional
+// derived-knowledge pages source. A zero-value knowledge source (no work desktop
+// bound) is dropped, so unrelated sessions keep an identical source list.
+func contextSourcesFor(system string, history []protocol.Message, memoryIndexMessage protocol.Message, promptState, volatile []protocol.Message, injected memory.ContextLayers, excluded map[string]int, toolSchemaTokens int, knowledge protocol.ContextSource) []protocol.ContextSource {
+	sources := buildContextSources(system, history, memoryIndexMessage, promptState, volatile, injected, excluded)
+	if knowledge.Name != "" {
+		sources = append(sources, knowledge)
+	}
+	return append(sources, protocol.ContextSource{Name: "tool_schemas", EstimatedTokens: toolSchemaTokens})
 }
 
 func sameMessageSliceBacking(left, right []protocol.Message) bool {

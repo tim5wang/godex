@@ -25,6 +25,12 @@ const (
 	maxRelevantRetrievedTokens = 140
 )
 
+// RelevantLayerTokenBudget reports the token budget shared by the relevant
+// recall layer. Derived knowledge pages are prompt content of the same kind, so
+// callers cap them against this same budget instead of inventing a parallel
+// limit that can silently outgrow the memory layer it summarizes.
+func RelevantLayerTokenBudget() int { return maxRelevantContextTokens }
+
 // ContextLayers groups durable memory into identity, stable core, and
 // query-time relevant recall.
 type ContextLayers struct {

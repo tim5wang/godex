@@ -64,19 +64,23 @@ type Agent struct {
 	historySearch   tools.HistorySearchRuntime
 	sessionAdmin    tools.SessionAdminRuntime
 	workContextTool tools.Tool
-	cron            tools.CronManager
-	heartbeat       tools.HeartbeatManager
-	media           *media.Processor
-	msgBus          *message.Bus
-	teamMgr         *teammate.Manager
-	subagentJobs    *subagentJobStore
-	workflows       *workflowStore
-	flows           *flowStore
-	humanTasks      *humanTaskStore
-	templateMgr     *templates.Manager // resolves step agent_ref (P1.4); nil = no override
-	client          conversation.Caller
-	sandbox         sandbox.Sandbox
-	workerRuntime   workerruntime.Runtime
+	// workKnowledgeSource is optional per-turn resolution of derived desktop
+	// knowledge pages. It returns the selection already injected for this turn so
+	// diagnostics cannot describe pages that were never sent.
+	workKnowledgeSource func() WorkKnowledgeInjection
+	cron                tools.CronManager
+	heartbeat           tools.HeartbeatManager
+	media               *media.Processor
+	msgBus              *message.Bus
+	teamMgr             *teammate.Manager
+	subagentJobs        *subagentJobStore
+	workflows           *workflowStore
+	flows               *flowStore
+	humanTasks          *humanTaskStore
+	templateMgr         *templates.Manager // resolves step agent_ref (P1.4); nil = no override
+	client              conversation.Caller
+	sandbox             sandbox.Sandbox
+	workerRuntime       workerruntime.Runtime
 	// Persist exact activations of MCP tools whose schemas are still being
 	// discovered. They are restored at a turn boundary, never from a callback.
 	pendingMCPActiveTools []string

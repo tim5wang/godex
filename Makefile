@@ -87,7 +87,6 @@ dev-fast: web-dev
 dev dev-fast:
 	mkdir -p "$(DEV_BIN)"
 	go build -trimpath -ldflags "$(LDFLAGS)" -o "$(DEV_BIN)/" ./cmd/godex ./cmd/godex-memory-migrate
-	"$(DEV_BIN)/godex" service stop --scope user
 	"$(DEV_BIN)/godex-memory-migrate" dev -addr "$(DEV_ADDR)"
 	"$(DEV_BIN)/godex" serve --addr "$(DEV_ADDR)" $(PPROF_FLAG)
 

@@ -306,10 +306,6 @@ func (c *Controller) Stop(ctx context.Context, opts InstallOptions) (Status, err
 	if err != nil {
 		return Status{}, err
 	}
-	status, statusErr := c.Status(ctx, opts)
-	if statusErr == nil && !status.Running {
-		return stoppedStatus(status), nil
-	}
 	switch runtime.GOOS {
 	case "darwin":
 		_, err = c.runner.Run(ctx, "launchctl", "bootout", launchdServiceTarget(opts))
@@ -327,16 +323,7 @@ func (c *Controller) Stop(ctx context.Context, opts InstallOptions) (Status, err
 	if err != nil {
 		return Status{}, err
 	}
-	if statusErr != nil {
-		status = installedStatus(opts)
-	}
-	return stoppedStatus(status), nil
-}
-
-func stoppedStatus(status Status) Status {
-	status.Running = false
-	status.Detail = "stopped"
-	return status
+	return c.Status(ctx, opts)
 }
 
 func (c *Controller) Restart(ctx context.Context, opts InstallOptions) (Status, error) {

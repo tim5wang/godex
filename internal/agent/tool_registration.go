@@ -31,6 +31,11 @@ const (
 	bundlePackages   = "packages"
 	bundleExternal   = "external_agents"
 	bundleLSP        = "lsp"
+	// bundleNotes is deliberately its own opt-in bundle. Notes live outside the
+	// workspace sandbox (cfg.HomeDir/notes), so loading it is an explicit decision
+	// to let a session write user-level notes. Read-only subagents never get it:
+	// the durable subagent runtime only provides an allowlisted tool surface.
+	bundleNotes = "notes"
 )
 
 const bundleRemoteWorkspace = "remote_workspace"
@@ -301,6 +306,14 @@ func (a *Agent) registerToolsWith(handler *tools.ToolHandler) {
 	})
 
 	a.registerToolTo(handler, tools.NewMemoryTool(a.memoryToolWriter()), tools.ToolMeta{AlwaysActive: true})
+	if a.notesMgr != nil {
+		// Not AlwaysActive and not DefaultActive: the notes bundle is opt-in, so a
+		// session only gains note access through tool_exchange or a template.
+		a.registerToolTo(handler, tools.NewNoteTool(a.notesMgr), tools.ToolMeta{
+			Bundle:  bundleNotes,
+			Summary: "read and write the user's Markdown notes, shared with the Notes workbench",
+		})
+	}
 	if a.workContextTool != nil {
 		a.registerToolTo(handler, a.workContextTool, tools.ToolMeta{Bundle: bundleWorkContext, DefaultActive: true, Summary: "current desktop work state and evidence-backed memory"})
 	}

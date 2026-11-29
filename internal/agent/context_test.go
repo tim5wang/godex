@@ -1120,7 +1120,7 @@ func TestBuildContextIncludesToolAvailabilityPrompt(t *testing.T) {
 		"Use tool_exchange to enable named bundles, query unfamiliar capabilities, or disable unused bundles.",
 		"Shell is allowed only after a reported fetch failure with a fallback_hint explicitly requiring it",
 		"- Active bundles: always_on [template-pinned], core_code, lsp, mcp, planning, web",
-		"- Available bundles: background, delivery, desktop, external_agents, packages, subagent, task_board, team",
+		"- Available bundles: background, delivery, desktop, external_agents, notes, packages, subagent, task_board, team",
 	} {
 		if strings.Contains(build.System, want) {
 			t.Fatalf("did not expect tool availability prompt %q in system prompt, got %q", want, build.System)

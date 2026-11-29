@@ -3,6 +3,7 @@ package servicecontrol
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,6 +29,30 @@ func (pprofTestCommandRunner) Run(_ context.Context, _ string, args ...string) (
 }
 
 func (pprofTestCommandRunner) Start(context.Context, string, ...string) error {
+	return nil
+}
+
+type stopTestCommandRunner struct {
+	active bool
+}
+
+func (r *stopTestCommandRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
+	for _, arg := range args {
+		if arg == "bootout" {
+			r.active = false
+			return nil, nil
+		}
+		if arg == "print" || arg == "is-active" || strings.EqualFold(arg, "query") {
+			if r.active {
+				return []byte("active"), nil
+			}
+			return nil, errors.New("not running")
+		}
+	}
+	return nil, nil
+}
+
+func (*stopTestCommandRunner) Start(context.Context, string, ...string) error {
 	return nil
 }
 
@@ -121,6 +146,20 @@ func TestSaveAndLoadPprofAddr(t *testing.T) {
 	}
 	if addr != "" {
 		t.Fatalf("expected pprof to be disabled, got %q", addr)
+	}
+}
+
+func TestStopReturnsStoppedStateAfterBootout(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launchd stop semantics")
+	}
+	controller := &Controller{runner: &stopTestCommandRunner{active: true}}
+	status, err := controller.Stop(context.Background(), testInstallOptions(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Running || status.Detail != "stopped" {
+		t.Fatalf("Stop returned a stale running state: %+v", status)
 	}
 }
 

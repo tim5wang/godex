@@ -230,7 +230,7 @@ type DesktopAccessibilityResult struct {
 // element tree as tab-separated lines: role, title, value, left, top, width,
 // height, enabled. Requires accessibility permission for the host process.
 func macAccessibilityScript() string {
-	return `
+	return `using terms from application "System Events"
 on dumpElement(el, depth, out)
 	if depth > 5 then return
 	set lineParts to {}
@@ -292,7 +292,8 @@ on run
 		my dumpElement(rootEl, 0, output)
 	end tell
 	return procName & linefeed & output
-end run`
+end run
+end using terms from`
 }
 
 // parseMacAccessibilityLines converts the tab-separated dump into structured

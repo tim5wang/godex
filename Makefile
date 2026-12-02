@@ -97,6 +97,12 @@ VOICE_ASR_MODEL ?= asr/zipformer-small-zh-en
 dev-voice:
 	VOICE_ENGINE_DIR="$(VOICE_ENGINE_DIR)" VOICE_ENGINE_ADDR="$(VOICE_ENGINE_ADDR)" VOICE_ASR_MODEL="$(VOICE_ASR_MODEL)" PPROF_ADDR="$(PPROF_ADDR)" bash scripts/dev_voice.sh
 
+restart-service: web
+	go build -trimpath -ldflags "$(LDFLAGS)" -o $(APP).new ./cmd/godex \
+		&& mv $(APP).new $(APP) \
+		&& (./$(APP) service install --addr $(DEV_ADDR) \
+			&& (./$(APP) service stop 2>/dev/null || true) \
+			&& sleep 10 && ./$(APP) service start $(PPROF_FLAG))
 # ── Release targets ────────────────────────────────────────────────
 
 ## build-linux: Full build for Linux amd64

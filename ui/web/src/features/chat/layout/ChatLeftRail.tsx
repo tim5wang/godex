@@ -2,7 +2,7 @@ import { CodeOutlined } from "@ant-design/icons";
 import { Button, Segmented, Tooltip } from "antd";
 import { useI18n } from "../../../i18n";
 import { APIError, getSnapshot, openSession } from "../../../lib/api";
-import { buildChatRouteForSession } from "../../../lib/chatRoutes";
+import { buildChatRouteForSession, sessionOpenQueryKey } from "../../../lib/chatRoutes";
 import { useSettingsStore } from "../../../store/settings";
 import { SessionsRail } from "./SessionsRail";
 import { WorkDesktopRail } from "../../workdesktop/WorkDesktopRail";
@@ -98,18 +98,20 @@ export function ChatLeftRail({ controller }: { controller: ChatPageController })
             // open POST reads session files from disk, multi-second) happens on
             // hover instead of after navigation. Fire-and-forget: a failed prefetch
             // is harmless — the real click path retries.
+            //
+            // The locator is passed VERBATIM, and that is load-bearing. The backend derives
+            // the session id from channel+key+user_id+project_dir, so a lossy copy warms a
+            // DIFFERENT session than the click opens — and, because the open query is then
+            // served from this warm cache, the click "opened" a session that had just been
+            // CREATED for the wrong directory (a fresh "New chat" in the default one) instead
+            // of the conversation that was clicked. An earlier revision rebuilt the metadata
+            // from URL-style names (workspace_dir/skills); the backend reads project_dir and
+            // requested_skills, so those keys were silently ignored.
             const locator = session.locator;
-            const meta = locator.metadata ?? {};
-            const query: Record<string, string> = {};
-            if (locator.user_id) query.user_id = locator.user_id;
-            if (meta.project_dir) query.workspace_dir = meta.project_dir;
-            if (meta.mode) query.mode = meta.mode;
-            if (meta.template) query.template = meta.template;
-            if (meta.requested_skills) query.skills = meta.requested_skills;
             const warm = async () => {
               const opened = await controller.queryClient.fetchQuery({
-                queryKey: ["session-open", controller.token, locator.channel || "web", locator.key, locator.user_id],
-                queryFn: () => openSession(controller.token || null, { channel: locator.channel || "web", key: locator.key, ...(locator.user_id ? { user_id: locator.user_id } : {}), ...(Object.keys(query).length > 0 ? { metadata: query } : {}) }),
+                queryKey: sessionOpenQueryKey(controller.token, locator),
+                queryFn: () => openSession(controller.token || null, locator),
                 staleTime: 30 * 1000,
               });
               if (opened?.session_id) {

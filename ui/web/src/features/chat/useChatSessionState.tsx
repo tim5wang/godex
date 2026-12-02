@@ -19,7 +19,7 @@ import { streamEvents } from "../../lib/sse";
 import { isLongTaskRefluxMessage, LongTaskRefluxBubble } from "./LongTaskRefluxBubble";
 import { readPersistedRefluxDismissed, writePersistedRefluxDismissed } from "./refluxDismissPersistence";
 import { buildTaskOutcomes } from "./taskCenterOutcome";
-import { locatorMatchesRoute, buildChatRouteForSession } from "../../lib/chatRoutes";
+import { locatorMatchesRoute, buildChatRouteForSession, sessionOpenQueryKey } from "../../lib/chatRoutes";
 import { writeClipboardText } from "../../lib/clipboard";
 import { type ComposerSubmission, Composer, type ComposerHandle } from "../../components/Composer";
 import { VoiceBar } from "../../components/VoiceBar";
@@ -208,7 +208,7 @@ export function useChatSessionState(layout: ChatLayoutState) {
   }, [routeChannel, routeUserId, sessionKey, workspaceDirParam, modeParam, templateParam, skillsParam, execModeParam]);
 
   const openQuery = useQuery({
-    queryKey: ["session-open", token, sessionLocator.channel, sessionLocator.key, sessionLocator.user_id],
+    queryKey: sessionOpenQueryKey(token, sessionLocator),
     enabled: nativeSessionEnabled && !!sessionKey && (!authRequired || !!token),
     queryFn: async () => openSession(token || null, sessionLocator),
     // Session identity resolves once; a short freshness window makes repeated

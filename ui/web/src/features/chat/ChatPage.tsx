@@ -17,7 +17,7 @@ import { streamEvents } from "../../lib/sse";
 import { isLongTaskRefluxMessage, LongTaskRefluxBubble } from "./LongTaskRefluxBubble";
 import { readPersistedRefluxDismissed, writePersistedRefluxDismissed } from "./refluxDismissPersistence";
 import { buildTaskOutcomes } from "./taskCenterOutcome";
-import { locatorMatchesRoute, buildChatRouteForSession } from "../../lib/chatRoutes";
+import { locatorMatchesRoute, buildChatRouteForSession, sessionOpenQueryKey } from "../../lib/chatRoutes";
 import { writeClipboardText } from "../../lib/clipboard";
 import { Composer, type ComposerHandle } from "../../components/Composer";
 import { VoiceBar } from "../../components/VoiceBar";
@@ -254,13 +254,9 @@ export function useChatPageController() {
       const nextSession = deletedActiveSession
         ? sortedSessions.find((session) => session.session_id !== deletedSession.session_id)
         : undefined;
-      const deletedOpenQueryKey = [
-        "session-open",
-        token,
-        deletedSession.locator.channel || "web",
-        deletedSession.locator.key || "",
-        deletedSession.locator.user_id,
-      ];
+      // Must be the SAME key shape the open query uses, or the cancel/remove below hits
+      // nothing and a deleted session stays in cache under a stale identity.
+      const deletedOpenQueryKey = sessionOpenQueryKey(token, deletedSession.locator);
       await queryClient.cancelQueries({ queryKey: deletedOpenQueryKey });
       queryClient.setQueryData<ListedSession[]>(["sessions", token, remoteNodeID], (current) =>
         current?.filter((session) => session.session_id !== deletedSession.session_id) ?? current,

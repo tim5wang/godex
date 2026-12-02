@@ -4,6 +4,33 @@ function encodeSegment(value: string) {
   return encodeURIComponent(value);
 }
 
+/**
+ * sessionOpenQueryKey is the ONE cache key for "which session does this locator resolve to".
+ *
+ * It includes project_dir because project_dir is part of the SESSION IDENTITY, not just a
+ * request parameter: the backend hashes channel+key+user_id+project_dir into the id
+ * (stableSessionID). A key that omits it makes two different sessions (same channel+key in
+ * different directories — real data contains such a pair) share one cache entry, so opening
+ * one serves the other. Every caller must build the key through here; three hand-written
+ * copies of the tuple is exactly how the prefetch path and the open path drifted apart.
+ */
+export function sessionOpenQueryKey(
+  token: string | null,
+  locator: Pick<SessionLocator, "channel" | "key" | "user_id" | "metadata">,
+) {
+  // Trailing slashes are cosmetic to the filesystem but not to a string key; the backend
+  // cleans the path before hashing, so clean it here too or the key would miss its own open.
+  const projectDir = (locator.metadata?.project_dir ?? "").trim().replace(/\/+$/, "");
+  return [
+    "session-open",
+    token,
+    locator.channel?.trim() || "web",
+    locator.key?.trim() || "",
+    locator.user_id?.trim() || "",
+    projectDir,
+  ] as const;
+}
+
 export function buildChatRoute(locator: SessionLocator) {
   const channel = locator.channel?.trim() || "web";
   const key = locator.key?.trim() || "";

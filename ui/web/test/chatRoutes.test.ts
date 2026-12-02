@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildChatRoute, buildChatRouteForSession, locatorMatchesRoute } from "../src/lib/chatRoutes";
+import { buildChatRoute, buildChatRouteForSession, locatorMatchesRoute, sessionOpenQueryKey } from "../src/lib/chatRoutes";
 import type { ListedSession } from "../src/lib/types";
 
 function session(locator: ListedSession["locator"]): ListedSession {
@@ -45,6 +45,53 @@ describe("buildChatRouteForSession", () => {
   it("falls back to the web channel when the locator channel is missing", () => {
     const s = session({ channel: "", key: "new-1" });
     expect(buildChatRouteForSession(s)).toBe("/chat/web/new-1");
+  });
+});
+
+// The open-query cache key is the contract between the hover prefetch and the actual click.
+// Both must resolve the SAME session, or the prefetch warms one session while the click reads
+// its answer as another. project_dir is part of the session IDENTITY (the backend hashes it),
+// so a key without it lets two real sessions share one cache slot — which is how clicking a
+// conversation outside the default directory used to open a brand-new "New chat" instead.
+describe("sessionOpenQueryKey", () => {
+  it("distinguishes two sessions that differ ONLY by project_dir", () => {
+    // This exact pair exists in the session store: same channel and key, two directories.
+    const base = { channel: "web", key: "k-1" };
+    const inTools = sessionOpenQueryKey(null, { ...base, metadata: { project_dir: "/w/tools" } });
+    const inGodex = sessionOpenQueryKey(null, { ...base, metadata: { project_dir: "/w/godex" } });
+    expect(inTools).not.toEqual(inGodex);
+  });
+
+  it("treats a missing project_dir as its own identity, not as a wildcard", () => {
+    const withDir = sessionOpenQueryKey(null, { channel: "web", key: "k-1", metadata: { project_dir: "/w/tools" } });
+    const without = sessionOpenQueryKey(null, { channel: "web", key: "k-1" });
+    // Dropping the directory resolves to a DIFFERENT session server-side (it falls back to
+    // the service directory), so caching them as one entry would serve the wrong session.
+    expect(withDir).not.toEqual(without);
+  });
+
+  it("normalizes a trailing slash so the key matches the id the backend hashes", () => {
+    // The backend cleans the path before hashing; a cosmetic slash must not split the cache.
+    const a = sessionOpenQueryKey(null, { channel: "web", key: "k-1", metadata: { project_dir: "/w/tools/" } });
+    const b = sessionOpenQueryKey(null, { channel: "web", key: "k-1", metadata: { project_dir: "/w/tools" } });
+    expect(a).toEqual(b);
+  });
+
+  it("defaults the channel and trims identity fields", () => {
+    const key = sessionOpenQueryKey(null, { channel: "", key: "  k-1  ", user_id: "  " });
+    expect(key).toContain("web");
+    expect(key).toContain("k-1");
+    // An empty/whitespace user_id must not create a separate cache slot.
+    expect(key).toEqual(sessionOpenQueryKey(null, { channel: "web", key: "k-1" }));
+  });
+
+  it("a lossy locator copy cannot collide with the real one", () => {
+    // The prefetch used to rebuild metadata under URL-style names (workspace_dir), which the
+    // backend ignores — so the warmed session was a different one. Keying through this helper
+    // makes that class of bug visible as a key mismatch instead of a silent wrong session.
+    const real = sessionOpenQueryKey(null, { channel: "web", key: "k-1", metadata: { project_dir: "/w/tools" } });
+    const lossy = sessionOpenQueryKey(null, { channel: "web", key: "k-1", metadata: { workspace_dir: "/w/tools" } });
+    expect(real).not.toEqual(lossy);
   });
 });
 

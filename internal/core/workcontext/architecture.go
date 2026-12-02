@@ -21,9 +21,22 @@ import (
 // read as a unit, and per-node patching would make it possible to save a tree with a
 // dangling parent.
 type Architecture struct {
-	Nodes     []ArchitectureNode `json:"nodes"`
+	Nodes []ArchitectureNode `json:"nodes"`
+	// Edges are the flows between boxes (calls, data, hand-offs). Containment is ParentID;
+	// an edge is what makes the picture a flowchart rather than an outline.
+	Edges     []ArchitectureEdge `json:"edges,omitempty"`
 	Revision  int                `json:"revision"`
 	UpdatedAt string             `json:"updated_at"`
+	// Progress is the work-state overlay (see architecture_progress.go). Read-only here:
+	// it is stored beside the document and never travels through a structural save.
+	Progress *ArchitectureProgress `json:"progress,omitempty"`
+}
+
+// ArchitectureEdge is one directed flow between two declared nodes.
+type ArchitectureEdge struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Label string `json:"label,omitempty"`
 }
 
 // ArchitectureNode is one box on the map.
@@ -48,6 +61,8 @@ const (
 	maxArchitectureDepth = 4
 	maxArchitectureName  = 40
 	maxArchitecturePaths = 12
+	maxArchitectureEdges = 120
+	maxArchitectureLabel = 24
 )
 
 // ValidArchitectureKinds keeps `kind` to a vocabulary the UI can colour: a free-text kind
@@ -75,13 +90,13 @@ type architectureReader interface {
 }
 
 func readArchitecture(ctx context.Context, reader architectureReader, tenantID, ownerID, contextID string) (Architecture, error) {
-	var payload string
+	var payload, progress string
 	var revision int
 	var updatedAt string
 	err := reader.QueryRowContext(ctx, `
-		SELECT payload_json, revision, updated_at FROM wc_architectures
+		SELECT payload_json, revision, updated_at, progress_json FROM wc_architectures
 		WHERE tenant_id=? AND context_id=? AND owner_id=?`, tenantID, contextID, ownerID).
-		Scan(&payload, &revision, &updatedAt)
+		Scan(&payload, &revision, &updatedAt, &progress)
 	if err == sql.ErrNoRows {
 		return Architecture{}, nil
 	}
@@ -94,6 +109,7 @@ func readArchitecture(ctx context.Context, reader architectureReader, tenantID, 
 	}
 	arch.Revision = revision
 	arch.UpdatedAt = updatedAt
+	arch.Progress = decodeArchitectureProgress(progress, arch)
 	return arch, nil
 }
 
@@ -249,7 +265,40 @@ func normalizeArchitecture(arch Architecture) (Architecture, error) {
 			}
 		}
 	}
-	return Architecture{Nodes: nodes}, nil
+	edges, err := normalizeArchitectureEdges(arch.Edges, seen)
+	if err != nil {
+		return Architecture{}, err
+	}
+	return Architecture{Nodes: nodes, Edges: edges}, nil
+}
+
+// normalizeArchitectureEdges keeps only edges that can be drawn: both ends declared, no
+// self-loop. A repeated pair is dropped rather than refused, since it changes nothing.
+func normalizeArchitectureEdges(input []ArchitectureEdge, nodes map[string]struct{}) ([]ArchitectureEdge, error) {
+	if len(input) > maxArchitectureEdges {
+		return nil, fmt.Errorf("%w: architecture has %d edges, at most %d allowed", ErrInvalid, len(input), maxArchitectureEdges)
+	}
+	var edges []ArchitectureEdge
+	seen := make(map[string]struct{}, len(input))
+	for _, edge := range input {
+		from, to, label := strings.TrimSpace(edge.From), strings.TrimSpace(edge.To), strings.TrimSpace(edge.Label)
+		if _, ok := nodes[from]; !ok || from == to {
+			return nil, fmt.Errorf("%w: edge %s->%s must join two different declared nodes", ErrInvalid, from, to)
+		}
+		if _, ok := nodes[to]; !ok {
+			return nil, fmt.Errorf("%w: edge %s->%s names missing node %q", ErrInvalid, from, to, to)
+		}
+		if len([]rune(label)) > maxArchitectureLabel {
+			return nil, fmt.Errorf("%w: edge %s->%s label is longer than %d characters", ErrInvalid, from, to, maxArchitectureLabel)
+		}
+		key := architectureEdgeKey(from, to)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		edges = append(edges, ArchitectureEdge{From: from, To: to, Label: label})
+	}
+	return edges, nil
 }
 
 func findArchitectureNode(nodes []ArchitectureNode, id string) (ArchitectureNode, bool) {

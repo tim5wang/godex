@@ -839,16 +839,51 @@ func (l *Ledger) MoveCard(id string, ifVersion int, to, actor string) (Card, err
 		// so a reviewer/PJM can adjudicate before acceptance. No conflict clears
 		// any stale report.
 		if to == StatusInReview {
-			report := checkPathConflictsAgainst(*card, l.activeCardsLocked())
-			if report.HasConflicts() {
-				cp := report
-				card.MergeReport = &cp
-			} else {
-				card.MergeReport = nil
-			}
+			l.attachReviewMergeReport(card)
 		}
 		return nil
 	})
+}
+
+func (l *Ledger) attachReviewMergeReport(card *Card) {
+	report := checkPathConflictsAgainst(*card, l.activeCardsLocked())
+	card.MergeReport = nil
+	if report.HasConflicts() {
+		card.MergeReport = &report
+	}
+}
+
+// SubmitEmployeeDelivery records the exact final receipt and opens human review
+// in the same ledger update. The caller checked the acceptance evidence at version.
+func (l *Ledger) SubmitEmployeeDelivery(cardID string, version int, executionID, turnID, deliveryID string) (Card, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	current, err := l.findCardLocked(cardID)
+	if err != nil || current.Deleted {
+		return Card{}, ErrCardNotFound
+	}
+	previous := *current
+	card, err := l.mutateCard(cardID, version, "taskboard", func(card *Card) error {
+		index := len(card.Executions) - 1
+		if index < 0 || card.Blocked || card.Status != StatusInProgress || deliveryID == "" {
+			return ErrInvalidTransition
+		}
+		ex := card.Executions[index]
+		if ex.ID != executionID || ex.Status != ExecutionRunning || ex.Host == nil ||
+			ex.Host.EmployeeRunID == "" || ex.Host.TurnID != turnID {
+			return ErrInvalidTransition
+		}
+		card.Executions = slices.Clone(card.Executions)
+		card.Executions[index].DeliveryID = deliveryID
+		card.Status, card.Holder = StatusInReview, ""
+		closeRunningExecutions(card, ExecutionCompleted, "submitted for human review")
+		l.attachReviewMergeReport(card)
+		return nil
+	})
+	if err != nil {
+		*current = previous
+	}
+	return card, err
 }
 
 // CompleteCard is the human-only acceptance gate: in_review -> done. When the

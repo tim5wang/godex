@@ -709,103 +709,7 @@
 .wd-accept-done { color: var(--godex-success, #52c41a); }
 .wd-accept-todo { color: var(--godex-muted); }
 
-/* ---------------------------------------------------------------------------
-   Architecture blueprint (BlueprintView)
-
-   The map that replaced the overview's opening wall of text. Node colours are NOT
-   redefined here: fills/strokes come from the shared .pele-node.gx-* rules, so a
-   state means the same colour on this map as on the longtask workflow diagram.
-   What is local is the viewport, which owns zoom/pan and therefore needs pele to
-   emit natural-size SVG (responsive: false) instead of shrinking to fit.
-   --------------------------------------------------------------------------- */
-.wd-blueprint-card .ant-card-body { padding-top: 8px; }
-.wd-blueprint { display: flex; flex-direction: column; gap: 8px; }
-.wd-blueprint-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-/* Legend chips double as focus controls: the count is the same number the stream
-   node shows, so the two cannot disagree. */
-.wd-blueprint-hint { font-size: 12px; }
-.wd-blueprint-scale { font-size: 12px; color: var(--godex-muted); min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; }
-
-/* The viewport clips the transformed canvas and owns the pointer gestures.
-   touch-action: none is required, or a drag scrolls the dock instead of panning. */
-.wd-blueprint-viewport {
-  position: relative;
-  overflow: hidden;
-  height: 320px;
-  border: 1px solid var(--godex-border);
-  border-radius: 8px;
-  background: var(--godex-panel);
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
-}
-.wd-blueprint-dragging { cursor: grabbing; }
-/* transform-origin at the top-left so translate/scale maps directly onto viewport
-   pixel coordinates — the zoom-at-cursor maths assumes exactly that. */
-.wd-blueprint-canvas { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
-.wd-blueprint-canvas svg { display: block; }
-.wd-blueprint-loading {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-/* Focusing one kind dims the rest instead of hiding it: the shape of the map must not
-   change when attention narrows, or the context being read is lost. */
-.wd-blueprint-canvas g.pele-node.bp-dimmed { opacity: 0.25; }
-.wd-blueprint-canvas g.pele-node { cursor: pointer; transition: opacity 120ms ease; }
-
-/* The click-through panel: what is happening inside ONE module. This is the half that
-   ties architecture to work — the map says WHERE, this says WHO and WHAT — so it sits
-   under the map rather than inside it, and the canvas never has to grow more text. */
-.wd-blueprint-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--godex-border);
-  border-radius: 8px;
-  background: var(--godex-panel-muted);
-}
-.wd-blueprint-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.wd-blueprint-panel-section { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.wd-blueprint-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
-.wd-blueprint-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-width: 0;
-  padding: 3px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-.wd-blueprint-item:hover { background: var(--godex-panel); color: var(--godex-accent); }
-.wd-blueprint-item-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wd-blueprint-item-state { flex: none; color: var(--godex-muted); font-size: 11px; }
-.wd-blueprint-item-icon { flex: none; color: var(--godex-muted); }
-/* A dot plus its word, never colour alone: the state has to survive monochrome and a
-   screen reader, and the word is already next to it in the list row. */
-.wd-blueprint-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--godex-muted); }
-.wd-blueprint-gx-running { background: #2563eb; }
-.wd-blueprint-gx-blocked { background: #d48806; }
-.wd-blueprint-gx-completed { background: #43a015; }
-.wd-blueprint-gx-failed { background: #f44a4c; }
-.wd-blueprint-gx-pending { background: #7f7f7f; }
+/* The blueprint's own styles live in blueprint.css, next to the component that draws it. */
 
 /* ---------------------------------------------------------------------------
    Architecture editor (ArchitectureEditorModal)
@@ -819,3 +723,36 @@
 .wd-arch-issues { margin-bottom: 12px; }
 .wd-arch-issue-list { margin: 0; padding-left: 18px; max-height: 120px; overflow: auto; }
 .wd-arch-depth { font-size: 11px; white-space: nowrap; }
+
+/* ---------------------------------------------------------------------------
+   The "now" block (OverviewPanel): summary, then next / blocked / unconfirmed as
+   labelled rows. A label column on the left makes the three scannable without a
+   card title each, which is what turned the old overview into a column of boxes.
+   --------------------------------------------------------------------------- */
+.wd-now {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--godex-border);
+  border-left: 3px solid var(--godex-accent);
+  border-radius: 8px;
+  background: var(--godex-panel);
+  min-width: 0;
+}
+.wd-now-summary { font-weight: 500; }
+/* Every value fills its column and its pencil sits at the right edge: with inline-flex the
+   pencil landed wherever the text happened to end, one ragged position per row. */
+.wd-now .wd-inline { display: flex; align-items: flex-start; width: 100%; }
+.wd-now .wd-inline-static { flex: 1; min-width: 0; }
+.wd-now .wd-inline-icon { flex: none; opacity: 0; }
+.wd-now-row:hover .wd-inline-icon, .wd-now-summary:hover .wd-inline-icon, .wd-now .wd-inline-icon:focus-visible { opacity: 0.7; }
+.wd-now-rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 12px; row-gap: 6px; padding-top: 8px; border-top: 1px solid var(--godex-border); }
+.wd-now-row { display: contents; }
+.wd-now-label { color: var(--godex-muted); font-size: 12px; line-height: 1.6; padding-top: 1px; white-space: nowrap; }
+.wd-now-row[data-tone="danger"] .wd-now-label { color: #cf1322; font-weight: 600; }
+.wd-now-row[data-tone="warn"] .wd-now-label { color: #ad4e00; font-weight: 600; }
+.wd-now-value { min-width: 0; }
+.wd-now-value .wd-inline-list { margin: 0; padding-left: 18px; }
+.wd-now-stamp { align-self: flex-end; font-size: 11px; }
+.wd-lifecycle { justify-content: flex-end; opacity: 0.75; }

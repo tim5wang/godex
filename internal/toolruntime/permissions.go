@@ -1527,7 +1527,11 @@ func inferPermissionMutation(toolName string, input map[string]interface{}) bool
 		}
 	case "desktop":
 		switch strings.ToLower(strings.TrimSpace(asString(input["action"]))) {
-		case "screenshot", "click", "type_text", "key", "clipboard_set":
+		case "screenshot", "click", "drag", "click_element", "click_text", "type_text", "key",
+			"scroll", "activate_window", "clipboard_set":
+			// click_text/activate_window/scroll were missing here before: they
+			// touch the user's session exactly as much as a plain click, so they
+			// belong behind the same approval gate.
 			return true
 		}
 	case "cron":

@@ -127,12 +127,14 @@ type HostRef struct {
 	SessionID string `json:"session_id"`
 	TurnID    string `json:"turn_id,omitempty"`
 	// DesktopLinkID identifies the worker grant issued at dispatch.
-	DesktopLinkID    string `json:"desktop_link_id,omitempty"`
-	TemplateRevision string `json:"template_revision,omitempty"`
-	Channel          string `json:"channel,omitempty"`
-	Key              string `json:"key,omitempty"`
-	UserID           string `json:"user_id,omitempty"`
-	ProjectDir       string `json:"project_dir,omitempty"`
+	DesktopLinkID      string `json:"desktop_link_id,omitempty"`
+	TemplateRevision   string `json:"template_revision,omitempty"`
+	EmployeeRunID      string `json:"employee_run_id,omitempty"`
+	EmployeeScopeCheck bool   `json:"employee_scope_check,omitempty"`
+	Channel            string `json:"channel,omitempty"`
+	Key                string `json:"key,omitempty"`
+	UserID             string `json:"user_id,omitempty"`
+	ProjectDir         string `json:"project_dir,omitempty"`
 }
 
 // Execution records one isolated session run of the task.

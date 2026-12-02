@@ -33,6 +33,40 @@ func registerWorkEmployeeRoutes(handle func(string, workContextRoute), service *
 		return service.SetWorkEmployeeEnabled(r.Context(), scope, r.PathValue("id"), *input.Enabled)
 	})
 	handle("POST "+path+"/runs", func(r *http.Request, _ *workcontext.Store, scope workcontext.Scope) (any, error) {
-		return service.TriggerWorkEmployee(r.Context(), scope, r.PathValue("id"), r.Header.Get("Idempotency-Key"))
+		var input struct {
+			Input *string `json:"input"`
+		}
+		if err := decodeJSONAllowEmpty(r, &input); err != nil {
+			return nil, invalidJSON(err)
+		}
+		return service.StartWorkEmployee(r.Context(), scope, r.PathValue("id"), r.Header.Get("Idempotency-Key"), input.Input)
+	})
+	handle("POST "+path+"/runs/{run}/answer", func(r *http.Request, _ *workcontext.Store, scope workcontext.Scope) (any, error) {
+		var input struct {
+			TurnID string `json:"turn_id"`
+			Answer string `json:"answer"`
+		}
+		if err := decodeJSON(r, &input); err != nil {
+			return nil, invalidJSON(err)
+		}
+		err := service.ReplyToEmployeeDelivery(r.Context(), scope, r.PathValue("id"), r.PathValue("run"), input.TurnID, input.Answer)
+		return map[string]bool{"ok": err == nil}, err
+	})
+	handle("GET "+path+"/runs/{run}/delivery", func(r *http.Request, _ *workcontext.Store, scope workcontext.Scope) (any, error) {
+		return service.EmployeeDeliveryReview(r.Context(), scope, r.PathValue("id"), r.PathValue("run"))
+	})
+	handle("POST "+path+"/runs/{run}/accept", func(r *http.Request, _ *workcontext.Store, scope workcontext.Scope) (any, error) {
+		err := service.AcceptEmployeeDelivery(r.Context(), scope, r.PathValue("id"), r.PathValue("run"))
+		return map[string]bool{"ok": err == nil}, err
+	})
+	handle("PUT "+path+"/runs/{run}/learning", func(r *http.Request, _ *workcontext.Store, scope workcontext.Scope) (any, error) {
+		var input struct {
+			Preference *string `json:"preference"`
+			Procedure  *string `json:"procedure"`
+		}
+		if err := decodeJSON(r, &input); err != nil {
+			return nil, invalidJSON(err)
+		}
+		return service.SaveEmployeeDeliveryLearning(r.Context(), scope, r.PathValue("id"), r.PathValue("run"), input.Preference, input.Procedure)
 	})
 }

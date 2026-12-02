@@ -241,6 +241,10 @@ func architectureDraftSchema() map[string]any {
 					"paths": map[string]any{"type": "array", "items": text},
 				},
 			}},
+			"edges": map[string]any{"type": "array", "description": "Directed flows between node ids (calls, data, hand-offs), as the real system works. Containment is parent_id, not an edge.", "items": map[string]any{
+				"type": "object", "required": []string{"from", "to"},
+				"properties": map[string]any{"from": text, "to": text, "label": text},
+			}},
 		},
 	}
 }

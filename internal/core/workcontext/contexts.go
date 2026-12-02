@@ -170,7 +170,9 @@ func (s *Store) PromptState(ctx context.Context, scope Scope, id string) (Detail
 	if err != nil {
 		return Detail{}, err
 	}
-	return Detail{Context: item, Resources: resources}, nil
+	// The blueprint rides along so the agent sees structure and state without a tool round.
+	arch, err := readArchitecture(ctx, s.db, tenant, owner, id)
+	return Detail{Context: item, Resources: resources, Architecture: arch}, err
 }
 
 // Patch applies a partial update guarded by optimistic concurrency.

@@ -408,10 +408,11 @@ func (s *Service) recoverInterruptedTurn(session *sessionState, now time.Time) e
 		Timestamp: now,
 		Payload:   events.TurnPayload{Status: "interrupted"},
 	})
+	boundEmployee := worker != nil && worker.run.Host.EmployeeRunID != ""
 	autoResume := !session.isTaskStepSession() && s.cfg != nil && s.cfg.Runtime.Recovery.AutoResumeInterruptedTurns &&
-		!session.hasQueuedRecoveryFor(turnID) && worker == nil
+		!session.hasQueuedRecoveryFor(turnID) && (worker == nil || boundEmployee)
 	if autoResume {
-		if state, scoped := session.scheduleCapabilityResume(turnID); scoped {
+		if state, scoped := session.scheduleExactTurnResume(turnID, boundEmployee); scoped {
 			if state == automaticResumeAttempted {
 				s.warnAutomaticResumeExhausted(session, turnID, now)
 			}

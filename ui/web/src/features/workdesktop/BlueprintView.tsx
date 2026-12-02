@@ -1,446 +1,273 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Empty, Space, Spin, Tag, Tooltip, Typography } from "antd";
-import { CompressOutlined, MinusOutlined, PlusOutlined, ReloadOutlined, ThunderboltOutlined } from "@ant-design/icons";
-import { renderMermaidToSvg } from "../../lib/peleRender";
-import { architectureFromDerived, buildArchitecture, nextDiagramId, type ArchGraph } from "./blueprintModel";
-import type { WorkArchitecture, WorkDelegation, WorkSessionLink } from "../../lib/apiWorkContext";
+import { useMemo, useState } from "react";
+import { Button, Input, Modal, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { ApartmentOutlined, CloseOutlined, EditOutlined, FullscreenOutlined, RobotOutlined, SwapOutlined, SyncOutlined } from "@ant-design/icons";
+import { BlueprintCanvas } from "./BlueprintCanvas";
+import { BP_STATUS_CLASS, BP_STATUS_ORDER, buildBlueprint, type Blueprint, type BpNode, type BpStatus } from "./blueprintModel";
+import type { WorkArchitecture, WorkDelegation, WorkProgressStatus, WorkProgressUpdate, WorkSessionLink } from "../../lib/apiWorkContext";
 
 /**
- * BlueprintView draws the project's ARCHITECTURE, with the work layered on top.
+ * BlueprintView is the desktop's progress display: the project's real architecture as a
+ * flowchart, with the state of the work painted on its boxes and arrows.
  *
- * The earlier version drew the delegation list as a graph (stream → cards → modules).
- * That was a task breakdown in a diagram's clothes: it changed shape every time the
- * backlog moved, and it never answered "what is this project made of". This version
- * draws the module skeleton always, colours it by the work underneath, and reveals
- * per-module detail only when a module is clicked. The map therefore stays recognisable
- * while the work it carries changes — which is the point of putting architecture first.
+ * Reading order, top to bottom, is deliberately "least text first":
+ *   1. one progress line (bar + counts) — how far along, in a glance
+ *   2. the map — where the work is
+ *   3. the live rows — what is being done or what is stuck, one line each
+ *   4. the panel, only for a box that was clicked — everything else about it
  *
- * Zoom/pan is hand-rolled: pele-interactive exposes highlight/pulse/edge-flow but no
- * zoom or pan at all (its README says "No dragging"), so it cannot serve this. The repo
- * already had a pure render helper (peleRender), so the view keeps that and owns the
- * viewport transform: scale plus tx/ty, wheel zooms around the CURSOR so the pixel under
- * the pointer stays put, drag pans with pointer capture, and buttons cover the
- * trackpad-less case. Every control writes the same three numbers, so "reset" can never
- * disagree with where the picture actually is.
+ * The agent keeps the state true (work_context blueprint_progress); the owner can correct a
+ * box by hand in the panel. Structure is edited elsewhere and reviewed, state is not.
  */
 
-const MIN_SCALE = 0.3;
-const MAX_SCALE = 3;
-const ZOOM_STEP = 1.2;
+type Tr = (key: string, vars?: Record<string, string | number>) => string;
 
-interface Transform {
-  scale: number;
-  tx: number;
-  ty: number;
-}
+const MARKABLE: ReadonlyArray<WorkProgressStatus> = ["planned", "active", "blocked", "done"];
+const GLYPH: Record<BpStatus, string> = { done: "✓", active: "●", review: "◐", blocked: "!", planned: "○", none: "·" };
+/** Who is waiting decides the order: stuck first, then waiting on the owner, then running. */
+const LIVE_RANK: Record<BpStatus, number> = { blocked: 0, review: 1, active: 2, planned: 3, done: 4, none: 5 };
 
-const INITIAL_TRANSFORM: Transform = { scale: 1, tx: 0, ty: 0 };
-
-/**
- * isDescendantOf walks the EXPLICIT parent chain.
- *
- * A prefix test (`path.startsWith(selected + "/")`) works for derived paths, where a child is
- * literally a longer directory path — but a declared child's key is an authored id (`plugins`)
- * whose parent key is a different authored id (`core`). Under the prefix test the declared tree
- * therefore looked flat: selecting a parent dimmed its own children. Walking `parentPath` is
- * the one rule that holds in both modes, and the cycle guard keeps a malformed document from
- * hanging the render.
- */
-function isDescendantOf(
-  node: { path: string; parentPath: string },
-  ancestorPath: string,
-  all: ReadonlyArray<{ path: string; parentPath: string }>,
-): boolean {
-  const byPath = new Map(all.map((item) => [item.path, item]));
-  let cursor = node.parentPath;
-  const seen = new Set<string>();
-  while (cursor) {
-    if (cursor === ancestorPath) return true;
-    if (seen.has(cursor)) return false;
-    seen.add(cursor);
-    cursor = byPath.get(cursor)?.parentPath ?? "";
-  }
-  return false;
-}
-
-function clampScale(value: number): number {
-  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, value));
-}
-
-export function BlueprintView(props: {
-  streamTitle: string;
+export interface BlueprintViewProps {
+  architecture?: WorkArchitecture | null;
   delegations: WorkDelegation[];
   sessions: WorkSessionLink[];
-  nextActions: string[];
-  /**
-   * The DECLARED architecture, when the stream has one. Passed straight through: the model
-   * prefers it over deriving a skeleton, so the frame stays put as the work changes.
-   */
-  architecture?: WorkArchitecture | null;
-  /**
-   * Freeze the derived skeleton into a declared document.
-   *
-   * The derived map is a guess from today's work; this is the only way a user can get from
-   * that guess to an authored frame without hand-writing JSON. Without it the declarative
-   * path would exist but be unreachable, and the picture would keep reshuffling.
-   */
-  onDeclare?: (nodes: WorkArchitecture["nodes"]) => void;
-  /**
-   * Open the tree editor.
-   *
-   * Kept apart from `onDeclare`: freezing is a one-click conversion of what is already on
-   * screen, while editing is a whole-document form. Conflating them would drag a table into
-   * the map's own state.
-   */
+  readOnly: boolean;
+  /** Marks state on a box. Absent means the viewer cannot change it. */
+  onMark?: (updates: WorkProgressUpdate[]) => void;
+  /** Sends a request to the desktop's main conversation. Absent when there is none. */
+  onAskAgent?: (kind: "draw" | "sync") => void;
+  asking?: boolean;
+  /** A draft is drawn right below, so "no blueprint yet" would contradict the picture. */
+  hasPendingDraft?: boolean;
   onEdit?: () => void;
-  onOpenCard?: (cardId: string) => void;
+  onOpenTasks?: () => void;
   onOpenSession?: (sessionId: string) => void;
-  tr: (key: string, vars?: Record<string, string | number>) => string;
+  tr: Tr;
   trLabel: (prefix: string, value: string) => string;
-}) {
-  const { streamTitle, delegations, sessions, nextActions, architecture, onDeclare, onEdit, onOpenCard, onOpenSession, tr, trLabel } = props;
+}
 
-  const graph: ArchGraph = useMemo(
-    () => buildArchitecture({ streamTitle, delegations, sessions, nextActions, architecture }),
-    [streamTitle, delegations, sessions, nextActions, architecture],
+export function BlueprintView(props: BlueprintViewProps) {
+  const { architecture, delegations, sessions, readOnly, onAskAgent, asking, onEdit, tr } = props;
+  const [direction, setDirection] = useState<"TB" | "LR">("TB");
+  const [expanded, setExpanded] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const blueprint = useMemo(
+    () => buildBlueprint({ architecture, delegations, sessions, direction }),
+    [architecture, delegations, sessions, direction],
   );
 
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLDivElement | null>(null);
-  const [svg, setSvg] = useState<string | null>(null);
-  const [svgSize, setSvgSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
-  const [error, setError] = useState<string | null>(null);
-  const [transform, setTransform] = useState<Transform>(INITIAL_TRANSFORM);
-  // The box whose work is expanded below the map. `null` means "nothing picked"; `""` is
-  // the ROOT node's path, which is a real selection. The two must stay distinct — using
-  // "" for both made the root unclickable (selecting it looked identical to not selecting).
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  // Kept so a failed re-render does not blank a picture the user was reading.
-  const lastGoodSource = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (graph.empty || !graph.source) return;
-    let cancelled = false;
-    setError(null);
-    (async () => {
-      try {
-        const rendered = await renderMermaidToSvg(graph.source, {
-          idPrefix: nextDiagramId(),
-          // Natural size on purpose: the viewport owns scaling, so Pele must not also
-          // squeeze the SVG to the container — two scalers fight and labels blur.
-          responsive: false,
-        });
-        if (cancelled) return;
-        setSvg(rendered.svg);
-        setSvgSize({ width: rendered.width, height: rendered.height });
-        lastGoodSource.current = graph.source;
-      } catch (err) {
-        if (cancelled) return;
-        if (lastGoodSource.current === null) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [graph.source, graph.empty]);
-
-  // A new architecture means the old zoom may point at nothing, so the transform resets.
-  //
-  // Keyed on `graph.source` (a string) and NOT on `graph.nodes`: the parent re-creates its
-  // arrays on every render, so the memo produces a fresh nodes array each time, and a
-  // dependency on it fired this effect on every render — which reset the selection the
-  // instant a user picked a module, making the map look completely unclickable. A
-  // vanished selection is handled at render time instead (selectedNode simply resolves to
-  // undefined and the panel hides), which needs no effect at all.
-  useEffect(() => {
-    setTransform(INITIAL_TRANSFORM);
-  }, [graph.source]);
-
-  const fitWidth = useCallback(() => {
-    const viewport = viewportRef.current;
-    if (!viewport || !svgSize.width) return;
-    const available = viewport.clientWidth - 24;
-    if (available <= 0) return;
-    setTransform({ scale: clampScale(available / svgSize.width), tx: 0, ty: 0 });
-  }, [svgSize.width]);
-
-  const zoomAt = useCallback((nextScaleRaw: number, originX: number, originY: number) => {
-    setTransform((prev) => {
-      const nextScale = clampScale(nextScaleRaw);
-      const ratio = nextScale / prev.scale;
-      return {
-        scale: nextScale,
-        tx: originX - (originX - prev.tx) * ratio,
-        ty: originY - (originY - prev.ty) * ratio,
-      };
-    });
-  }, []);
-
-  const zoomBy = useCallback((factor: number) => {
-    const viewport = viewportRef.current;
-    zoomAt(
-      transform.scale * factor,
-      (viewport?.clientWidth ?? 0) / 2,
-      (viewport?.clientHeight ?? 0) / 2,
+  if (blueprint.empty && props.hasPendingDraft) return null;
+  if (blueprint.empty) {
+    return (
+      <div className="wd-bp wd-bp-empty" data-testid="wd-blueprint-empty">
+        <Typography.Text strong>{tr("blueprintEmptyTitle")}</Typography.Text>
+        <Typography.Text type="secondary">{tr("blueprintEmpty")}</Typography.Text>
+        <Space size={8} wrap>
+          {onAskAgent ? (
+            <Button type="primary" size="small" icon={<RobotOutlined aria-hidden="true" />} loading={asking} disabled={readOnly} data-testid="wd-blueprint-draw" onClick={() => onAskAgent("draw")}>
+              {tr("blueprintAskDraw")}
+            </Button>
+          ) : null}
+          {onEdit ? <Button size="small" disabled={readOnly} data-testid="wd-blueprint-edit" onClick={onEdit}>{tr("blueprintEditManual")}</Button> : null}
+        </Space>
+      </div>
     );
-  }, [transform.scale, zoomAt]);
-
-  // Wheel is bound manually because React's onWheel is passive: preventDefault there does
-  // nothing, and the panel would scroll the dock instead of zooming the map.
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport) return undefined;
-    const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey && Math.abs(event.deltaY) < 2) return;
-      event.preventDefault();
-      const rect = viewport.getBoundingClientRect();
-      const factor = event.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
-      setTransform((prev) => {
-        const nextScale = clampScale(prev.scale * factor);
-        const ratio = nextScale / prev.scale;
-        const originX = event.clientX - rect.left;
-        const originY = event.clientY - rect.top;
-        return {
-          scale: nextScale,
-          tx: originX - (originX - prev.tx) * ratio,
-          ty: originY - (originY - prev.ty) * ratio,
-        };
-      });
-    };
-    viewport.addEventListener("wheel", onWheel, { passive: false });
-    return () => viewport.removeEventListener("wheel", onWheel);
-  }, []);
-
-  // Drag to pan. Pointer capture keeps the drag alive when the cursor leaves the box,
-  // which is the difference between a usable pan and one that stops at the edge.
-  const dragRef = useRef<{ x: number; y: number; tx: number; ty: number; id: number } | null>(null);
-  // Whether the pointer travelled far enough to count as a pan. Kept SEPARATE from dragRef
-  // because endDrag nulls dragRef before the click fires, so reading it there always saw
-  // null — which is why every pan also selected whatever node the drag ended over.
-  const pannedRef = useRef(false);
-  // Which node the gesture STARTED on. Resolved at pointerdown on purpose: setPointerCapture
-  // retargets the later click event to the capturing container, so `event.target` inside the
-  // click handler is the viewport, not the node — reading it there made every node
-  // unclickable (the map rendered perfectly and ignored every click).
-  const pressedNodeRef = useRef<string | null>(null);
-  const [dragging, setDragging] = useState(false);
-
-  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    pannedRef.current = false;
-    const pressed = (event.target as Element | null)?.closest?.("g.pele-node");
-    pressedNodeRef.current = pressed?.getAttribute("data-id") ?? null;
-    dragRef.current = { x: event.clientX, y: event.clientY, tx: transform.tx, ty: transform.ty, id: event.pointerId };
-    setDragging(true);
-    event.currentTarget.setPointerCapture(event.pointerId);
-  };
-  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.id !== event.pointerId) return;
-    const dx = event.clientX - drag.x;
-    const dy = event.clientY - drag.y;
-    // 3px tolerance: a click is never pixel-perfect, and tripping on 1px would make
-    // selecting a node feel unreliable.
-    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) pannedRef.current = true;
-    setTransform((prev) => ({ ...prev, tx: drag.tx + dx, ty: drag.ty + dy }));
-  };
-  const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current?.id !== event.pointerId) return;
-    const wasPan = pannedRef.current;
-    const pressedNodeId = pressedNodeRef.current;
-    dragRef.current = null;
-    pressedNodeRef.current = null;
-    setDragging(false);
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    // Selection is decided HERE, not in a click handler.
-    //
-    // Measured: with pointer capture set, the sequence is pointerdown(target=text,
-    // node=m0_0) then pointerup(target=DIV, node=-), and NO click event is delivered — the
-    // down and up land on different elements, so the browser suppresses the click. The
-    // handler never ran, which is why the map rendered perfectly and ignored every click.
-    // Deciding on pointerup from the id captured at pointerdown is immune to that.
-    if (wasPan || !pressedNodeId) return;
-    const node = graph.nodes.find((item) => item.id === pressedNodeId);
-    if (!node) return;
-    // Every box opens its own workload, including the root (the whole project): the panel
-    // below the map is the ONE place detail appears, so the canvas never grows text.
-    setSelectedPath(node.path);
-  };
-
-  // Dimming, not hiding: selecting a module greys out unrelated boxes so the subtree
-  // stands out, but the shape of the map stays put — hiding would lose the context.
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const keep = new Set<string>();
-    if (selectedPath === null) {
-      canvas.querySelectorAll<SVGGElement>("g.pele-node").forEach((group) => group.classList.remove("bp-dimmed"));
-      return;
-    }
-    for (const node of graph.nodes) {
-      // The root is the frame, so it always stays legible.
-      if (node.kind === "root" || node.path === selectedPath || isDescendantOf(node, selectedPath, graph.nodes)) {
-        keep.add(node.id);
-      }
-    }
-    canvas.querySelectorAll<SVGGElement>("g.pele-node").forEach((group) => {
-      const nodeId = group.getAttribute("data-id") ?? "";
-      group.classList.toggle("bp-dimmed", !keep.has(nodeId));
-    });
-  }, [selectedPath, svg, graph.nodes]);
-
-  const workload = selectedPath === null ? undefined : graph.workload[selectedPath];
-  const selectedNode = selectedPath === null ? undefined : graph.nodes.find((node) => node.path === selectedPath);
-
-  if (graph.empty) {
-    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tr("blueprintEmpty")} />;
   }
-  if (error) {
-    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tr("blueprintRenderFailed")} />;
-  }
+
+  const tools = (
+    <Space size={0}>
+      {onAskAgent ? (
+        <Tooltip title={tr("blueprintAskSync")}>
+          <Button size="small" type="text" icon={<SyncOutlined />} aria-label={tr("blueprintAskSync")} loading={asking} disabled={readOnly} data-testid="wd-blueprint-sync" onClick={() => onAskAgent("sync")} />
+        </Tooltip>
+      ) : null}
+      <Tooltip title={tr("blueprintDirection")}>
+        <Button size="small" type="text" icon={<SwapOutlined rotate={direction === "TB" ? 90 : 0} />} aria-label={tr("blueprintDirection")} onClick={() => setDirection((prev) => (prev === "TB" ? "LR" : "TB"))} />
+      </Tooltip>
+      {onEdit ? (
+        <Tooltip title={tr("blueprintEdit")}>
+          <Button size="small" type="text" icon={<EditOutlined />} aria-label={tr("blueprintEdit")} disabled={readOnly} data-testid="wd-blueprint-edit" onClick={onEdit} />
+        </Tooltip>
+      ) : null}
+      {!expanded ? (
+        <Tooltip title={tr("blueprintExpand")}>
+          <Button size="small" type="text" icon={<FullscreenOutlined />} aria-label={tr("blueprintExpand")} data-testid="wd-blueprint-expand" onClick={() => setExpanded(true)} />
+        </Tooltip>
+      ) : null}
+    </Space>
+  );
+
+  const body = (maxHeight: number) => (
+    <BlueprintBody {...props} blueprint={blueprint} maxHeight={maxHeight} tools={tools} selectedId={selectedId} onSelect={setSelectedId} />
+  );
 
   return (
-    <div className="wd-blueprint">
-      <div className="wd-blueprint-toolbar">
-        <Space size={6} wrap>
-          <Typography.Text type="secondary" className="wd-blueprint-hint">{tr("blueprintPickModule")}</Typography.Text>
-          {/* Where the skeleton came from is load-bearing information: a derived map is a
-              picture of today's work, not the structure of the project, and a reader must
-              not mistake one for the other. */}
-          <Typography.Text
-            type="secondary"
-            className="wd-blueprint-origin"
-            data-testid="wd-blueprint-origin"
-            data-origin={graph.origin}
-          >
-            {graph.origin === "declared"
-              ? tr("blueprintDeclaredNotice", { revision: architecture?.revision ?? 1 })
-              : tr("blueprintDerivedNotice")}
-          </Typography.Text>
-          {graph.origin === "derived" && onDeclare ? (
-            <Button
-              size="small"
-              type="link"
-              data-testid="wd-blueprint-declare"
-              onClick={() => onDeclare(architectureFromDerived(graph).nodes)}
-            >
-              {tr("blueprintDeclare")}
-            </Button>
-          ) : null}
-          {/* Editing is offered in BOTH modes: a declared tree needs maintenance as work moves,
-              and a derived map is the starting point most authors will want to correct rather
-              than freeze verbatim. */}
-          {onEdit ? (
-            <Button size="small" type="link" data-testid="wd-blueprint-edit" onClick={onEdit}>
-              {tr("blueprintEdit")}
-            </Button>
-          ) : null}
-        </Space>
-        <Space size={2}>
-          <Tooltip title={tr("blueprintZoomOut")}>
-            <Button size="small" type="text" icon={<MinusOutlined />} aria-label={tr("blueprintZoomOut")} onClick={() => zoomBy(1 / ZOOM_STEP)} />
-          </Tooltip>
-          <span className="wd-blueprint-scale" aria-live="polite">{Math.round(transform.scale * 100)}%</span>
-          <Tooltip title={tr("blueprintZoomIn")}>
-            <Button size="small" type="text" icon={<PlusOutlined />} aria-label={tr("blueprintZoomIn")} onClick={() => zoomBy(ZOOM_STEP)} />
-          </Tooltip>
-          <Tooltip title={tr("blueprintFit")}>
-            <Button size="small" type="text" icon={<CompressOutlined />} aria-label={tr("blueprintFit")} onClick={fitWidth} />
-          </Tooltip>
-          <Tooltip title={tr("blueprintReset")}>
-            <Button size="small" type="text" icon={<ReloadOutlined />} aria-label={tr("blueprintReset")} onClick={() => { setTransform(INITIAL_TRANSFORM); setSelectedPath(null); }} />
-          </Tooltip>
-        </Space>
-      </div>
-      <div
-        ref={viewportRef}
-        className={`wd-blueprint-viewport${dragging ? " wd-blueprint-dragging" : ""}`}
-        data-testid="wd-blueprint-viewport"
-        data-scale={transform.scale.toFixed(2)}
-        data-selected={selectedPath === null ? "none" : selectedPath === "" ? "root" : selectedPath}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
+    <>
+      {/* One instance at a time: the dock copy unmounts while the large one is open, so the
+          two never disagree about zoom or selection. */}
+      {expanded ? null : body(460)}
+      <Modal
+        open={expanded}
+        zIndex={1250}
+        width="min(1500px, 96vw)"
+        title={tr("blueprintTitle")}
+        footer={null}
+        destroyOnHidden
+        onCancel={() => setExpanded(false)}
       >
-        {svg ? (
-          <div
-            ref={canvasRef}
-            className="wd-blueprint-canvas"
-            style={{ transform: `translate(${transform.tx}px, ${transform.ty}px) scale(${transform.scale})` }}
-            // Safe by construction: pele escapes diagram text and filters links/styles,
-            // and every label is our own data passed through mermaidLabel().
-            dangerouslySetInnerHTML={{ __html: svg }}
-          />
-        ) : (
-          <div className="wd-blueprint-loading">
-            <Spin size="small" /> <Typography.Text type="secondary">{tr("blueprintRendering")}</Typography.Text>
-          </div>
-        )}
+        {expanded ? body(Math.max(360, Math.round(window.innerHeight * 0.62))) : null}
+      </Modal>
+    </>
+  );
+}
+
+function BlueprintBody(props: BlueprintViewProps & {
+  blueprint: Blueprint;
+  maxHeight: number;
+  tools: React.ReactNode;
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
+}) {
+  const { blueprint, maxHeight, tools, selectedId, onSelect, tr, trLabel } = props;
+  const selected = selectedId ? blueprint.nodes.find((node) => node.id === selectedId) : undefined;
+  // What is being worked on or stuck, most urgent first. This is the map's caption: the
+  // few lines a reader needs when they will not click anything.
+  const live = blueprint.nodes
+    .filter((node) => !node.group && (node.status === "blocked" || node.status === "review" || node.status === "active"))
+    .sort((a, b) => LIVE_RANK[a.status] - LIVE_RANK[b.status])
+    .slice(0, 4);
+
+  return (
+    <div className="wd-bp" data-testid="wd-blueprint" data-revision={blueprint.revision}>
+      <div className="wd-bp-head">
+        <ProgressLine blueprint={blueprint} tr={tr} trLabel={trLabel} />
+        {tools}
       </div>
+      <BlueprintCanvas
+        blueprint={blueprint}
+        maxHeight={maxHeight}
+        selectedId={selectedId}
+        onSelect={onSelect}
+        labels={{ zoomIn: tr("blueprintZoomIn"), zoomOut: tr("blueprintZoomOut"), fit: tr("blueprintFit"), rendering: tr("blueprintRendering"), failed: tr("blueprintRenderFailed") }}
+      />
+      {selected ? (
+        <NodePanel {...props} node={selected} onClose={() => onSelect(null)} />
+      ) : live.length ? (
+        <ul className="wd-bp-live" data-testid="wd-blueprint-live">
+          {live.map((node) => (
+            <li key={node.id}>
+              <button type="button" className="wd-bp-row" onClick={() => onSelect(node.id)}>
+                <span className={`wd-bp-dot ${BP_STATUS_CLASS[node.status]}`} aria-hidden="true">{GLYPH[node.status]}</span>
+                <span className="wd-bp-row-name">{node.name}</span>
+                <span className="wd-bp-row-note">{node.note || trLabel("blueprintStatus", node.status)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {blueprint.unclaimed.length ? (
+        <button type="button" className="wd-bp-unclaimed" data-testid="wd-blueprint-unclaimed" onClick={props.onOpenTasks}>
+          {tr("blueprintUnclaimed", { count: blueprint.unclaimed.length })}
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
-      {/* The click-through panel: what is happening inside ONE module. This is the part
-          that ties architecture to work — the map says WHERE, this says WHO and WHAT. */}
-      {selectedNode ? (
-        <div className="wd-blueprint-panel" data-testid="wd-blueprint-panel" data-path={selectedPath === "" ? "root" : selectedPath}>
-          <div className="wd-blueprint-panel-head">
-            <Space size={6} align="center">
-              <Tag color={selectedNode.activeCount > 0 ? "processing" : "default"}>{selectedNode.name || tr("blueprintLegendStream")}</Tag>
-              <Typography.Text type="secondary">
-                {tr("blueprintModuleCounts", { tasks: selectedNode.taskCount, active: selectedNode.activeCount })}
-              </Typography.Text>
-            </Space>
-            <Button size="small" type="link" onClick={() => setSelectedPath(null)}>{tr("blueprintBackToAll")}</Button>
-          </div>
+/** A segmented bar plus the counts that are not zero. Nothing else: this line is the summary. */
+function ProgressLine({ blueprint, tr, trLabel }: { blueprint: Blueprint; tr: Tr; trLabel: (prefix: string, value: string) => string }) {
+  const { total, counts, percent } = blueprint.summary;
+  const shown = BP_STATUS_ORDER.filter((status) => status !== "done" && status !== "none" && counts[status] > 0);
+  return (
+    <div className="wd-bp-progress" data-testid="wd-blueprint-progress" data-percent={percent}>
+      {/* The title rides on the summary line: a heading row of its own would be the fifth
+          thing above the picture. */}
+      <span className="wd-bp-title"><ApartmentOutlined aria-hidden="true" /> {tr("blueprintTitle")}</span>
+      <div className="wd-bp-bar" role="img" aria-label={tr("blueprintDoneCount", { done: counts.done, total })}>
+        {BP_STATUS_ORDER.filter((status) => counts[status] > 0).map((status) => (
+          <span key={status} className={BP_STATUS_CLASS[status]} style={{ flexGrow: counts[status] }} />
+        ))}
+      </div>
+      <span className="wd-bp-count">{tr("blueprintDoneCount", { done: counts.done, total })}</span>
+      {shown.map((status) => (
+        <span key={status} className={`wd-bp-chip ${BP_STATUS_CLASS[status]}`}>{GLYPH[status]} {trLabel("blueprintStatus", status)} {counts[status]}</span>
+      ))}
+    </div>
+  );
+}
 
-          <div className="wd-blueprint-panel-section">
-            <div className="wd-muted">{tr("blueprintLegendCard")}</div>
-            {workload?.tasks.length ? (
-              <ul className="wd-blueprint-list">
-                {workload.tasks.map((task) => (
-                  <li key={task.cardId}>
-                    <button
-                      type="button"
-                      className="wd-blueprint-item"
-                      onClick={() => onOpenCard?.(task.cardId)}
-                      title={task.title}
-                    >
-                      <span className={`wd-blueprint-dot wd-blueprint-${task.statusClass}`} aria-hidden="true" />
-                      <span className="wd-blueprint-item-label">{task.title}</span>
-                      <span className="wd-blueprint-item-state">{trLabel("cardStatus", task.status)}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : <Typography.Text type="secondary">{tr("blueprintNoWork")}</Typography.Text>}
-          </div>
+function NodePanel(props: BlueprintViewProps & { node: BpNode; onClose: () => void }) {
+  const { node, readOnly, onMark, onOpenTasks, onOpenSession, onClose, tr, trLabel } = props;
+  const [note, setNote] = useState(node.note);
+  const [noteFor, setNoteFor] = useState(node.id);
+  // Reset the draft when another box is picked; a note typed for one must not land on the next.
+  if (noteFor !== node.id) {
+    setNoteFor(node.id);
+    setNote(node.note);
+  }
+  const canMark = !!onMark && !readOnly;
+  const mark = (status: WorkProgressStatus | "", text = note) => onMark?.([{ node: node.id, status, note: status ? text.trim() : "" }]);
 
-          <div className="wd-blueprint-panel-section">
-            <div className="wd-muted">{tr("blueprintLegendWorker")}</div>
-            {workload?.workers.length ? (
-              <ul className="wd-blueprint-list">
-                {workload.workers.map((worker) => (
-                  <li key={worker.sessionId}>
-                    <button
-                      type="button"
-                      className="wd-blueprint-item"
-                      onClick={() => onOpenSession?.(worker.sessionId)}
-                      title={worker.topic}
-                    >
-                      <span className={`wd-blueprint-dot wd-blueprint-${worker.statusClass}`} aria-hidden="true" />
-                      <span className="wd-blueprint-item-label">{worker.topic}</span>
-                      <ThunderboltOutlined aria-hidden="true" className="wd-blueprint-item-icon" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : <Typography.Text type="secondary">{tr("blueprintNoWorker")}</Typography.Text>}
-          </div>
-        </div>
+  return (
+    <div className="wd-bp-panel" data-testid="wd-blueprint-panel" data-node={node.id}>
+      <div className="wd-bp-panel-head">
+        <span className={`wd-bp-dot ${BP_STATUS_CLASS[node.status]}`} aria-hidden="true">{GLYPH[node.status]}</span>
+        <Typography.Text strong className="wd-bp-panel-name">{node.name}</Typography.Text>
+        <Tag>{trLabel("architectureKind", node.kind)}</Tag>
+        <Select<WorkProgressStatus | "">
+          size="small"
+          className="wd-bp-status"
+          aria-label={tr("blueprintStatusLabel")}
+          data-testid="wd-blueprint-status"
+          disabled={!canMark}
+          value={node.marked ? (node.status as WorkProgressStatus) : ""}
+          onChange={(status) => mark(status)}
+          options={[
+            // "Auto" is the unmarked state, and says what it currently resolves to.
+            { value: "", label: tr("blueprintStatusAuto", { status: trLabel("blueprintStatus", node.marked ? "none" : node.status) }) },
+            ...MARKABLE.map((status) => ({ value: status, label: trLabel("blueprintStatus", status) })),
+          ]}
+        />
+        <Button size="small" type="text" icon={<CloseOutlined />} aria-label={tr("blueprintBackToAll")} onClick={onClose} />
+      </div>
+      {node.marked ? (
+        <Input
+          size="small"
+          aria-label={tr("blueprintNote")}
+          placeholder={tr("blueprintNote")}
+          maxLength={120}
+          disabled={!canMark}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          onPressEnter={() => mark(node.status as WorkProgressStatus)}
+          onBlur={() => { if (note.trim() !== node.note) mark(node.status as WorkProgressStatus); }}
+        />
+      ) : null}
+      {node.about ? <Typography.Text type="secondary" className="wd-bp-about">{node.about}</Typography.Text> : null}
+      {node.tasks.length ? (
+        <ul className="wd-bp-list">
+          {node.tasks.map((task) => (
+            <li key={task.cardId}>
+              <button type="button" className="wd-bp-row" onClick={onOpenTasks} title={task.title}>
+                <span className={`wd-bp-dot ${BP_STATUS_CLASS[task.state]}`} aria-hidden="true">{GLYPH[task.state]}</span>
+                <span className="wd-bp-row-name">{task.title}</span>
+                <span className="wd-bp-row-note">{trLabel("cardStatus", task.status)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {node.workers.length ? (
+        <ul className="wd-bp-list">
+          {node.workers.map((worker) => (
+            <li key={worker.sessionId}>
+              <button type="button" className="wd-bp-row" onClick={() => onOpenSession?.(worker.sessionId)} title={worker.topic}>
+                <span className={`wd-bp-dot ${worker.running ? "gx-running" : "gx-pending"}`} aria-hidden="true">{worker.running ? "●" : "○"}</span>
+                <span className="wd-bp-row-name">{worker.topic}</span>
+                <span className="wd-bp-row-note">{tr("blueprintLegendWorker")}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
       ) : null}
     </div>
   );

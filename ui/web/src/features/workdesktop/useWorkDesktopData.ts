@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App as AntApp } from "antd";
 import { executeTaskboardCard, listAgentTemplates, listSessions, listTaskboardProjects, patchTaskboardCard } from "../../lib/api";
 import { buildChatRouteForSession } from "../../lib/chatRoutes";
+import type { ListedSession } from "../../lib/types";
 import { editWorkFact, type WorkFactEdit } from "../../lib/apiWorkMemoryCuration";
 import { showError } from "../../lib/notifications";
 import { useI18n } from "../../i18n";
@@ -231,8 +232,8 @@ export function useWorkDesktopData() {
   // this takes the full tree rather than a patch. The detail is invalidated so the blueprint
   // redraws from the saved document instead of the caller's optimistic copy.
   const architectureMutation = useMutation({
-    mutationFn: ({ nodes, revision }: Pick<WorkArchitecture, "nodes" | "revision">) =>
-      saveWorkArchitecture(token || null, contextId!, nodes, revision),
+    mutationFn: ({ nodes, edges, revision }: Pick<WorkArchitecture, "nodes" | "edges" | "revision">) =>
+      saveWorkArchitecture(token || null, contextId!, { nodes, edges }, revision),
     onSuccess: () => { invalidateDetail(); void message.success(tr("architectureSaved")); },
     onError: (error) => (isConflict(error) ? void message.error(tr("conflict409")) : fail(error, "saveFailed")),
   });
@@ -551,13 +552,19 @@ export function useOpenWorkConversation() {
   const { message } = AntApp.useApp();
   const { t } = useI18n();
   const token = useSettingsStore((state) => state.token);
-  return async (sessionId: string) => {
+  return async (sessionId: string, beforeNavigate?: (target: ListedSession) => Promise<void>) => {
     try {
       const sessions = await listSessions(token || null);
       const target = sessions.find((item) => item.session_id === sessionId);
-      if (!target) { void message.warning(t("workDesktop.sessionMissing")); return; }
+      if (!target) {
+        if (beforeNavigate) throw new Error(t("workDesktop.sessionMissing"));
+        void message.warning(t("workDesktop.sessionMissing"));
+        return;
+      }
+      await beforeNavigate?.(target);
       navigate(buildChatRouteForSession(target));
     } catch (error) {
+      if (beforeNavigate) throw error;
       showError(message, error, t("workDesktop.sessionJumpFailed"));
     }
   };

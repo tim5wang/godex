@@ -138,18 +138,12 @@ export function WorkDesktopPanel() {
   }
 }
 
-/** The Segmented label for a section: reuse the desktop's existing tab wording so
- *  the fusion does not invent a second vocabulary for the same boards. */
-/** The Segmented label for a section. Short forms, because the dock is narrow and
- *  shows all eight sections at once. */
+/** The Segmented label for a section: two characters each, because the dock is narrow. */
 function sectionLabelKey(section: WorkDesktopSection): string {
   switch (section) {
-    case "plan": return "sectionPlan";
-    case "conversations": return "sectionConversations";
-    case "delegations": return "sectionDelegations";
+    case "work": return "sectionWork";
     case "knowledge": return "sectionKnowledge";
-    case "timeline": return "sectionTimeline";
-    case "resources": return "sectionResources";
+    case "records": return "sectionRecords";
     case "attention": return "sectionAttention";
     default: return "sectionOverview";
   }

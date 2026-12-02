@@ -10,19 +10,21 @@ import type { RecallScope } from "../../lib/apiWorkContext";
 
 /** Sections a desktop shows in the chat right dock. These are the desktop's own
  *  boards; the chat page's own dock tabs (files/terminal/...) are untouched.
- *  "delegations" is the advertised task board (cards), distinct from the chat's
- *  own subagent "tasks" tab, which is a different data model. */
-export type WorkDesktopSection = "overview" | "plan" | "conversations" | "delegations" | "knowledge" | "timeline" | "resources" | "attention";
+ *
+ *  Five, not the eight there used to be: a switcher is read every time the dock is
+ *  opened, and eight labels in a narrow dock is a row to decode rather than to
+ *  glance at. Boards that answer the same question share a tab —
+ *    work    = what is being done (delegated cards + the plan)
+ *    records = what there is to look things up in (conversations, resources, timeline)
+ *  — and the old names stay valid as jump targets through SECTION_ALIASES. */
+export type WorkDesktopSection = "overview" | "work" | "attention" | "knowledge" | "records";
 
 export const WORK_DESKTOP_SECTIONS: ReadonlyArray<WorkDesktopSection> = [
   "overview",
-  "plan",
-  "conversations",
-  "delegations",
-  "knowledge",
-  "timeline",
-  "resources",
+  "work",
   "attention",
+  "knowledge",
+  "records",
 ];
 
 /** The desktop's inline editors (one modal). Opened from either the rail or the
@@ -158,14 +160,19 @@ export const useWorkDesktopStore = create<WorkDesktopState>((set) => ({
   ackChangesFocus: () => set((state) => ({ changesFocusAck: state.changesFocusNonce })),
 }));
 
-/** Attention-inbox items name the desktop tab where they resolve. The old tabs
- *  (tasks / conversations / files / chat) no longer exist as tabs, so aliases map
- *  them onto the section that inherited them — otherwise a click would land on
- *  Overview and the user would have to hunt for the item again. */
+/** Attention-inbox items and timeline events name the board where they resolve, in
+ *  vocabulary older than the current tabs. Aliases map every retired name onto the
+ *  tab that inherited its board — otherwise a click would land on Overview and the
+ *  user would have to hunt for the item again. */
 const SECTION_ALIASES: Record<string, WorkDesktopSection> = {
-  tasks: "delegations",
+  tasks: "work",
+  delegations: "work",
+  plan: "work",
+  conversations: "records",
+  timeline: "records",
+  resources: "records",
+  files: "records",
   chat: "overview",
-  files: "resources",
 };
 
 export function sectionForTarget(target: string): WorkDesktopSection {

@@ -1,5 +1,6 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
 import { mockBackend } from "./fixtures";
+import type { WorkEmployeeRun, WorkEmployeeView } from "../src/lib/apiWorkContext";
 
 // The Work Desktop is a production page backed by /v1/work-contexts. These tests drive a
 // stateful in-memory mock of the documented contract so the UI's real request flow is
@@ -34,6 +35,14 @@ type Event = { id: string; context_id: string; kind: string; title: string; sour
 type Delegation = { id: string; request_id: string; card_id: string; project_id: string; title: string; pack: string; state: string; created_at: string };
 type Todo = { id: string; context_id: string; text: string; status: string; owner: string; due_at: string; source: string; position: number; version: number; created_at: string; updated_at: string };
 type Queued = { id: string; mode: string; status: string; source: string; sender: string; summary: string; created_at: string; updated_at: string };
+type Mark = { status: string; note?: string; updated_at: string };
+// The blueprint document: boxes, the flows between them, and the state overlay.
+type ArchDoc = {
+  nodes: { id: string; name: string; kind: string; parent_id: string; paths: string[]; note: string }[];
+  edges?: { from: string; to: string; label?: string }[];
+  revision: number; updated_at: string;
+  progress?: { nodes?: Record<string, Mark>; edges?: Record<string, Mark> };
+};
 // The owning stream travels alongside the API shape so the mock can scope a delegation to
 // one context, mirroring the real store's context_id column.
 type StoredDelegation = Delegation & { ctx: string };
@@ -69,8 +78,8 @@ type Store = {
   eventDetails?: Record<string, Record<string, unknown>>;
   checkpointHistory: Record<string, unknown[]>;
   // The DECLARED architecture, per stream. Absent means the stream has never declared one,
-  // which the blueprint must render as "derived" rather than as an empty map.
-  architectures: Record<string, { nodes: { id: string; name: string; kind: string; parent_id: string; paths: string[]; note: string }[]; revision: number; updated_at: string }>;
+  // which the blueprint must render as "no blueprint yet" rather than as a guessed map.
+  architectures: Record<string, ArchDoc>;
   writes: string[];
   failNextPatch: boolean;
 };
@@ -473,13 +482,31 @@ function handleWorkContext(store: Store) {
             return json({ error: "architecture revision conflict" }, 409);
           }
           store.architectures[ctx.id] = {
-            nodes: (input.nodes as { id: string; name: string; kind: string; parent_id: string; paths: string[]; note: string }[]) ?? [],
+            nodes: (input.nodes as ArchDoc["nodes"]) ?? [],
+            edges: (input.edges as ArchDoc["edges"]) ?? [],
             revision: (previous?.revision ?? 0) + 1,
             updated_at: NOW,
+            // The overlay is stored beside the document and survives a structural save.
+            progress: previous?.progress,
           };
           store.events[ctx.id] = [{ id: `e-${Date.now()}`, context_id: ctx.id, kind: "architecture_saved", title: "架构更新", source: "desktop", created_at: NOW }, ...(store.events[ctx.id] ?? [])];
           return json(store.architectures[ctx.id]);
         }
+      }
+      // State marks: merged onto the overlay, and — like the server — no revision bump.
+      if (sub === "/architecture/progress" && method === "PUT") {
+        const doc = store.architectures[ctx.id];
+        if (!doc?.nodes.length) return json({ error: "work context: invalid input: no published blueprint" }, 400);
+        const progress = { nodes: { ...(doc.progress?.nodes ?? {}) }, edges: { ...(doc.progress?.edges ?? {}) } };
+        for (const update of (body().updates as { node?: string; from?: string; to?: string; status: string; note?: string }[]) ?? []) {
+          const target = update.node ? progress.nodes : progress.edges;
+          const key = update.node ?? `${update.from}->${update.to}`;
+          if (update.status) target[key] = { status: update.status, note: update.note ?? "", updated_at: NOW };
+          else delete target[key];
+        }
+        doc.progress = progress;
+        store.writes.push(`PUT /v1/work-contexts/${ctx.id}/architecture/progress`);
+        return json(doc);
       }
       if (!sub && method === "PATCH") {
         const input = body();
@@ -820,6 +847,19 @@ async function openSection(page: Page, label: string) {
 }
 
 /**
+ * Open the timeline. It lives in the 资料 tab and starts FOLDED — it is the audit trail,
+ * read when something needs explaining — so reaching it is two steps, like for a user.
+ */
+async function openTimeline(page: Page) {
+  await openSection(page, "资料");
+  const card = boards(page).locator(".wd-timeline-card");
+  if ((await card.getAttribute("data-folded")) === "true") {
+    await card.getByRole("button", { name: "展开", exact: true }).click();
+  }
+  await expect(card).toHaveAttribute("data-folded", "false");
+}
+
+/**
  * Expand one delegated card's body.
  *
  * Cards in the 委派 board are FOLDED by default: a lead-agent card carries a whole
@@ -1144,7 +1184,7 @@ test("saves checkpoints, resources, relations and sessions as real server writes
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
   // Resource: added to the shared list and referenced by this stream.
-  await sections(page).getByText("资源", { exact: true }).click();
+  await sections(page).getByText("资料", { exact: true }).click();
   await boards(page).getByRole("button", { name: rx("添加资源") }).click();
   let dialog = page.getByRole("dialog");
   await dialog.getByLabel("资源标题", { exact: true }).fill("发布 Runbook");
@@ -1161,17 +1201,120 @@ test("saves checkpoints, resources, relations and sessions as real server writes
   await page.locator(".ant-select-item-option-content", { hasText: "模型效果 · 对齐与更新" }).click();
   await dialog.getByLabel("满足条件", { exact: true }).fill("短句门禁通过后继续");
   await dialog.getByRole("button", { name: rx("保存") }).click();
+  // Relations are reference material: folded, with the count in the title. Open to read.
+  await boards(page).locator(".wd-relations-card").getByRole("button", { name: "展开", exact: true }).click();
   await expect(boards(page).getByText("短句门禁通过后继续", { exact: true })).toBeVisible();
   expect(store.writes).toContain("POST /v1/work-contexts/ctx-1/relations");
 
   // Session: linked to the stream, and the pre-seeded link still resolves.
-  await sections(page).getByText("主题", { exact: true }).click();
+  await sections(page).getByText("资料", { exact: true }).click();
   await boards(page).getByRole("button", { name: rx("新建主题对话") }).click();
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("主题名称", { exact: true }).fill("发布交接");
   await dialog.getByRole("button", { name: rx("保存") }).click();
   await expect(boards(page).getByText("发布交接", { exact: true })).toBeVisible();
   expect(store.writes).toContain("POST /v1/work-contexts/ctx-1/sessions");
+});
+
+test("assigns an employee, answers its question, and reviews delivery and learning in the desktop", async ({ page }) => {
+  await install(page, seededStore());
+  let employee: WorkEmployeeView["employee"] | undefined;
+  let run: WorkEmployeeRun | undefined;
+  await page.route("**/api/v1/taskboard/projects", (route) => route.fulfill({
+    json: { projects: [{ id: "prod-1", name: "发布项目" }] },
+  }));
+  await page.route(/\/api\/v1\/work-contexts\/ctx-1\/employee(?:\/.*)?$/, async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/employee") && request.method() === "GET") {
+      return employee ? route.fulfill({ json: { employee, runs: run ? [run] : [] } }) : route.fulfill({ status: 404 });
+    }
+    if (path.endsWith("/employee") && request.method() === "POST") {
+      expect(request.postDataJSON()).toMatchObject({ template_id: "release-risk-brief", project_id: "prod-1" });
+      employee = { id: "employee-1", name: "发布风险简报", template_id: "release-risk-brief", enabled: true, run_budget: 5 };
+      return route.fulfill({ json: employee });
+    }
+    if (path.endsWith("/runs")) {
+      expect(request.postDataJSON()).toEqual({ input: "发布版本 2，证据在 release.md" });
+      expect(request.headers()["idempotency-key"]).toBeTruthy();
+      run = { id: "run-1", trigger: "manual", status: "waiting_input", managed: true, step: 1, step_limit: 5, detail: "只覆盖 Web 吗？", question_turn_id: "question-1" };
+      return route.fulfill({ json: run });
+    }
+    if (path.endsWith("/answer")) {
+      expect(request.postDataJSON()).toEqual({ turn_id: "question-1", answer: "是，只覆盖 Web。" });
+      run = { ...run!, status: "waiting_review", step: 3, question_turn_id: undefined, detail: undefined, proposed_procedure: "先核对发布范围。" };
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (path.endsWith("/delivery")) {
+      return route.fulfill({ json: {
+        delivery: { id: "turn-2:delivery", text: "**发布结论**\n\n存在一项缺口。" },
+        checklist: [{ text: "写清发布范围", evidence: "release.md", done: true }],
+      } });
+    }
+    if (path.endsWith("/accept")) {
+      run = { ...run!, status: "accepted" };
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (path.endsWith("/learning")) {
+      expect(request.postDataJSON()).toEqual({ preference: "结论放首行。", procedure: "先核对发布范围。" });
+      employee = { ...employee!, delivery_learning: request.postDataJSON() };
+      return route.fulfill({ json: employee.delivery_learning });
+    }
+    return route.fallback();
+  });
+
+  await openDesktop(page);
+  await boards(page).getByRole("button", { name: rx("添加发布风险简报员工") }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: rx("添加员工") }).click();
+  await boards(page).getByRole("button", { name: rx("交办发布风险简报") }).click();
+  await expect(dialog.getByText(/只读核对发布证据/)).toBeVisible();
+  await dialog.getByRole("textbox").fill("发布版本 2，证据在 release.md");
+  await dialog.getByRole("button", { name: rx("开始整理简报") }).click();
+  await expect(boards(page).getByText("只覆盖 Web 吗？")).toBeVisible();
+  await boards(page).getByRole("textbox", { name: "提交回答" }).fill("是，只覆盖 Web。");
+  await boards(page).getByRole("button", { name: rx("提交回答") }).click();
+
+  await boards(page).getByRole("button", { name: rx("查看交付") }).click();
+  await expect(dialog.getByText("发布结论", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("release.md", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: rx("确认验收") }).click();
+  await boards(page).getByRole("button", { name: rx("编辑下次工作偏好") }).click();
+  await dialog.getByRole("textbox", { name: "交付风格" }).fill("结论放首行。");
+  await dialog.getByRole("button", { name: rx("采用建议") }).click();
+  await dialog.getByRole("button", { name: rx("保存供下次使用") }).click();
+  await boards(page).getByRole("button", { name: rx("编辑下次工作偏好") }).click();
+  await expect(dialog.getByRole("textbox", { name: "下次可复用的流程" })).toHaveValue("先核对发布范围。");
+});
+
+test("sends the original out-of-scope employee assignment to the desktop main conversation", async ({ page }) => {
+  const seed = seededStore();
+  seed.sessions!["ctx-1"]![0]!.role = "lead";
+  seed.coldStart = true;
+  const store = await install(page, seed);
+  const assignment = "排查架构蓝图并改进它，让节点和边能显示工作进展。";
+  let posted = false;
+  await page.route("**/api/v1/work-contexts/ctx-1/employee", (route) => route.fulfill({ json: {
+    employee: { id: "employee-1", name: "发布风险简报", template_id: "release-risk-brief", enabled: true, run_budget: 5 },
+    runs: [{ id: "run-1", trigger: "manual", status: "needs_handoff", managed: true, step: 1, step_limit: 5,
+      detail: "这个岗位只有只读工具，交办需要修改代码。", assignment }],
+  } }));
+  await page.route("**/api/sessions/wc-session-1/messages", (route) => {
+    expect(store.resident).toContain("wc-session-1");
+    expect(route.request().postDataJSON()).toEqual({
+      envelope: { source: "web", sender: "user", text: assignment }, queue_mode: "follow_up",
+    });
+    posted = true;
+    return route.fulfill({ json: { session_id: "wc-session-1", completed: false, turn_id: "turn-handoff" } });
+  });
+  await openDesktop(page);
+  await expect(boards(page).getByText("待转交", { exact: true })).toBeVisible();
+  await expect(boards(page).getByRole("button", { name: rx("查看交付") })).toHaveCount(0);
+  expect(posted).toBe(false);
+  store.resident = store.resident.filter((id) => id !== "wc-session-1");
+  await boards(page).getByRole("button", { name: rx("发送到主对话") }).click();
+  await expect.poll(() => posted).toBe(true);
+  await expect(page).toHaveURL(/\/chat\/web\/wc-topic-1\?workspace_dir=/);
 });
 
 test("edits the goal in place in the overview and renders a multi-line value as-is", async ({ page }) => {
@@ -1183,6 +1326,8 @@ test("edits the goal in place in the overview and renders a multi-line value as-
   store.contexts[0]!.goal = "- 先跑固定参数评测\n- 再准备回滚清单";
   await openDesktop(page);
 
+  // Background and goal are reference material: folded until asked for.
+  await boards(page).locator(".wd-fold").filter({ hasText: "背景" }).getByRole("button", { name: "展开", exact: true }).click();
   const goal = boards(page).locator(".wd-inline-rich").filter({ has: page.getByRole("button", { name: "目标", exact: true }) });
   await expect(goal.locator("li")).toHaveCount(2);
   await expect(goal.getByText("先跑固定参数评测", { exact: true })).toBeVisible();
@@ -1200,7 +1345,7 @@ test("edits the goal in place in the overview and renders a multi-line value as-
 test("keeps plan items in place and marks the stream seen", async ({ page }, info) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   const store = await install(page, seededStore());
-  await openSection(page, "计划");
+  await openSection(page, "任务");
   await expect(boards(page).getByText("还没有计划项；你和 Agent 都可以添加。", { exact: true })).toBeVisible();
 
   // Adding a plan item is a real write, not a client-side list.
@@ -1236,7 +1381,7 @@ test("renders plan items as compact two-line bubbles with no visible meta labels
     { id: "t-1", context_id: "ctx-1", text: "跑一轮固定参数评测", status: "done", owner: "小林", due_at: "2026-11-20T00:00:00Z", source: "human", position: 1, version: 1, created_at: NOW, updated_at: NOW },
     { id: "t-2", context_id: "ctx-1", text: "整理发布清单", status: "todo", owner: "", due_at: "", source: "human", position: 2, version: 1, created_at: NOW, updated_at: NOW },
   );
-  await openSection(page, "计划");
+  await openSection(page, "任务");
 
   const done = boards(page).locator(".wd-todo").filter({ hasText: "跑一轮固定参数评测" });
   const open = boards(page).locator(".wd-todo").filter({ hasText: "整理发布清单" });
@@ -1276,39 +1421,74 @@ test("renders plan items as compact two-line bubbles with no visible meta labels
   await expect(done.getByText("完成", { exact: true })).toBeVisible();
 });
 
-test("stacks overview sections in one column and folds each one", async ({ page }) => {
+/**
+ * A small but real architecture: an entry layer (two boxes in a frame), a runtime, a store
+ * and an external dependency, joined by four flows. Enough to tell a flowchart from an
+ * outline — there is containment AND there are arrows that are not containment.
+ */
+function blueprintDoc(progress?: ArchDoc["progress"]): ArchDoc {
+  const node = (id: string, name: string, kind = "module", parent_id = "", paths: string[] = [], note = "") => ({ id, name, kind, parent_id, paths, note });
+  return {
+    nodes: [
+      node("entry", "入口层", "layer"),
+      node("api", "HTTP API", "module", "entry", ["internal/runtime/httpapi"]),
+      node("tui", "TUI", "module", "entry", ["internal/tui"]),
+      node("core", "会话运行时", "service", "", ["internal/plugins"], "一轮对话的调度"),
+      node("db", "存储", "store", "", ["internal/core/workcontext"]),
+      node("llm", "模型供应商", "external"),
+    ],
+    edges: [
+      { from: "api", to: "core", label: "请求" },
+      { from: "tui", to: "core" },
+      { from: "core", to: "db", label: "写入" },
+      { from: "core", to: "llm", label: "调用" },
+    ],
+    revision: 2, updated_at: NOW, progress,
+  };
+}
+
+test("the overview reads as map, now, then folded reference — not a column of open cards", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   await install(page, seededStore());
   await openSection(page, "概览");
 
-  // Single column: every section starts at the same x, so none are side by side. The
-  // old two-column grid squeezed each card at dock width, which is what this replaces.
-  const cards = boards(page).locator(".wd-fold");
-  const xs = await cards.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().x)));
-  expect(xs.length).toBeGreaterThan(1);
-  expect(new Set(xs).size).toBe(1);
+  // Five tabs, down from eight: the switcher is read on every visit.
+  await expect(sections(page).locator(".ant-segmented-item")).toHaveCount(5);
 
-  // Sections start OPEN (this panel is work memory: hiding remembered content by
-  // default is the worse failure), and each folds on demand.
-  const completed = cards.filter({ hasText: "最近完成" });
-  await expect(completed.getByText("补齐评测脚本", { exact: true })).toBeVisible();
-  await completed.getByRole("button", { name: "折叠", exact: true }).click();
+  // "Now" is one block with labelled rows, always open: what was reached, what is next, and
+  // whatever is stuck or unconfirmed.
+  const now = boards(page).getByTestId("wd-now");
+  await expect(now).toContainText("已完成离线评测");
+  await expect(now).toContainText("固定权重对比参数");
+  await expect(now).toContainText("参数是否主因");
+
+  // Reference material starts FOLDED, and each fold says what it holds.
+  const completed = boards(page).locator(".wd-fold").filter({ hasText: "最近完成" });
+  await expect(completed).toHaveAttribute("data-folded", "true");
   await expect(completed.getByText("补齐评测脚本", { exact: true })).toHaveCount(0);
   await completed.getByRole("button", { name: "展开", exact: true }).click();
   await expect(completed.getByText("补齐评测脚本", { exact: true })).toBeVisible();
+  await expect(boards(page).locator(".wd-fold").filter({ hasText: "背景" })).toHaveAttribute("data-folded", "true");
+
+  // The map comes first on the page, above the text.
+  const mapY = (await boards(page).getByTestId("wd-blueprint-card").boundingBox())!.y;
+  const nowY = (await now.boundingBox())!.y;
+  expect(mapY).toBeLessThan(nowY);
 });
 
-test("draws the project architecture, then reveals one module's work on click", async ({ page }) => {
+test("draws the architecture as a flowchart and paints the work's state on it", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   const seed = seededStore();
-  // Reported paths give the map its skeleton, and a worker session gives it something to
-  // reveal. Without both, the assertions below could pass on an empty diagram.
-  seed.cards["card-1"] = {
-    ...seed.cards["card-1"]!,
+  // One box is marked by the agent, one is read off a delegated card, and a worker session
+  // is running that card — so explicit state, derived state and attribution are all on screen.
+  seed.architectures = { "ctx-1": blueprintDoc({
+    nodes: { api: { status: "done", note: "路由已上线", updated_at: NOW }, db: { status: "blocked", note: "等迁移窗口", updated_at: NOW } },
+  }) };
+  seed.cards!["card-1"] = {
+    ...seed.cards!["card-1"]!,
     status: "in_progress",
-    observed_paths: ["internal/plugins/taskboard/ledger.go", "internal/plugins/taskboard/tools.go"],
-    // The run ties the worker session to THIS card's module; without it the session is
-    // deliberately left unclassified rather than guessed onto a module.
+    observed_paths: ["internal/plugins/taskboard/ledger.go"],
+    // The run ties the worker session to THIS card, and so to the box that claims its paths.
     executions: [{ session_id: "wc-session-1", status: "running" }],
   };
   seed.sessions = { "ctx-1": [
@@ -1317,60 +1497,63 @@ test("draws the project architecture, then reveals one module's work on click", 
   await install(page, seed);
   await openSection(page, "概览");
 
-  const viewport = boards(page).locator('[data-testid="wd-blueprint-viewport"]');
-  await expect(viewport).toBeVisible();
-  // Pele actually DREW: a real <svg> with node groups inside our viewport. A container-only
-  // change cannot fake this, and unit tests only cover the source string.
-  await expect(viewport.locator("svg")).toHaveCount(1);
-  const nodes = viewport.locator("g.pele-node");
-  await expect(nodes).not.toHaveCount(0);
+  const viewport = boards(page).getByTestId("wd-blueprint-viewport");
+  // Pele actually DREW: a real <svg> inside our canvas, which unit tests cannot show.
+  await expect(viewport.locator(".wd-bp-canvas > svg")).toHaveCount(1);
+  // A FLOWCHART: the layer is a frame around its two boxes, and the arrows are the four
+  // declared flows — not one arrow per parent/child pair, which is what made it an outline.
+  await expect(viewport.locator("g.pele-cluster")).toHaveCount(1);
+  await expect(viewport.locator("g.pele-node")).toHaveCount(5);
+  await expect(viewport.locator("g.pele-edge")).toHaveCount(4);
+  await expect(viewport).toContainText("请求");
 
-  // ARCHITECTURE FIRST: the boxes are modules, and the task title is NOT on the canvas —
-  // it belongs to the panel that opening a module reveals. This is the whole point of the
-  // redesign, and it is what a task-breakdown blueprint got wrong.
-  const panel = boards(page).locator('[data-testid="wd-blueprint-panel"]');
-  await expect(panel).toHaveCount(0);
-  await expect(viewport).not.toContainText("补充发布回滚 Runbook");
+  // State is painted on boxes AND arrows. The runtime is active because its card is running,
+  // so both arrows into it are the live flow front, and the one into the blocked store is stuck.
+  await expect(viewport.locator("g.pele-node.gx-completed")).toHaveCount(1);
+  await expect(viewport.locator("g.pele-node.gx-running")).toHaveCount(1);
+  await expect(viewport.locator("g.pele-node.gx-failed")).toHaveCount(1);
+  await expect(viewport.locator("g.pele-edge.gx-running")).toHaveCount(2);
+  await expect(viewport.locator("g.pele-edge.gx-failed")).toHaveCount(1);
+  // The stuck box says why, on the canvas.
+  await expect(viewport).toContainText("等迁移窗口");
 
-  // Two files under one directory collapse to ONE module box, so ten files never become
-  // ten nodes: only the root + `internal` + `internal/plugins` are drawn.
-  await expect(viewport).toHaveAttribute("data-scale", "1.00");
+  // One line of summary, and the stuck/active boxes captioned under the map, stuck first.
+  await expect(boards(page).getByTestId("wd-blueprint-progress")).toContainText("1/5 完成");
+  const live = boards(page).getByTestId("wd-blueprint-live");
+  await expect(live.locator("li").first()).toContainText("存储");
+  await expect(live).toContainText("会话运行时");
+
+  // The whole picture is on screen at open: fitted, never enlarged.
+  expect(Number(await viewport.getAttribute("data-scale"))).toBeLessThanOrEqual(1);
   await expect(viewport).toHaveAttribute("data-selected", "none");
 
-  // Clicking the module box opens its workload. The submodule carries the task, so its
-  // panel must list exactly that task and the session running it.
-  const submodule = viewport.locator('g.pele-node[data-id="m0_0"]');
-  await expect(submodule).toHaveCount(1);
-  await submodule.click({ force: true });
-  await expect(viewport).toHaveAttribute("data-selected", "internal/plugins");
-  await expect(panel).toBeVisible();
+  // Clicking a box opens ITS work: the card whose paths it claims and the session running
+  // it. The task title is not on the canvas — the map stays a map.
+  const panel = boards(page).getByTestId("wd-blueprint-panel");
+  await expect(panel).toHaveCount(0);
+  await expect(viewport).not.toContainText("补充发布回滚 Runbook");
+  await viewport.locator("g.pele-node.gx-running").click({ force: true });
+  await expect(viewport).toHaveAttribute("data-selected", "core");
   await expect(panel).toContainText("补充发布回滚 Runbook");
   await expect(panel).toContainText("短句回归排查");
-  // Unrelated boxes dim instead of disappearing: the shape of the map must not change
-  // when attention narrows, or the context being read is lost.
-  await expect.poll(async () => viewport.locator("g.pele-node.bp-dimmed").count()).toBeGreaterThan(0);
-  expect(await nodes.count()).toEqual(3);
-
-  // The parent module shows the same work (two zoom levels, not two copies of the data).
-  await viewport.locator('g.pele-node[data-id="m0"]').click({ force: true });
-  await expect(viewport).toHaveAttribute("data-selected", "internal");
-  await expect(panel).toContainText("补充发布回滚 Runbook");
-
-  // Back to the whole map: root is a REAL selection, so clicking it must not be mistaken
-  // for "nothing selected" (that bug made the root node unclickable).
-  await viewport.locator('g.pele-node[data-id="arch"]').click({ force: true });
-  await expect(viewport).toHaveAttribute("data-selected", "root");
-  await expect(panel).toBeVisible();
-  await boards(page).getByRole("button", { name: "返回全局", exact: true }).click();
+  await expect(panel).toContainText("一轮对话的调度");
+  // The runtime exchanges a flow with every other box, so nothing dims; the store only
+  // talks to the runtime, so selecting it dims the rest — dimmed, never removed.
+  await expect(viewport.locator("g.pele-node.bp-dimmed")).toHaveCount(0);
+  await viewport.locator("g.pele-node.gx-failed").click({ force: true });
+  await expect(viewport).toHaveAttribute("data-selected", "db");
+  await expect.poll(async () => viewport.locator("g.pele-node.bp-dimmed").count()).toBe(3);
+  await expect(viewport.locator("g.pele-node")).toHaveCount(5);
+  await panel.getByRole("button", { name: "返回全局", exact: true }).click();
   await expect(panel).toHaveCount(0);
+  await expect(viewport.locator(".bp-dimmed")).toHaveCount(0);
 
-  // Zoom in: the toolbar is the trackpad-less path, and the transform is what the picture uses.
+  // Zoom, then drag to pan — and the drag must NOT also select whatever it ended over.
+  const fitted = Number(await viewport.getAttribute("data-scale"));
+  await viewport.hover();
   await boards(page).getByRole("button", { name: "放大", exact: true }).click();
-  const zoomed = await viewport.getAttribute("data-scale");
-  expect(Number(zoomed)).toBeGreaterThan(1);
-
-  // Drag to pan, and the drag must NOT also select whatever it ended over.
-  const canvas = viewport.locator(".wd-blueprint-canvas");
+  expect(Number(await viewport.getAttribute("data-scale"))).toBeGreaterThan(fitted);
+  const canvas = viewport.locator(".wd-bp-canvas");
   const box = (await viewport.boundingBox())!;
   const beforePan = await canvas.getAttribute("style");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -1380,60 +1563,86 @@ test("draws the project architecture, then reveals one module's work on click", 
   await expect.poll(async () => canvas.getAttribute("style")).not.toBe(beforePan);
   await expect(viewport).toHaveAttribute("data-selected", "none");
 
-  // Reset returns the picture to its starting transform and clears any selection.
-  await boards(page).getByRole("button", { name: "重置视图", exact: true }).click();
-  await expect(viewport).toHaveAttribute("data-scale", "1.00");
-  await expect(viewport.locator("g.pele-node.bp-dimmed")).toHaveCount(0);
+  // Fit returns the picture to where it opened.
+  await boards(page).getByRole("button", { name: "适应宽度", exact: true }).click();
+  await expect(viewport).toHaveAttribute("data-scale", fitted.toFixed(2));
 });
 
-test("the blueprint degrades to a plain sentence when nothing is delegated", async ({ page }) => {
+test("marks a box's state by hand without touching the structure's revision", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   const seed = seededStore();
-  // No delegations and no next actions: the map has nothing to say, and an empty frame
-  // would read as a rendering bug rather than "no delegated work yet".
+  seed.architectures = { "ctx-1": blueprintDoc() };
   seed.delegations = [];
   seed.cards = {};
-  const primary = seed.contexts!.find((item) => item.id === "ctx-1")!;
-  primary.checkpoint = { ...primary.checkpoint, next_actions: [] };
+  const store = await install(page, seed);
+  await openSection(page, "概览");
+
+  const viewport = boards(page).getByTestId("wd-blueprint-viewport");
+  await expect(viewport.locator("g.pele-node")).toHaveCount(5);
+  await expect(boards(page).getByTestId("wd-blueprint-progress")).toContainText("0/5 完成");
+
+  // Pick the store (the only cylinder) and mark it done.
+  await viewport.locator("g.pele-node.pele-shape-cyl").click({ force: true });
+  await expect(viewport).toHaveAttribute("data-selected", "db");
+  await boards(page).getByTestId("wd-blueprint-status").click();
+  await page.locator(".ant-select-item-option-content", { hasText: "完成" }).click();
+
+  await expect.poll(() => store.architectures["ctx-1"]?.progress?.nodes?.db?.status).toBe("done");
+  // A state mark is not a structural change: a draft waiting for review must stay valid.
+  expect(store.architectures["ctx-1"]!.revision).toBe(2);
+  expect(store.writes).toContain("PUT /v1/work-contexts/ctx-1/architecture/progress");
+  await expect(viewport.locator("g.pele-node.gx-completed")).toHaveCount(1);
+  await expect(boards(page).getByTestId("wd-blueprint-progress")).toContainText("1/5 完成");
+});
+
+test("the blueprint asks for a real architecture instead of guessing one from the backlog", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  // The seed HAS delegated work touching paths. The old map derived a skeleton from those
+  // paths and presented it as the architecture; nothing declared must now mean nothing drawn.
+  const seed = seededStore();
+  seed.cards!["card-1"] = { ...seed.cards!["card-1"]!, observed_paths: ["internal/plugins/taskboard/ledger.go"] };
   await install(page, seed);
   await openSection(page, "概览");
 
-  await expect(boards(page).locator('[data-testid="wd-blueprint-viewport"]')).toHaveCount(0);
-  await expect(boards(page).getByText("还没有可画的委派任务。委派工作后，任务、执行会话和涉及模块会出现在这里。", { exact: true })).toBeVisible();
+  await expect(boards(page).getByTestId("wd-blueprint-viewport")).toHaveCount(0);
+  const empty = boards(page).getByTestId("wd-blueprint-empty");
+  await expect(empty).toContainText("还没有蓝图");
+  await expect(empty.getByTestId("wd-blueprint-edit")).toBeVisible();
+  // No main conversation in this seed, so there is nobody to ask and the button is not offered.
+  await expect(empty.getByTestId("wd-blueprint-draw")).toHaveCount(0);
 });
 
-test("edits the declared architecture in a table and redraws the map from it", async ({ page }) => {
+test("edits the architecture as a table plus flow lines and redraws the map from it", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   const store = await install(page, seededStore());
   await openSection(page, "概览");
-
-  // Derived first: nothing is declared yet, so the map says so and offers the freeze action.
-  const origin = boards(page).locator('[data-testid="wd-blueprint-origin"]');
-  await expect(origin).toHaveAttribute("data-origin", "derived");
 
   await boards(page).getByTestId("wd-blueprint-edit").click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
 
-  // Start from the derived map (one click), so the table arrives with real rows rather than
-  // asking the author to retype a structure the app already inferred.
+  // Two nodes; the ids are prefilled by the editor, so only names are typed.
   await dialog.getByRole("button", { name: "新增节点" }).click();
-  const nameInputs = dialog.locator(".ant-table-tbody input").filter({ hasNot: page.locator("[type=hidden]") });
-  await expect(nameInputs.first()).toBeVisible();
+  await dialog.getByRole("button", { name: "新增节点" }).click();
+  const rows = dialog.locator(".ant-table-tbody tr.ant-table-row");
+  await rows.nth(0).locator("input").first().fill("插件层");
+  await rows.nth(1).locator("input").first().fill("存储层");
+  const ids = await rows.evaluateAll((els) => els.map((el) => (el.querySelectorAll("input")[1] as HTMLInputElement).value));
+  expect(ids).toHaveLength(2);
 
-  // Fill the single row and save. The id is prefilled by the editor, so only the name and the
-  // claimed path need to be typed — that is the whole point of the table.
-  await dialog.locator(".ant-table-tbody textarea").first().fill("internal/plugins");
-  await dialog.locator(".ant-table-tbody input").first().fill("插件层");
+  // A flow to a node that does not exist is refused in the editor, before any request.
+  const flows = dialog.getByTestId("wd-arch-edges");
+  await flows.fill(`${ids[0]} -> ghost`);
+  await expect(dialog.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+  await flows.fill(`${ids[0]} -> ${ids[1]} : 写入`);
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
 
-  // The save is a real PUT of the whole document, and the detail is invalidated so the map
-  // redraws from what the server stored rather than from the editor's own copy.
-  await expect.poll(() => store.writes.filter((entry) => entry.includes("/architecture")).length).toBeGreaterThan(0);
-  await expect.poll(() => store.architectures["ctx-1"]?.nodes.length ?? 0).toBeGreaterThan(0);
-  await expect(origin).toHaveAttribute("data-origin", "declared");
-  // The declared frame is painted: pele really drew boxes from the authored tree.
-  await expect(boards(page).locator('[data-testid="wd-blueprint-viewport"] g.pele-node')).not.toHaveCount(0);
+  // A real PUT of the whole document, edges included, and the map redraws from what was stored.
+  await expect.poll(() => store.architectures["ctx-1"]?.edges?.length ?? 0).toBe(1);
+  expect(store.architectures["ctx-1"]!.edges![0]).toEqual({ from: ids[0], to: ids[1], label: "写入" });
+  const viewport = boards(page).getByTestId("wd-blueprint-viewport");
+  await expect(viewport.locator("g.pele-node")).toHaveCount(2);
+  await expect(viewport.locator("g.pele-edge")).toHaveCount(1);
 });
 
 test("refuses an invalid architecture before it reaches the server", async ({ page }) => {
@@ -1495,7 +1704,7 @@ test("scopes the attention inbox and jumps to the board that resolves the item",
   // Clicking an item lands on the board that resolves it, not the default one:
   // the item says "tasks", which is now the delegation board.
   await inbox.getByRole("button", { name: /补充发布回滚 Runbook/ }).click();
-  await expect(sections(page).locator(".ant-segmented-item-selected")).toHaveText("委派");
+  await expect(sections(page).locator(".ant-segmented-item-selected")).toHaveText("任务");
   // Reading the inbox is read-only: it must not silently mark the stream seen.
   expect(store.seen["ctx-1"]).toBeUndefined();
 });
@@ -1621,8 +1830,8 @@ test("the rail unread badge leads to the changes it counts", async ({ page }) =>
 
   // From another board, the badge must PULL the user to Overview (not just print a
   // number) and the card must be readable there.
-  await sections(page).getByText("计划", { exact: true }).click();
-  await expect(sections(page).locator(".ant-segmented-item-selected")).toHaveText("计划");
+  await sections(page).getByText("任务", { exact: true }).click();
+  await expect(sections(page).locator(".ant-segmented-item-selected")).toHaveText("任务");
   await badge.click();
   await expect(sections(page).locator(".ant-segmented-item-selected")).toHaveText("概览");
   await expect(focusCard.getByText("检查点 r3 已保存", { exact: true })).toBeVisible();
@@ -1874,7 +2083,7 @@ test("dismissing a row needs a recorded reason before it can be confirmed", asyn
 test("selecting another desktop in the rail swaps the boards to it", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   const store = await install(page, seededStore());
-  await openSection(page, "主题");
+  await openSection(page, "资料");
   // ctx-1 has the linked conversation.
   await expect(boards(page).getByText("短句回归排查", { exact: true })).toBeVisible();
 
@@ -1889,7 +2098,7 @@ test("selecting another desktop in the rail swaps the boards to it", async ({ pa
 test("links an existing conversation to the stream without moving it", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   const store = await install(page, seededStore());
-  await openSection(page, "主题");
+  await openSection(page, "资料");
 
   await boards(page).getByRole("button", { name: rx("关联已有会话") }).click();
   const dialog = page.getByRole("dialog");
@@ -2085,7 +2294,7 @@ test("renders knowledge as markdown and collapses entries to their title until o
 test("delegates to a real card without auto-running it, then executes and reviews on demand", async ({ page }, info) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   const store = await install(page, seededStore());
-  await openSection(page, "委派");
+  await openSection(page, "任务");
   // The package lives inside the fold now, so the review flow starts by opening the card.
   const seeded = await expandDelegation(page, "补充发布回滚 Runbook");
   await expect(seeded.getByText("能从部署记录定位回滚目标", { exact: true })).toBeVisible();
@@ -2133,7 +2342,7 @@ test("shows an acceptance package with evidence, and keeps claims apart from pro
     merge_report: { conflicts: [{ path: "internal/services/backend", other_card: "card-9", other_title: "并发卡" }] },
     executions: [{ summary: "补齐回滚路径并跑通看板用例" }],
   };
-  await openSection(page, "委派");
+  await openSection(page, "任务");
   const card = await expandDelegation(page, "补充发布回滚 Runbook");
 
   // What was done, from the run itself rather than the frozen brief.
@@ -2163,7 +2372,7 @@ test("keeps a delegated card folded until asked, and never renders the frozen pa
   // viewport. Both facts are pinned here because both are easy to regress.
   store.delegations[0]!.pack = '{"input":{"title":"冻结快照","acceptance":["PROBE_PACK_MARKER"]}}';
   store.cards["card-1"] = { ...store.cards["card-1"]!, checklist: [] };
-  await openSection(page, "委派");
+  await openSection(page, "任务");
 
   const card = boards(page).locator(".wd-task").filter({ hasText: "补充发布回滚 Runbook" }).first();
   await expect(card).toBeVisible();
@@ -2198,7 +2407,7 @@ test("says outright when a card has nothing checkable", async ({ page }) => {
   await install(page, seededStore());
   // The seeded card has one criterion, unticked and unevidenced: accepting it would be
   // accepting a claim, so the panel must say so instead of implying verification.
-  await openSection(page, "委派");
+  await openSection(page, "任务");
   const card = await expandDelegation(page, "补充发布回滚 Runbook");
   await expect(card.getByText("没有可核验的证据", { exact: true })).toBeVisible();
 });
@@ -2499,7 +2708,7 @@ test("desktop leadership can be reassigned without promoting execution Agents", 
     { id: "l3", session_id: "wc-worker", topic: "执行排查", role: "worker", created_at: NOW },
   ] };
   const store = await install(page, seed);
-  await openSection(page, "主题");
+  await openSection(page, "资料");
   const member = boards(page).locator(".wd-session-row").filter({ hasText: "新的协调对话" });
   await expect(member.getByRole("button", { name: "设为主对话", exact: true })).toBeVisible();
   const worker = boards(page).locator(".wd-session-row").filter({ hasText: "执行排查" });
@@ -2509,7 +2718,7 @@ test("desktop leadership can be reassigned without promoting execution Agents", 
   await expect(member.getByText("主对话", { exact: true })).toBeVisible();
   expect(store.writes).toContain("POST /v1/work-contexts/ctx-1/sessions/wc-session-2/main");
   expect(store.sessions["ctx-1"]!.filter((link) => link.role === "lead").map((link) => link.session_id)).toEqual(["wc-session-2"]);
-  await openSection(page, "主题");
+  await openSection(page, "资料");
   await expect(boards(page).locator(".wd-session-row").filter({ hasText: "新的协调对话" }).getByText("主对话", { exact: true })).toBeVisible();
 });
 
@@ -2527,7 +2736,7 @@ test("desktop timeline drills into original checkpoints and reported turn result
   await install(page, seed);
   const reads: string[] = [];
   page.on("request", (request) => { if (/\/events\/[^/]+$/.test(new URL(request.url()).pathname)) reads.push(request.url()); });
-  await openSection(page, "时间线");
+  await openTimeline(page);
   expect(reads).toHaveLength(0);
   await boards(page).getByRole("button", { name: "查看事件详情: 保存检查点 r1", exact: true }).click();
   const drawer = page.getByRole("dialog", { name: "查看事件详情", exact: true });
@@ -2601,6 +2810,10 @@ test("opens an architecture delivery, submits its versioned form and renders a f
     return route.fulfill({ json: { architecture: { revision: 3, nodes: [] } } });
   });
   await openSection(page, "概览");
+  // The draft waiting for a ruling is DRAWN on the overview, and replaces the "no blueprint
+  // yet" prompt: the owner sees what they are being asked without opening a dialog.
+  await expect(boards(page).getByTestId("wd-blueprint-draft").locator("g.pele-node")).toHaveCount(1);
+  await expect(boards(page).getByTestId("wd-blueprint-empty")).toHaveCount(0);
   const buttons = boards(page).getByRole("button", { name: "打开架构草稿" });
   await buttons.first().click();
   const dialog = page.getByRole("dialog", { name: "架构草稿" });

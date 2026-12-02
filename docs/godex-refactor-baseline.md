@@ -210,6 +210,12 @@ go test ./internal/services/backend ./internal/runtime/cron -run 'TestWorkEmploy
 go test ./internal/services/backend -run 'TestBoundDesktopReview|TestDesktopFlowPins|TestFlowSessionLLMResultBeforeCheckpointReplaysAfterRestart|TestFlowSessionTurnInterruptSkipsOldWorkAndFencesLateResult|TestFlowSessionServiceSideEffectReplayUsesStableIdempotencyKey' -count=1
 ```
 
+### 发布风险简报试点
+
+在工作桌面概览中添加「发布风险简报」员工，选定证据所在的任务板项目，然后提供本次发布范围、版本和证据文件路径。员工先在无项目工具的回合核对交办范围。需要人决定时，工作桌面显示问题，提交回答后会续做原任务。需要修改代码或执行测试的交办显示「待转交」，用户可将原要求发送到桌面的主对话。岗位范围内的任务沿原任务卡及执行对话自动推进，范围核对和执行共用五个回合的上限。交付正文非空且每条原验收要求都已附证据时，任务进入人工验收。验收后可编辑交付风格和可复用流程，供下次交办使用。
+
+接口沿用员工的运行入口。传入 `{"input":"本次工作资料"}` 启用这条交付流程。回答、查看交付、验收及保存偏好分别使用该运行下的 `POST /answer`、`GET /delivery`、`POST /accept` 和 `PUT /learning`。在途步骤与回答由持久记录恢复，Cron 负责补偿未及时唤醒的工作。进程停止时仍在执行的工具回合沿用 `runtime.recovery.auto_resume_interrupted_turns` 设置。
+
 ## G01 gmem 内嵌验收
 
 以下 G01 至 G05 章节记录当时的试验及验收命令。现行构建已默认内嵌 gmem，在线影子召回与单桌面试点环境变量已移除。迁移后的桌面通过迁移回执解析索引和存储，个人与会话分区通过各自的切换标记解析。

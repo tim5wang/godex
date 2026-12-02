@@ -198,6 +198,7 @@ func renderWorkContextFeedback(detail workcontext.Detail, focus workcontext.Focu
 			fmt.Fprintf(&b, "%s: %s\n", label, textutil.TruncateRunes(v, 180))
 		}
 	}
+	b.WriteString(workcontext.BlueprintDigest(detail.Architecture))
 	writeItems("Next (suggestion)", detail.Context.Checkpoint.NextActions, 2)
 	writeItems("Blocked", detail.Context.Checkpoint.Blockers, 3)
 	writeItems("Unverified", detail.Context.Checkpoint.OpenQuestions, 2)

@@ -52,6 +52,11 @@ type mcpCallResult struct {
 type mcpContent struct {
 	Type string `json:"type"`
 	Text string `json:"text,omitempty"`
+	// Data/MimeType carry image (and other binary) content blocks. MCP returns
+	// these base64-encoded; dropping them silently loses screenshots, which is
+	// exactly what computer-use drivers rely on.
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
 }
 
 const mcpProtocolVersion = "2024-11-05"

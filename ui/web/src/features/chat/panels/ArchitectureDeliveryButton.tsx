@@ -7,6 +7,8 @@ import { formatTimelineTime } from "../../../lib/timelineUtils";
 import type { DeliveryRef } from "../../../lib/typesAgent";
 import { useNodeContextStore } from "../../../store/nodeContext";
 import { UiCardView } from "../../../components/UiCardView";
+import { BlueprintCanvas } from "../../workdesktop/BlueprintCanvas";
+import { buildBlueprint } from "../../workdesktop/blueprintModel";
 
 export function ArchitectureDeliveryButton({ token, delivery }: { token: string | null; delivery: DeliveryRef }) {
   const { t } = useI18n();
@@ -55,7 +57,7 @@ function ArchitectureDeliveryModal({ token, delivery, onClose }: {
   const card = preview?.delivery;
   const knownCard = card?.schema_version === 1 && card.component === "form";
   return (
-    <Modal open title={t("chat.capabilities.draftTitle")} onCancel={onClose} footer={null}>
+    <Modal open width={760} title={t("chat.capabilities.draftTitle")} onCancel={onClose} footer={null}>
       {query.isFetching ? <Spin /> : query.isError ? (
         <Alert type="error" showIcon message={query.error.message} />
       ) : card && !knownCard ? <Typography.Text>{card.summary}</Typography.Text> : preview ? (
@@ -65,6 +67,15 @@ function ArchitectureDeliveryModal({ token, delivery, onClose }: {
             { key: "expires", label: t("chat.capabilities.draftExpires"), children: formatTimelineTime(preview.expires_at) },
             { key: "status", label: t("chat.capabilities.draftStatus"), children: t(`chat.capabilities.draftStatuses.${status}`) },
           ]} />
+          {/* The draft as it would be drawn: an owner ruling on a flowchart should see the
+              flowchart, not only the list of rows it is made of. `wd-bp` scopes the palette. */}
+          <div className="wd-bp">
+            <BlueprintCanvas
+              blueprint={buildBlueprint({ architecture: preview.architecture })}
+              maxHeight={360}
+              labels={{ zoomIn: t("workDesktop.blueprintZoomIn"), zoomOut: t("workDesktop.blueprintZoomOut"), fit: t("workDesktop.blueprintFit"), rendering: t("workDesktop.blueprintRendering"), failed: t("workDesktop.blueprintRenderFailed") }}
+            />
+          </div>
           <List
             size="small"
             dataSource={preview.architecture.nodes}

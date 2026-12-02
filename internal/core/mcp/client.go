@@ -55,6 +55,16 @@ type CallResult struct {
 	Text    string `json:"text,omitempty"`
 	IsError bool   `json:"is_error,omitempty"`
 	Raw     string `json:"raw,omitempty"`
+	// Images are the image content blocks returned by the tool. They are kept
+	// separate from Text so callers can persist them as artifacts instead of
+	// forcing base64 into the model-visible transcript.
+	Images []ImageContent `json:"images,omitempty"`
+}
+
+// ImageContent is one image content block returned by an MCP tool.
+type ImageContent struct {
+	MimeType string `json:"mime_type,omitempty"`
+	Data     string `json:"data"` // standard base64
 }
 
 // Prompt is one prompt template exposed by a stdio MCP server.
@@ -588,12 +598,21 @@ func (m *Manager) CallTool(ctx context.Context, serverName, toolName string, arg
 				return nil, err
 			}
 			text := ""
+			images := make([]ImageContent, 0)
 			for _, content := range result.Content {
-				if content.Type == "text" {
+				switch content.Type {
+				case "text":
 					if text != "" {
 						text += "\n"
 					}
 					text += content.Text
+				case "image":
+					if content.Data != "" {
+						images = append(images, ImageContent{
+							MimeType: content.MimeType,
+							Data:     content.Data,
+						})
+					}
 				}
 			}
 			raw, _ := json.Marshal(result)
@@ -603,6 +622,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, toolName string, arg
 				Text:    text,
 				IsError: result.IsError,
 				Raw:     string(raw),
+				Images:  images,
 			}, nil
 		})
 	}

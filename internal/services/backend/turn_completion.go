@@ -14,6 +14,7 @@ import (
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/platform/logger"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
+	"github.com/tim5wang/godex/internal/services/workemployee"
 	"github.com/tim5wang/godex/internal/tools"
 )
 
@@ -25,7 +26,7 @@ func (s *sessionState) clearTurnDelivery(turnID string) {
 	}
 }
 
-func (s *sessionState) recordTurnDelivery(turnID, status, pendingRequestID, text string, attachments []message.AttachmentRef, runErr error) *events.TurnDelivery {
+func (s *sessionState) recordTurnDelivery(turnID, status, pendingRequestID, text string, attachments []message.AttachmentRef, runErr error, outcome *workemployee.Outcome) *events.TurnDelivery {
 	s.turnsMu.Lock()
 	defer s.turnsMu.Unlock()
 	idx := turnRecordIndex(s.turns, turnID)
@@ -55,6 +56,7 @@ func (s *sessionState) recordTurnDelivery(turnID, status, pendingRequestID, text
 		delivery.Failure = conversation.TurnFailureMessage(runErr)
 	}
 	s.turns[idx].Delivery = &delivery
+	s.turns[idx].EmployeeOutcome = outcome
 	return &delivery
 }
 
@@ -163,9 +165,14 @@ func (s *Service) commitAgentTurnOutcome(ctx context.Context, session *sessionSt
 		}
 	}
 	status = memoryVerificationTurnStatus(status, runErr)
+	var outcome *workemployee.Outcome
+	if worker != nil && worker.run.Host.EmployeeRunID != "" && publishDesktop && status == "completed" {
+		decision, body := workemployee.ParseOutcome(replyText)
+		outcome, replyText = &decision, body
+	}
 	var delivery *events.TurnDelivery
 	if worker == nil || !turnCanceled {
-		delivery = session.recordTurnDelivery(turnID, status, pendingRequestID, replyText, artifactAttachments, runErr)
+		delivery = session.recordTurnDelivery(turnID, status, pendingRequestID, replyText, artifactAttachments, runErr, outcome)
 	} else {
 		session.clearTurnDelivery(turnID)
 	}
@@ -208,13 +215,8 @@ func (s *Service) commitAgentTurnOutcome(ctx context.Context, session *sessionSt
 	}
 
 	if worker != nil && publishDesktop && status == "completed" {
-		publishDesktop = turnWriteErr == nil && persistErr == nil && delivery != nil
-		if publishDesktop {
-			if err := worker.linkDelivery(context.WithoutCancel(ctx), delivery.ID); err != nil {
-				publishDesktop = false
-				logger.Warnf("link taskboard delivery for %s/%s: %v", sessionID, turnID, err)
-			}
-		}
+		publishDesktop = turnWriteErr == nil && persistErr == nil && delivery != nil &&
+			s.publishWorkerDelivery(ctx, session, worker, delivery.ID)
 	}
 	s.publishTurnCompletion(session, turnID, status, updatedAt, priorMessageCount, persistErr == nil, publishDesktop, delivery)
 
@@ -227,4 +229,16 @@ func (s *Service) commitAgentTurnOutcome(ctx context.Context, session *sessionSt
 		PendingRequestID: pendingRequestID,
 		UpdatedAt:        updatedAt,
 	}, returnErr
+}
+
+func (s *Service) publishWorkerDelivery(ctx context.Context, session *sessionState, worker *taskboardWorkerTurn, deliveryID string) bool {
+	if worker.run.Host.EmployeeRunID != "" {
+		go s.wakeEmployeeDelivery(session, worker)
+		return false // The managed run owns submission to the workspace.
+	}
+	if err := worker.linkDelivery(context.WithoutCancel(ctx), deliveryID); err != nil {
+		logger.Warnf("link taskboard delivery for %s/%s: %v", session.id, worker.run.Host.TurnID, err)
+		return false
+	}
+	return true
 }

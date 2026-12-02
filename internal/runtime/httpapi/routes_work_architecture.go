@@ -55,6 +55,16 @@ func registerWorkArchitectureRoutes(handle func(string, workContextRoute), servi
 		}
 		return result.Architecture, nil
 	})
+	// The owner marking state by hand. Separate from the document PUT: it bumps no revision.
+	handle("PUT /v1/work-contexts/{id}/architecture/progress", func(r *http.Request, store *workcontext.Store, scope workcontext.Scope) (any, error) {
+		var input struct {
+			Updates []workcontext.ProgressUpdate `json:"updates"`
+		}
+		if err := decodeJSON(r, &input); err != nil {
+			return nil, invalidJSON(err)
+		}
+		return store.UpdateArchitectureProgress(r.Context(), scope, contextID(r), input.Updates)
+	})
 	registerArchitectureCommandRoute(handle, run, invalidJSON, "preview", identity.ArchitecturePreview)
 	registerArchitectureCommandRoute(handle, run, invalidJSON, "commit", identity.ArchitectureCommit)
 	registerArchitectureCommandRoute(handle, run, invalidJSON, "withdraw", identity.ArchitectureWithdraw)

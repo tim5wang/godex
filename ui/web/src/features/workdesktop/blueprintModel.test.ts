@@ -1,385 +1,219 @@
 import { describe, expect, it } from "vitest";
-import {
-  architectureFromDerived,
-  buildArchitecture,
-  cardStatusClass,
-  isActiveTask,
-  moduleSegments,
-  rollupStatusClass,
-  shortLabel,
-  toMermaidSource,
-  workerStatusClass,
-} from "./blueprintModel";
-import type { TaskboardCard } from "../../lib/typesProduct";
-import type { WorkDelegation, WorkSessionLink } from "../../lib/apiWorkContext";
+import { buildBlueprint, clip, flowState, neighbourhood, nodeLabel, rollup, taskState } from "./blueprintModel";
+import type { WorkArchitecture, WorkDelegation, WorkSessionLink } from "../../lib/apiWorkContext";
 
-// The blueprint draws ARCHITECTURE first and work second, so the tests are mostly about
-// that ordering: the skeleton must be stable, the work must fold onto it, and detail must
-// come from a click rather than from the canvas.
+const node = (id: string, name: string, extra: Partial<WorkArchitecture["nodes"][number]> = {}) => ({
+  id, name, kind: "module", parent_id: "", paths: [], note: "", ...extra,
+});
 
-function card(overrides: Partial<TaskboardCard>): TaskboardCard {
+/** entry layer (api, tui) → core → store, with one external dependency off to the side. */
+function architecture(progress?: WorkArchitecture["progress"]): WorkArchitecture {
   return {
-    id: "card-1", project_id: "p1", title: "t", urgency: "normal", status: "todo",
-    version: 1, created_by: "u", updated_by: "u", created_at: "", updated_at: "",
-    ...overrides,
-  } as TaskboardCard;
-}
-
-function delegation(overrides: Partial<WorkDelegation> & { card?: TaskboardCard | null }): WorkDelegation {
-  return {
-    id: "d1", request_id: "r1", card_id: overrides.card?.id ?? "card-1", project_id: "p1",
-    title: "委派任务", pack: "", state: "reserved", created_at: "",
-    ...overrides,
-  } as WorkDelegation;
-}
-
-describe("shortLabel", () => {
-  it("keeps a short label whole and clips a long one", () => {
-    expect(shortLabel("回滚")).toBe("回滚");
-    // A long module or title must not widen a box: the map is scanned by position.
-    const clipped = shortLabel("补齐发布回滚路径并跑通全部看板用例的完整验收流程");
-    expect(clipped.length).toBeLessThanOrEqual(15);
-    expect(clipped.endsWith("…")).toBe(true);
-  });
-
-  it("clips at a separator only when that keeps most of the allowed width", () => {
-    const late = shortLabel("补齐发布回滚路径 · 跑通看板用例", 14);
-    expect(late).toBe("补齐发布回滚路径…");
-    const early = shortLabel("工作桌面 · 长期维护与持续演进", 14);
-    expect(early.endsWith("…")).toBe(true);
-    expect(early.length).toBeGreaterThan("工作桌面 ·…".length);
-  });
-
-  it("collapses whitespace and tolerates empty input", () => {
-    expect(shortLabel("  a   b  ")).toBe("a b");
-    expect(shortLabel("")).toBe("");
-    expect(shortLabel(undefined as unknown as string)).toBe("");
-  });
-});
-
-describe("moduleSegments", () => {
-  it("yields the two levels the map navigates by", () => {
-    // One level is too coarse ("internal" holds everything); three is a package path
-    // nobody navigates by.
-    expect(moduleSegments("ui/web/src/App.tsx")).toEqual(["ui", "ui/web"]);
-    expect(moduleSegments("internal/plugins/taskboard/ledger.go")).toEqual(["internal", "internal/plugins"]);
-    expect(moduleSegments("./docs/a.md")).toEqual(["docs"]);
-    expect(moduleSegments("Makefile")).toEqual(["Makefile"]);
-    expect(moduleSegments("")).toEqual([]);
-    expect(moduleSegments("internal/")).toEqual(["internal"]);
-  });
-});
-
-describe("status mapping", () => {
-  it("paints a card awaiting acceptance as blocked, never as done or running", () => {
-    // The card is waiting on a HUMAN; painting it like finished work hides the only state
-    // that needs the user.
-    expect(cardStatusClass("in_review")).toBe("gx-blocked");
-    expect(cardStatusClass("done")).toBe("gx-completed");
-    expect(cardStatusClass("in_progress")).toBe("gx-running");
-    expect(cardStatusClass("todo")).toBe("gx-pending");
-    expect(cardStatusClass("weird")).toBe("gx-unknown");
-  });
-
-  it("rolls a box's colour up by who is waiting, not by how many", () => {
-    // One card awaiting acceptance outranks any number of running ones.
-    expect(rollupStatusClass(["in_progress", "in_progress", "in_review"])).toBe("gx-blocked");
-    expect(rollupStatusClass(["todo", "in_progress"])).toBe("gx-running");
-    expect(rollupStatusClass(["done", "done"])).toBe("gx-completed");
-    expect(rollupStatusClass(["todo", "done"])).toBe("gx-pending");
-    // No work is muted, not "pending": pending would imply queued work that is not there.
-    expect(rollupStatusClass([])).toBe("gx-idle");
-  });
-
-  it("counts only in-progress and in-review as active", () => {
-    expect(isActiveTask("in_progress")).toBe(true);
-    expect(isActiveTask("in_review")).toBe(true);
-    expect(isActiveTask("done")).toBe(false);
-    expect(isActiveTask("todo")).toBe(false);
-    expect(isActiveTask(undefined)).toBe(false);
-  });
-
-  it("reports a failed execution as failed even when the session is not running", () => {
-    expect(workerStatusClass("failed", false)).toBe("gx-failed");
-    expect(workerStatusClass("running", true)).toBe("gx-running");
-    expect(workerStatusClass("completed", false)).toBe("gx-completed");
-    expect(workerStatusClass(undefined, false)).toBe("gx-pending");
-  });
-});
-
-describe("buildArchitecture", () => {
-  it("draws the module skeleton from reported paths, with the root above it", () => {
-    const graph = buildArchitecture({
-      streamTitle: "工作桌面完善",
-      delegations: [
-        delegation({ card: card({ id: "c1", status: "in_progress", observed_paths: ["internal/plugins/taskboard/ledger.go"] }) }),
-        delegation({ id: "d2", card: card({ id: "c2", status: "done", touched_paths: ["ui/web/src/App.tsx"] }) }),
-      ],
-      sessions: [],
-    });
-    expect(graph.empty).toBe(false);
-    const root = graph.nodes.find((node) => node.kind === "root")!;
-    expect(root.label).toContain("2");
-    // Two top-level modules (internal, ui) and their two submodules are all on the map.
-    const modules = graph.nodes.filter((node) => node.kind === "module");
-    expect(modules.map((node) => node.path).sort()).toEqual(["internal", "ui"]);
-    const subs = graph.nodes.filter((node) => node.kind === "submodule").map((node) => node.path).sort();
-    expect(subs).toEqual(["internal/plugins", "ui/web"]);
-    // Everything hangs off the root by `contains`.
-    expect(graph.edges.every((edge) => edge.kind === "contains")).toBe(true);
-    expect(graph.edges.filter((edge) => edge.from === root.id).map((edge) => edge.to)).toHaveLength(modules.length);
-  });
-
-  it("keeps the skeleton stable when the work changes, and only recolours it", () => {
-    // The whole point of architecture-first: a card changing state must not move a box.
-    const paths = { observed_paths: ["internal/plugins/taskboard/ledger.go"] };
-    const before = buildArchitecture({
-      streamTitle: "s",
-      delegations: [delegation({ card: card({ id: "c1", status: "in_progress", ...paths }) })],
-      sessions: [],
-    });
-    const after = buildArchitecture({
-      streamTitle: "s",
-      delegations: [delegation({ card: card({ id: "c1", status: "in_review", ...paths }) })],
-      sessions: [],
-    });
-    expect(after.nodes.map((node) => node.path)).toEqual(before.nodes.map((node) => node.path));
-    const beforeInternal = before.nodes.find((node) => node.path === "internal")!;
-    const afterInternal = after.nodes.find((node) => node.path === "internal")!;
-    expect(beforeInternal.statusClass).toBe("gx-running");
-    expect(afterInternal.statusClass).toBe("gx-blocked");
-  });
-
-  it("gives each module a workload, and a parent's workload includes its submodules", () => {
-    const graph = buildArchitecture({
-      streamTitle: "s",
-      delegations: [
-        delegation({ card: card({ id: "c1", status: "in_progress", observed_paths: ["internal/plugins/x.go"] }) }),
-        delegation({ id: "d2", card: card({ id: "c2", status: "todo", observed_paths: ["internal/core/y.go"] }) }),
-      ],
-      sessions: [],
-    });
-    // Clicking the submodule shows only its own task.
-    expect(graph.workload["internal/plugins"]!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
-    // Clicking the parent must not show an empty panel: its work lives one level down.
-    expect(graph.workload["internal"]!.tasks.map((task) => task.cardId).sort()).toEqual(["c1", "c2"]);
-    // The root panel is the whole project.
-    expect(graph.workload[""]!.tasks).toHaveLength(2);
-  });
-
-  it("puts work with no reported paths in one honest box instead of dropping it", () => {
-    const graph = buildArchitecture({
-      streamTitle: "s",
-      delegations: [delegation({ card: card({ id: "c1", status: "todo" }) })],
-      sessions: [],
-    });
-    // A task with no paths is a recording gap, not a task that does not exist.
-    const unclassified = graph.nodes.find((node) => node.path === "?");
-    expect(unclassified).toBeDefined();
-    expect(graph.workload["?"]!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
-    // And it still hangs off the architecture, so nothing floats unconnected.
-    expect(graph.edges.some((edge) => edge.to === unclassified!.id)).toBe(true);
-  });
-
-  it("attaches a worker to every module its card touches, deepest first", () => {
-    const sessions: WorkSessionLink[] = [
-      { id: "l1", session_id: "sess-1", topic: "跑验收", role: "worker", created_at: "" },
-    ];
-    const graph = buildArchitecture({
-      streamTitle: "s",
-      delegations: [delegation({
-        card: card({
-          id: "c1", status: "in_progress",
-          observed_paths: ["internal/plugins/taskboard/ledger.go"],
-          executions: [{ id: "e1", session_id: "sess-1", status: "running", started_at: "" }],
-        }),
-      })],
-      sessions,
-    });
-    // Both zoom levels show it, because the two panels ARE different zoom levels.
-    expect(graph.workload["internal/plugins"]!.workers.map((worker) => worker.sessionId)).toEqual(["sess-1"]);
-    expect(graph.workload["internal"]!.workers.map((worker) => worker.sessionId)).toEqual(["sess-1"]);
-    expect(graph.workload[""]!.workers.map((worker) => worker.sessionId)).toEqual(["sess-1"]);
-    expect(graph.workload["internal/plugins"]!.workers[0]!.statusClass).toBe("gx-running");
-  });
-
-  it("caps the map so a large repo stays readable", () => {
-    const many = Array.from({ length: 30 }, (_, i) => delegation({
-      id: `d${i}`,
-      card: card({ id: `c${i}`, status: "todo", observed_paths: [`mod${i}/pkg/leaf${i}.go`] }),
-    }));
-    const graph = buildArchitecture({ streamTitle: "s", delegations: many, sessions: [] });
-    expect(graph.nodes.filter((node) => node.kind === "module").length).toBeLessThanOrEqual(8);
-  });
-
-  it("says there is nothing to draw when there is no work and no plan", () => {
-    const bare = buildArchitecture({ streamTitle: "s", delegations: [], sessions: [] });
-    expect(bare.empty).toBe(true);
-    expect(bare.source).toBe("");
-    // With next actions it draws them rather than an empty frame.
-    const planned = buildArchitecture({
-      streamTitle: "s", delegations: [], sessions: [], nextActions: ["固定权重对比参数"],
-    });
-    expect(planned.empty).toBe(false);
-    expect(planned.nodes.some((node) => node.path.startsWith("plan/"))).toBe(true);
-  });
-
-  it("ignores a delegation whose card is gone rather than drawing a ghost", () => {
-    const graph = buildArchitecture({
-      streamTitle: "s",
-      delegations: [delegation({ card: null })],
-      sessions: [], nextActions: ["x"],
-    });
-    expect(graph.workload[""]?.tasks ?? []).toHaveLength(0);
-    expect(graph.nodes.some((node) => node.path === "?")).toBe(false);
-  });
-});
-
-describe("toMermaidSource", () => {
-  it("reads top-down and uses :::class, never classDef", () => {
-    const source = toMermaidSource(
-      [{ id: "arch", kind: "root", path: "", parentPath: "", name: "s", label: "s ·1", statusClass: "gx-running", title: "s", taskCount: 1, activeCount: 1 }],
-      [],
-    );
-    // TB because an architecture reads as a hierarchy and the dock is a tall column.
-    expect(source.split("\n")[0]).toBe("flowchart TB");
-    expect(source).toContain('arch["s ·1"]:::gx-running');
-    // classDef would write fill/stroke inline and outrank the theme CSS (and a styleless
-    // classDef is a syntax error in Pele).
-    expect(source).not.toContain("classDef");
-  });
-
-  it("escapes quotes and newlines so a title cannot break the syntax", () => {
-    const source = toMermaidSource(
-      [{ id: "arch", kind: "root", path: "", parentPath: "", name: "s", label: 'a"b\nc', statusClass: "gx-idle", title: "", taskCount: 0, activeCount: 0 }],
-      [],
-    );
-    expect(source).toContain('arch["a b c"]:::gx-idle');
-  });
-});
-
-// A DECLARED architecture is the whole point of this feature: the frame is authored, so it
-// shows modules nobody has worked on yet and does not move when the backlog does. These
-// tests pin that it wins over the derived skeleton, that work still folds onto it by path
-// claim, and that the derived map can be frozen into it.
-describe("declared architecture", () => {
-  const declared = {
-    revision: 3,
-    updated_at: "2026-11-21T00:00:00Z",
     nodes: [
-      { id: "ui", name: "前端", kind: "module", parent_id: "", paths: ["ui"], note: "" },
-      { id: "core", name: "内核", kind: "module", parent_id: "", paths: ["internal"], note: "" },
-      { id: "plugins", name: "插件层", kind: "module", parent_id: "core", paths: ["internal/plugins"], note: "" },
+      node("entry", "入口层", { kind: "layer" }),
+      node("api", "HTTP API", { parent_id: "entry", paths: ["internal/runtime/httpapi"] }),
+      node("tui", "TUI", { parent_id: "entry", paths: ["internal/tui"] }),
+      node("core", "会话运行时", { kind: "service", paths: ["internal/core"], note: "一轮对话的调度" }),
+      node("db", "存储", { kind: "store", paths: ["internal/core/workcontext"] }),
+      node("llm", "模型供应商", { kind: "external" }),
     ],
+    edges: [
+      { from: "api", to: "core", label: "请求" },
+      { from: "tui", to: "core" },
+      { from: "core", to: "db", label: "写入" },
+      { from: "core", to: "llm", label: "调用" },
+    ],
+    revision: 3,
+    updated_at: "",
+    progress,
   };
+}
 
-  it("draws the authored tree even for modules with no work at all", () => {
-    // `ui` has no task anywhere near it. A derived skeleton would simply omit it; an
-    // authored one draws it, because the structure of the project is not a function of
-    // which parts happen to be busy.
-    const graph = buildArchitecture({
-      streamTitle: "s",
-      delegations: [delegation({ card: card({ id: "c1", status: "in_progress", observed_paths: ["internal/plugins/x.go"] }) })],
-      sessions: [],
-      architecture: declared,
-    });
-    expect(graph.origin).toBe("declared");
-    // In declared mode the box key is the AUTHORED id, so the fixture's ids are the keys.
-    const byPath = new Map(graph.nodes.map((node) => [node.path, node]));
-    expect(byPath.has("ui")).toBe(true);
-    expect(byPath.get("ui")!.taskCount).toBe(0);
-    expect(byPath.get("ui")!.statusClass).toBe("gx-idle");
-    // The name is what a reader sees: printing the key would show "plugins".
-    expect(byPath.get("ui")!.name).toBe("前端");
-    expect(byPath.get("plugins")!.name).toBe("插件层");
-    // And the node that DOES own the work is not empty.
-    expect(byPath.get("plugins")!.taskCount).toBe(1);
+function delegation(cardId: string, status: string, paths: string[], sessionId?: string): WorkDelegation {
+  return {
+    id: `del-${cardId}`, title: `任务 ${cardId}`,
+    card: { id: cardId, title: `任务 ${cardId}`, status, observed_paths: paths, executions: sessionId ? [{ session_id: sessionId, status: "running" }] : [] },
+  } as unknown as WorkDelegation;
+}
+
+describe("buildBlueprint", () => {
+  it("is empty without a declared architecture, and derives nothing from the backlog", () => {
+    // A skeleton guessed from the paths today's cards touch is a picture of the backlog. Even
+    // with work in flight the model must ask for a real architecture instead of inventing one.
+    const blueprint = buildBlueprint({ delegations: [delegation("c1", "in_progress", ["internal/core/x.go"])] });
+    expect(blueprint.empty).toBe(true);
+    expect(blueprint.source).toBe("");
+    expect(blueprint.nodes).toHaveLength(0);
   });
 
-  it("files a task under the DEEPEST matching claim, not the broadest", () => {
-    const graph = buildArchitecture({
-      streamTitle: "s",
-      delegations: [delegation({ card: card({ id: "c1", status: "in_progress", observed_paths: ["internal/plugins/taskboard/x.go"] }) })],
-      sessions: [],
-      architecture: declared,
-    });
-    // Both "core" and "plugins" claim the path, but the plugin task belongs in the narrower box.
-    expect(graph.workload["plugins"]!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
-    // The parent still shows it: clicking a layer must not read as empty.
-    expect(graph.workload["core"]!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
-    // The unrelated module claims nothing.
-    expect(graph.workload["ui"]?.tasks ?? []).toEqual([]);
+  it("draws containment as frames and only declared flows as arrows", () => {
+    const blueprint = buildBlueprint({ architecture: architecture() });
+    const lines = blueprint.source.split("\n");
+    expect(lines[0]).toBe("flowchart TB");
+    // The layer is a subgraph holding its two children — not a box with two arrows to them,
+    // which is the outline-in-a-diagram this replaced.
+    const open = lines.findIndex((line) => line.includes('subgraph n0["入口层"]'));
+    const close = lines.indexOf("  end");
+    expect(open).toBeGreaterThan(0);
+    expect(lines.slice(open + 1, close).map((line) => line.trim().slice(0, 2))).toEqual(["n1", "n2"]);
+    // Exactly the four declared flows, labels on the ones that have one.
+    expect(lines.filter((line) => line.includes("-->"))).toEqual([
+      "  n1 -->|请求| n3",
+      "  n2 --> n3",
+      "  n3 -->|写入| n4",
+      "  n3 -->|调用| n5",
+    ]);
+    // Kind picks the shape: a store is a cylinder, an external system a stadium.
+    expect(blueprint.source).toContain('n4[("存储")]');
+    expect(blueprint.source).toContain('n5(["模型供应商"])');
+    expect(blueprint.edges[0]!.domId).toBe("L_n1_n3_0");
   });
 
-  it("keeps the frame identical when only the work changes", () => {
-    const paths = { observed_paths: ["internal/plugins/x.go"] };
-    const before = buildArchitecture({
-      streamTitle: "s",
-      delegations: [delegation({ card: card({ id: "c1", status: "in_progress", ...paths }) })],
-      sessions: [], architecture: declared,
-    });
-    const after = buildArchitecture({
-      streamTitle: "s",
-      delegations: [delegation({ card: card({ id: "c1", status: "in_review", ...paths }) })],
-      sessions: [], architecture: declared,
-    });
-    // Same boxes, same order: only the colour may differ. This is the property a derived
-    // skeleton cannot offer.
-    expect(after.nodes.map((node) => node.path)).toEqual(before.nodes.map((node) => node.path));
-    // The EDGES are the frame, and they must not move either.
-    expect(after.edges).toEqual(before.edges);
-    // The source string necessarily differs: it carries the status class, which is the thing
-    // that just changed. Asserting byte-equality here would have asserted "nothing updates".
-    expect(after.source).not.toBe(before.source);
-    expect(after.nodes.find((node) => node.path === "core")!.statusClass).toBe("gx-blocked");
+  it("honours the requested direction", () => {
+    expect(buildBlueprint({ architecture: architecture(), direction: "LR" }).source.startsWith("flowchart LR")).toBe(true);
   });
 
-  it("puts work that matches no declared claim into the unclassified box", () => {
-    const graph = buildArchitecture({
-      streamTitle: "s",
-      delegations: [delegation({ card: card({ id: "c1", status: "todo", observed_paths: ["scripts/build.sh"] }) })],
-      sessions: [],
-      architecture: declared,
+  it("paints an explicit mark, and puts a live note on the box", () => {
+    const blueprint = buildBlueprint({
+      architecture: architecture({
+        nodes: {
+          api: { status: "done", note: "路由已上线", updated_at: "t" },
+          core: { status: "active", note: "接入流式输出", updated_at: "t" },
+          db: { status: "blocked", note: "等迁移窗口", updated_at: "t" },
+        },
+      }),
     });
-    // Not silently dropped, and not forced into a module it does not belong to.
-    expect(graph.workload["?"]!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
+    const byId = new Map(blueprint.nodes.map((item) => [item.id, item]));
+    expect(byId.get("api")).toMatchObject({ status: "done", marked: true });
+    // A finished box needs no second line; a live or stuck one says what is happening.
+    expect(nodeLabel(byId.get("api")!)).toBe("✓ HTTP API");
+    expect(nodeLabel(byId.get("core")!)).toBe("● 会话运行时<br/>接入流式输出");
+    expect(nodeLabel(byId.get("db")!)).toBe("! 存储<br/>等迁移窗口");
+    expect(blueprint.source).toContain(":::gx-completed");
+    expect(blueprint.source).toContain(":::gx-running");
+    expect(blueprint.source).toContain(":::gx-failed");
   });
 
-  it("freezes a derived skeleton into a declared document that keeps the same boxes", () => {
-    const derived = buildArchitecture({
-      streamTitle: "s",
+  it("reads an unmarked box off the cards whose paths it claims, deepest claim first", () => {
+    const blueprint = buildBlueprint({
+      architecture: architecture(),
       delegations: [
-        delegation({ card: card({ id: "c1", status: "in_progress", observed_paths: ["internal/plugins/x.go"] }) }),
-        delegation({ id: "d2", card: card({ id: "c2", status: "todo", observed_paths: ["ui/web/src/App.tsx"] }) }),
+        // Under both `internal/core` and `internal/core/workcontext`: the narrower box wins.
+        delegation("c1", "in_review", ["internal/core/workcontext/store.go"]),
+        delegation("c2", "in_progress", ["internal/core/agent.go"], "s1"),
+        delegation("c3", "todo", ["docs/readme.md"]),
       ],
-      sessions: [],
+      sessions: [{ id: "l1", session_id: "s1", topic: "接入流式", role: "worker" } as WorkSessionLink],
     });
-    expect(derived.origin).toBe("derived");
+    const byId = new Map(blueprint.nodes.map((item) => [item.id, item]));
+    expect(byId.get("db")).toMatchObject({ status: "review", marked: false });
+    expect(byId.get("db")!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
+    expect(byId.get("core")!.status).toBe("active");
+    expect(byId.get("core")!.workers).toEqual([{ sessionId: "s1", topic: "接入流式", running: true }]);
+    // No node claims docs/: the card is reported, never drawn as an invented box.
+    expect(blueprint.unclaimed.map((task) => task.cardId)).toEqual(["c3"]);
+    expect(blueprint.nodes).toHaveLength(6);
+  });
 
-    const frozen = architectureFromDerived(derived);
-    // Roots and the pending-action boxes are not structure, so they must not be frozen in.
-    expect(frozen.nodes.some((node) => node.paths.some((path) => path.startsWith("plan/")))).toBe(false);
-    expect(frozen.nodes.map((node) => node.paths[0]).sort()).toEqual(["internal", "internal/plugins", "ui", "ui/web"]);
-    // A submodule is reparented onto its top-level module, so the tree stays drawable.
-    const plugins = frozen.nodes.find((node) => node.paths[0] === "internal/plugins")!;
-    const core = frozen.nodes.find((node) => node.paths[0] === "internal")!;
-    expect(plugins.parent_id).toBe(core.id);
-
-    // Re-drawing from the frozen document yields the SAME module boxes: the freeze is
-    // lossless for structure, which is what makes it safe to switch modes.
-    const redrawn = buildArchitecture({
-      streamTitle: "s",
-      delegations: [
-        delegation({ card: card({ id: "c1", status: "in_progress", observed_paths: ["internal/plugins/x.go"] }) }),
-        delegation({ id: "d2", card: card({ id: "c2", status: "todo", observed_paths: ["ui/web/src/App.tsx"] }) }),
-      ],
-      sessions: [],
-      architecture: frozen,
+  it("lets a mark override what the cards say", () => {
+    const blueprint = buildBlueprint({
+      architecture: architecture({ nodes: { core: { status: "done", updated_at: "t" } } }),
+      delegations: [delegation("c2", "in_progress", ["internal/core/agent.go"])],
     });
-    expect(redrawn.origin).toBe("declared");
-    const drawnPaths = redrawn.nodes.filter((node) => node.kind !== "root").map((node) => node.path).sort();
-    expect(drawnPaths).toEqual(["internal", "internal/plugins", "ui", "ui/web"]);
-    // And the work still lands on the same boxes after the switch.
-    expect(redrawn.workload["internal/plugins"]!.tasks.map((task) => task.cardId)).toEqual(["c1"]);
+    expect(blueprint.nodes.find((item) => item.id === "core")).toMatchObject({ status: "done", marked: true });
+  });
+
+  it("rolls a frame up from its children and counts only leaves", () => {
+    const blueprint = buildBlueprint({
+      architecture: architecture({
+        nodes: {
+          api: { status: "done", updated_at: "t" },
+          tui: { status: "active", updated_at: "t" },
+          core: { status: "done", updated_at: "t" },
+        },
+      }),
+    });
+    expect(blueprint.nodes.find((item) => item.id === "entry")).toMatchObject({ group: true, status: "active", marked: false });
+    // Five leaves (the frame is not a unit of work): two done, one active, two unmarked.
+    expect(blueprint.summary).toMatchObject({ total: 5, percent: 40 });
+    expect(blueprint.summary.counts).toMatchObject({ done: 2, active: 1, none: 2 });
+  });
+
+  it("derives an arrow's state from its ends unless the arrow itself is marked", () => {
+    const blueprint = buildBlueprint({
+      architecture: architecture({
+        nodes: {
+          api: { status: "done", updated_at: "t" },
+          core: { status: "done", updated_at: "t" },
+          db: { status: "active", updated_at: "t" },
+          llm: { status: "planned", updated_at: "t" },
+        },
+        edges: { "tui->core": { status: "blocked", note: "协议未定", updated_at: "t" } },
+      }),
+    });
+    const state = (from: string, to: string) => blueprint.edges.find((edge) => edge.from === from && edge.to === to)!.status;
+    expect(state("api", "core")).toBe("done");
+    expect(state("core", "db")).toBe("active");
+    expect(state("core", "llm")).toBe("planned");
+    expect(state("tui", "core")).toBe("blocked");
+  });
+
+  it("drops an edge whose end is not declared instead of drawing a dangling arrow", () => {
+    const doc = architecture();
+    doc.edges!.push({ from: "core", to: "ghost" });
+    expect(buildBlueprint({ architecture: doc }).edges).toHaveLength(4);
+  });
+
+  it("keeps quotes and markup out of the diagram source", () => {
+    const doc: WorkArchitecture = { nodes: [node("a", 'x"y<b>z'), node("b", "B")], edges: [{ from: "a", to: "b", label: 'p|"q' }], revision: 1, updated_at: "" };
+    const { source } = buildBlueprint({ architecture: doc });
+    expect(source).toContain('n0["x y b z"]');
+    expect(source).not.toContain('"q');
+  });
+});
+
+describe("state helpers", () => {
+  it("maps card statuses, keeping awaiting-acceptance apart from running", () => {
+    expect(taskState("in_progress")).toBe("active");
+    expect(taskState("in_review")).toBe("review");
+    expect(taskState("done")).toBe("done");
+    expect(taskState("backlog")).toBe("planned");
+    expect(taskState(undefined)).toBe("none");
+  });
+
+  it("rolls up by who is waiting, not by count", () => {
+    expect(rollup([])).toBe("none");
+    expect(rollup(["none", "none"])).toBe("none");
+    expect(rollup(["active", "active", "blocked"])).toBe("blocked");
+    expect(rollup(["active", "review"])).toBe("review");
+    expect(rollup(["done", "done"])).toBe("done");
+    // Partly done and nothing running is still "underway".
+    expect(rollup(["done", "planned"])).toBe("active");
+    expect(rollup(["done", "none"])).toBe("active");
+    expect(rollup(["planned", "none"])).toBe("planned");
+  });
+
+  it("reads a flow off its ends", () => {
+    expect(flowState("done", "done")).toBe("done");
+    expect(flowState("done", "active")).toBe("active");
+    expect(flowState("none", "review")).toBe("active");
+    expect(flowState("done", "blocked")).toBe("blocked");
+    expect(flowState("done", "planned")).toBe("planned");
+    expect(flowState("none", "none")).toBe("none");
+  });
+
+  it("clips by characters, not UTF-16 units", () => {
+    expect(clip("短名", 16)).toBe("短名");
+    expect(clip("一二三四五六七八九十", 6)).toBe("一二三四五…");
+    expect([...clip("😀😀😀😀😀😀", 4)]).toHaveLength(4);
+  });
+});
+
+describe("neighbourhood", () => {
+  it("keeps a box, what is inside it, and what it exchanges a flow with", () => {
+    const blueprint = buildBlueprint({ architecture: architecture() });
+    expect([...neighbourhood(blueprint, "db")].sort()).toEqual(["core", "db"]);
+    // Selecting the frame keeps its children and whatever THEY talk to.
+    expect([...neighbourhood(blueprint, "entry")].sort()).toEqual(["api", "core", "entry", "tui"]);
   });
 });

@@ -17,11 +17,18 @@ import (
 
 type EmployeeRunView struct {
 	workcontext.EmployeeRun
-	Execution        *taskboard.Execution  `json:"execution,omitempty"`
-	Delivery         *protocol.DeliveryRef `json:"delivery,omitempty"`
-	Status           string                `json:"status"`
-	CardStatus       string                `json:"card_status,omitempty"`
-	PendingRequestID string                `json:"pending_request_id,omitempty"`
+	Execution         *taskboard.Execution  `json:"execution,omitempty"`
+	Delivery          *protocol.DeliveryRef `json:"delivery,omitempty"`
+	Status            string                `json:"status"`
+	CardStatus        string                `json:"card_status,omitempty"`
+	PendingRequestID  string                `json:"pending_request_id,omitempty"`
+	Managed           bool                  `json:"managed,omitempty"`
+	Step              int                   `json:"step,omitempty"`
+	StepLimit         int                   `json:"step_limit,omitempty"`
+	Detail            string                `json:"detail,omitempty"`
+	Assignment        string                `json:"assignment,omitempty"`
+	QuestionTurnID    string                `json:"question_turn_id,omitempty"`
+	ProposedProcedure string                `json:"proposed_procedure,omitempty"`
 }
 
 type EmployeeView struct {
@@ -82,11 +89,22 @@ func (s *Service) WorkEmployee(ctx context.Context, scope workcontext.Scope, des
 }
 
 func (s *Service) TriggerWorkEmployee(ctx context.Context, scope workcontext.Scope, desktopID, key string) (EmployeeRunView, error) {
+	return s.StartWorkEmployee(ctx, scope, desktopID, key, nil)
+}
+
+func (s *Service) StartWorkEmployee(ctx context.Context, scope workcontext.Scope, desktopID, key string, input *string) (EmployeeRunView, error) {
 	key = strings.TrimSpace(key)
 	if key == "" || len(key) > 128 {
 		return EmployeeRunView{}, fmt.Errorf("%w: an idempotency key of at most 128 bytes is required", workcontext.ErrInvalid)
 	}
-	return s.triggerWorkEmployee(ctx, workcontext.EmployeeTick{Scope: scope, ContextID: desktopID, Trigger: "manual:" + key}, s.now())
+	if input != nil {
+		normalized := strings.TrimSpace(*input)
+		if len(normalized) > 8000 {
+			return EmployeeRunView{}, fmt.Errorf("%w: run input exceeds 8000 bytes", workcontext.ErrInvalid)
+		}
+		input = &normalized
+	}
+	return s.triggerWorkEmployee(ctx, workcontext.EmployeeTick{Scope: scope, ContextID: desktopID, Trigger: "manual:" + key}, input, s.now())
 }
 
 // TickWorkEmployees is called by the existing cron dispatcher. Taskboard owns
@@ -102,7 +120,16 @@ func (s *Service) TickWorkEmployees(ctx context.Context, now time.Time) error {
 	}
 	var result error
 	for _, tick := range ticks {
-		if _, err := s.triggerWorkEmployee(ctx, tick, now); err != nil {
+		if _, err := s.triggerWorkEmployee(ctx, tick, nil, now); err != nil {
+			result = errors.Join(result, err)
+		}
+	}
+	pending, err := store.PendingEmployeeDeliveries(ctx)
+	if err != nil {
+		return errors.Join(result, err)
+	}
+	for _, item := range pending {
+		if err := s.advanceEmployeeDelivery(ctx, item); err != nil {
 			result = errors.Join(result, err)
 		}
 	}
@@ -119,7 +146,7 @@ func (s *Service) SetWorkEmployeeEnabled(ctx context.Context, scope workcontext.
 	return store.SetEmployeeEnabled(ctx, scope, desktopID, enabled, s.now())
 }
 
-func (s *Service) triggerWorkEmployee(ctx context.Context, tick workcontext.EmployeeTick, now time.Time) (EmployeeRunView, error) {
+func (s *Service) triggerWorkEmployee(ctx context.Context, tick workcontext.EmployeeTick, input *string, now time.Time) (EmployeeRunView, error) {
 	s.employeeMu.Lock()
 	defer s.employeeMu.Unlock()
 	store, err := s.WorkContexts()
@@ -129,7 +156,7 @@ func (s *Service) triggerWorkEmployee(ctx context.Context, tick workcontext.Empl
 	if tick.Due != "" && s.employeeAwaitingOutcome(ctx, store, tick) {
 		return EmployeeRunView{}, nil
 	}
-	employee, run, err := store.ReserveEmployeeRun(ctx, tick.Scope, tick.ContextID, tick.Trigger, tick.Due, now)
+	employee, run, err := store.ReserveEmployeeRun(ctx, tick.Scope, tick.ContextID, tick.Trigger, tick.Due, input, now)
 	if err != nil {
 		return EmployeeRunView{}, err
 	}
@@ -190,6 +217,11 @@ func (s *Service) dispatchEmployeeRun(ctx context.Context, store *workcontext.St
 			return fmt.Errorf("%w: the employee's pinned template revision changed", workcontext.ErrConflict)
 		}
 		plan.employee = true
+		if run.Delivery != nil {
+			plan.employeeRunID = run.ID
+			plan.employeeScopeCheck = employee.TemplateID == "release-risk-brief"
+			plan.employeePrompt = workemployee.DeliveryPrompt(employee, run.Delivery, 1, "", plan.employeeScopeCheck)
+		}
 		if _, err := executor.executeDispatchPlan(ctx, task.Card, plan, employeeExecutionID(run.ID), true); err != nil {
 			return err
 		}
@@ -202,6 +234,9 @@ func employeeExecutionID(runID string) string { return workemployee.ExecutionID(
 
 func (s *Service) employeeRunView(ctx context.Context, employee workcontext.Employee, run workcontext.EmployeeRun) EmployeeRunView {
 	view := EmployeeRunView{EmployeeRun: run, Status: "reserved"}
+	if run.Delivery != nil {
+		view.Managed, view.StepLimit = true, workemployee.DeliverySteps
+	}
 	ledger := s.TaskboardLedger()
 	if run.CardID == "" || ledger == nil {
 		return view
@@ -212,6 +247,11 @@ func (s *Service) employeeRunView(ctx context.Context, employee workcontext.Empl
 		return view
 	}
 	view.CardStatus = card.Status
+	if view.Managed {
+		executor := NewTaskboardExecutor(s, ledger)
+		view, _, _ = executor.employeeDeliveryProgress(ctx, employee, card, view)
+		return view
+	}
 	execution, found := findExecution(card, employeeExecutionID(run.ID))
 	if !found || execution.Host == nil {
 		return view

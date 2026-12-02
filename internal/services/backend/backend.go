@@ -24,6 +24,7 @@ import (
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
 	"github.com/tim5wang/godex/internal/services/commands"
 	"github.com/tim5wang/godex/internal/services/workattention"
+	"github.com/tim5wang/godex/internal/services/workemployee"
 	"github.com/tim5wang/godex/internal/sessiongraph"
 	"github.com/tim5wang/godex/internal/sessionstore"
 	"github.com/tim5wang/godex/internal/toolruntime"
@@ -323,9 +324,10 @@ type TurnRecord struct {
 	InjectionCount        int                      `json:"injection_count,omitempty"`
 	LastToolName          string                   `json:"last_tool_name,omitempty"`
 
-	Capabilities *toolruntime.TaskCapabilitySummary `json:"capabilities,omitempty"`
-	Delivery     *events.TurnDelivery               `json:"delivery,omitempty"`
-	AutoResume   automaticResumeState               `json:"auto_resume,omitempty"`
+	Capabilities    *toolruntime.TaskCapabilitySummary `json:"capabilities,omitempty"`
+	Delivery        *events.TurnDelivery               `json:"delivery,omitempty"`
+	EmployeeOutcome *workemployee.Outcome              `json:"employee_outcome,omitempty"`
+	AutoResume      automaticResumeState               `json:"auto_resume,omitempty"`
 
 	PriorMessageCount int                `json:"prior_message_count,omitempty"`
 	Envelope          *message.Envelope  `json:"envelope,omitempty"`

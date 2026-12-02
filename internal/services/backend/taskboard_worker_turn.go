@@ -130,6 +130,9 @@ func (w *taskboardWorkerTurn) withActiveGrant(ctx context.Context, allowComplete
 func (w *taskboardWorkerTurn) prepareRun(ctx context.Context, session *sessionState) error {
 	return w.withActiveGrant(ctx, false, func() error {
 		allowed, err := w.employeeTools()
+		if w.run.Host.EmployeeScopeCheck {
+			allowed = []string{}
+		}
 		if allowed != nil {
 			session.agent.RestrictActiveTools(allowed)
 		}
@@ -140,6 +143,9 @@ func (w *taskboardWorkerTurn) prepareRun(ctx context.Context, session *sessionSt
 func (w *taskboardWorkerTurn) guardTool(ctx context.Context, action, cardID string, run func() (tools.ToolResult, error)) (result tools.ToolResult, err error) {
 	if cardID != w.card.ID {
 		return result, taskboard.ErrCardNotFound
+	}
+	if w.run.Host.EmployeeRunID != "" && action == "move" {
+		return result, fmt.Errorf("taskboard: managed delivery moves the card after checking acceptance evidence")
 	}
 	switch action {
 	case "get", "move", "checklist", "comment_add", "report_touched", "merge_precheck":

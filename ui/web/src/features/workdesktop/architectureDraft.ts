@@ -1,4 +1,4 @@
-import type { WorkArchitecture, WorkArchitectureNode } from "../../lib/apiWorkContext";
+import type { WorkArchitecture, WorkArchitectureEdge, WorkArchitectureNode } from "../../lib/apiWorkContext";
 
 /**
  * architectureDraft is the editing model for a declared architecture.
@@ -180,4 +180,44 @@ export function rowsToNodes(rows: ArchitectureRow[]): WorkArchitectureNode[] | n
     paths: splitPaths(row.pathsText),
     note: row.note.trim(),
   }));
+}
+
+/** Mirrors maxArchitectureEdges / maxArchitectureLabel. */
+export const EDGE_LIMITS = { edges: 120, label: 24 } as const;
+
+/** One flow per line, `from -> to : label`, so edges can be read and edited as plain text. */
+export function edgesToText(edges: WorkArchitectureEdge[] | undefined): string {
+  return (edges ?? []).map((edge) => `${edge.from} -> ${edge.to}${edge.label ? ` : ${edge.label}` : ""}`).join("\n");
+}
+
+/**
+ * parseEdges reads the flow lines against the ids currently in the table.
+ *
+ * Checked against the DRAFT ids, not the stored ones: deleting a node must surface the flows
+ * that pointed at it here, rather than as a 400 from the save.
+ */
+export function parseEdges(text: string, ids: ReadonlySet<string>): { edges: WorkArchitectureEdge[]; issues: ArchitectureIssue[] } {
+  const edges: WorkArchitectureEdge[] = [];
+  const issues: ArchitectureIssue[] = [];
+  const seen = new Set<string>();
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const match = /^(.+?)\s*-+>\s*([^:：]+?)\s*(?:[:：]\s*(.*))?$/.exec(line);
+    const from = match?.[1]?.trim() ?? "";
+    const to = match?.[2]?.trim() ?? "";
+    const label = match?.[3]?.trim() ?? "";
+    if (!match || !from || !to) {
+      issues.push({ row: -1, message: `连线格式应为 “起点 -> 终点 : 标签”：${line}` });
+    } else if (!ids.has(from) || !ids.has(to) || from === to) {
+      issues.push({ row: -1, message: `连线 ${from} -> ${to} 的两端必须是两个已有的节点 id` });
+    } else if ([...label].length > EDGE_LIMITS.label) {
+      issues.push({ row: -1, message: `连线 ${from} -> ${to} 的标签超过 ${EDGE_LIMITS.label} 个字符` });
+    } else if (!seen.has(`${from}->${to}`)) {
+      seen.add(`${from}->${to}`);
+      edges.push(label ? { from, to, label } : { from, to });
+    }
+  }
+  if (edges.length > EDGE_LIMITS.edges) issues.push({ row: -1, message: `最多 ${EDGE_LIMITS.edges} 条连线` });
+  return { edges, issues };
 }

@@ -1,39 +1,38 @@
-import { useEffect, useRef } from "react";
-import { Button, Empty, Space, Tag, Typography } from "antd";
-import { CheckCircleOutlined, ClockCircleOutlined, FileTextOutlined, PauseCircleOutlined, PlayCircleOutlined, ProfileOutlined, ThunderboltOutlined } from "@ant-design/icons";
+import { useEffect, useRef, type ReactNode } from "react";
+import { Button, Space, Typography } from "antd";
+import { CheckCircleOutlined, FileTextOutlined, ThunderboltOutlined } from "@ant-design/icons";
 import { WorkEventEntry } from "./WorkEventEntry";
 import { InlineEdit } from "./workDesktopInline";
-import { InfoHint } from "./workDesktopHints";
 import { FoldCard } from "./workDesktopFold";
 import { useWorkDesktopStore } from "./workDesktopStore";
 import { formatTimestamp, joinLines, splitLines } from "./workDesktopView";
 import type { CheckpointInput, WorkCheckpoint, WorkEvent } from "../../lib/apiWorkContext";
 
 /**
- * OverviewPanel is the stream's overview with every displayed value edited in
- * place, which is what retired the "edit checkpoint" modal.
+ * OverviewPanel is the text half of the overview, under the blueprint.
  *
- * Layout: sections stack in ONE column and each is individually foldable. The
- * desktop lives in the chat's right dock now, which is much narrower than the old
- * standalone page — a two-column grid left each card too cramped to read, and a
- * single column of full cards is a long scroll. Folding is opt-in (everything
- * starts open) because this panel is work MEMORY: quietly hiding remembered
- * content is a worse failure than a long list.
+ * It used to be seven open cards — next, background, completed, blockers, recent changes,
+ * evidence, changes since last seen — and the complaint was exact: a lot of words, little
+ * that could be read at a glance. The split now follows how each part is USED:
  *
- * A checkpoint is stored as one document under a version (not per-field
- * patches), so editing one field here still submits the whole checkpoint with
- * only that field changed. That merge lives in the page's onPatchCheckpoint,
- * the only place that knows the current document.
+ *   read every visit   → one "now" card: the summary, then next / blocked / unconfirmed as
+ *                        three labelled rows. Always open, never more than a screenful.
+ *   looked up          → background & goal, and what is already done. Folded, with a count
+ *                        where there is one, so the fold says what it holds.
+ *   only when it exists → changes since last seen. No unread changes, no card.
  *
- * List fields are edited as one-item-per-line text and rendered back as a list,
- * so what the user types and what they read agree on the format.
+ * "Recent changes" is gone from here: it repeated the timeline, which has its own place.
+ * Nothing became uneditable — every value is still edited in place, exactly as before.
+ *
+ * A checkpoint is stored as one document under a version, so editing one field still
+ * submits the whole checkpoint with only that field changed; that merge lives in the
+ * caller's onPatchCheckpoint, the only place that knows the current document.
  */
 export function OverviewPanel(props: {
   contextId?: string;
   background: string;
   goal: string;
   checkpoint: WorkCheckpoint;
-  events: WorkEvent[];
   focusChanges: WorkEvent[];
   lastSeenAt: string;
   readOnly: boolean;
@@ -42,18 +41,19 @@ export function OverviewPanel(props: {
   onPatchContext: (patch: { background?: string; goal?: string }) => Promise<unknown>;
   onPatchCheckpoint: (patch: Partial<CheckpointInput>) => Promise<unknown>;
   tr: (key: string, vars?: Record<string, string | number>) => string;
+  /** Rendered between the "now" card and the folded reference cards. */
+  children?: ReactNode;
 }) {
   const {
-    background, goal, checkpoint, events, focusChanges, lastSeenAt, readOnly,
+    background, goal, checkpoint, focusChanges, lastSeenAt, readOnly,
     markSeenPending, onMarkSeen, onPatchContext, onPatchCheckpoint, tr,
   } = props;
 
-  // Every section is foldable; the labels describe what the NEXT click does.
   const foldProps = { openLabel: tr("foldExpand"), closeLabel: tr("foldCollapse") };
 
-  // Lists use the pencil affordance instead of click-anywhere-to-edit: a list is
-  // block content, and nesting <ul> inside the click target's <button> is invalid
-  // HTML with confusing screen-reader output. The value stays static markup.
+  // Lists use the pencil affordance instead of click-anywhere-to-edit: a list is block
+  // content, and nesting <ul> inside the click target's <button> is invalid HTML with
+  // confusing screen-reader output. Edited as one item per line, rendered back as a list.
   const listEdit = (labelKey: string, items: string[], apply: (items: string[]) => Partial<CheckpointInput>, ordered = false) => (
     <InlineEdit
       multiline
@@ -71,15 +71,19 @@ export function OverviewPanel(props: {
     />
   );
 
-  const seenLabel = lastSeenAt ? formatTimestamp(lastSeenAt) : tr("lastSeenNever");
+  /** One labelled row of the "now" card. `tone` colours the label only when there is something to act on. */
+  const row = (label: string, tone: "" | "danger" | "warn", content: ReactNode) => (
+    <div className="wd-now-row" data-tone={tone || undefined}>
+      <span className="wd-now-label">{label}</span>
+      <div className="wd-now-value">{content}</div>
+    </div>
+  );
 
-  // The rail's unread badge lands here, so this card must force itself open, scroll
-  // into view AND mark itself when asked: it is where "N unread changes" are read.
-  //
-  // The pending request lives in the STORE, not in a component ref. The rail switches
-  // to Overview and bumps the nonce in the same click, so this panel is MOUNTED BY the
-  // request — a ref initialised from the nonce would read "already handled" and drop
-  // the reveal on the most common path (jumping from another board).
+  // The rail's unread badge lands here, so this card must force itself open, scroll into
+  // view AND mark itself when asked. The pending request lives in the STORE, not in a
+  // component ref: the rail switches to Overview and bumps the nonce in the same click, so
+  // this panel is MOUNTED BY the request — a ref initialised from the nonce would read
+  // "already handled" and drop the reveal on the most common path.
   const changesFocusNonce = useWorkDesktopStore((state) => state.changesFocusNonce);
   const changesFocusAck = useWorkDesktopStore((state) => state.changesFocusAck);
   const ackChangesFocus = useWorkDesktopStore((state) => state.ackChangesFocus);
@@ -88,61 +92,53 @@ export function OverviewPanel(props: {
   useEffect(() => {
     if (!pendingReveal) return;
     changesRef.current?.scrollIntoView({ block: "center" });
-    // Acknowledging here (rather than in the rail) is what makes the request
-    // one-shot: the card opens and marks itself once, and a later remount does not
-    // re-open a card the user has since collapsed.
+    // Acknowledging here (rather than in the rail) is what makes the request one-shot.
     ackChangesFocus();
   }, [pendingReveal, ackChangesFocus]);
 
-  return <div className="wd-stack">
-    <FoldCard
-      {...foldProps}
-      className="wd-next-card"
-      title={<Space><PlayCircleOutlined aria-hidden="true" />{tr("next")}</Space>}
-      extra={<Tag>{tr("revision", { revision: checkpoint.revision })}</Tag>}
-    >
-      <InlineEdit rich multiline ariaLabel={tr("checkpointSummary")} placeholder={tr("noItems")} value={checkpoint.summary} disabled={readOnly} onSave={(next) => onPatchCheckpoint({ summary: next })} />
-      {listEdit("checkpointNext", checkpoint.next_actions, (items) => ({ next_actions: items }), true)}
-      <Typography.Text type="secondary">{tr("savedAt")} · {formatTimestamp(checkpoint.created_at) || tr("noItems")}</Typography.Text>
-    </FoldCard>
+  const seenLabel = lastSeenAt ? formatTimestamp(lastSeenAt) : tr("lastSeenNever");
 
-    <FoldCard {...foldProps} title={<Space><FileTextOutlined aria-hidden="true" />{tr("background")}</Space>}>
+  return <div className="wd-stack">
+    <section className="wd-now" data-testid="wd-now">
+      <InlineEdit rich multiline className="wd-now-summary" ariaLabel={tr("checkpointSummary")} placeholder={tr("checkpointSummary")} value={checkpoint.summary} disabled={readOnly} onSave={(next) => onPatchCheckpoint({ summary: next })} />
+      <div className="wd-now-rows">
+        {row(tr("next"), "", listEdit("checkpointNext", checkpoint.next_actions, (items) => ({ next_actions: items }), true))}
+        {row(tr("blockers"), checkpoint.blockers.length ? "danger" : "", listEdit("checkpointBlockers", checkpoint.blockers, (items) => ({ blockers: items })))}
+        {row(tr("openQuestions"), checkpoint.open_questions.length ? "warn" : "", listEdit("checkpointOpenQuestions", checkpoint.open_questions, (items) => ({ open_questions: items })))}
+      </div>
+      <span className="wd-muted wd-now-stamp" title={tr("savedAt")}><span>{tr("revision", { revision: checkpoint.revision })}</span> · {formatTimestamp(checkpoint.created_at) || tr("noItems")}</span>
+    </section>
+
+    {/* Unread changes sit right under "now": they are the other thing read on every visit,
+        and they disappear once marked seen rather than leaving an empty card behind. */}
+    {focusChanges.length > 0 || pendingReveal ? (
+      <div ref={changesRef}>
+        <FoldCard
+          {...foldProps}
+          className="wd-focus-card"
+          reveal={pendingReveal}
+          title={<Space size={6}><ThunderboltOutlined aria-hidden="true" />{tr("changesSinceTitle")}<span className="wd-muted">{seenLabel}</span></Space>}
+          extra={!readOnly && focusChanges.length > 0 ? <Button size="small" loading={markSeenPending} onClick={onMarkSeen}>{tr("markSeen")}</Button> : null}
+        >
+          {focusChanges.length
+            ? <div className="wd-stack">{focusChanges.slice(0, 8).map((event) => <div key={event.id}><WorkEventEntry contextId={props.contextId ?? event.context_id} event={event} /></div>)}</div>
+            : <Typography.Text type="secondary">{tr("noChanges")}</Typography.Text>}
+        </FoldCard>
+      </div>
+    ) : null}
+
+    {props.children}
+
+    <FoldCard {...foldProps} defaultOpen={false} title={<Space><FileTextOutlined aria-hidden="true" />{tr("background")} · {tr("goal")}</Space>}>
       <InlineEdit rich multiline ariaLabel={tr("background")} placeholder={tr("noItems")} value={background} disabled={readOnly} onSave={(next) => onPatchContext({ background: next })} />
       <Typography.Text strong>{tr("goal")}</Typography.Text>
       <InlineEdit rich multiline ariaLabel={tr("goal")} placeholder={tr("noItems")} value={goal} disabled={readOnly} onSave={(next) => onPatchContext({ goal: next })} />
     </FoldCard>
 
-    <FoldCard {...foldProps} title={<Space><CheckCircleOutlined aria-hidden="true" />{tr("completed")}</Space>}>
+    <FoldCard {...foldProps} defaultOpen={false} title={<Space><CheckCircleOutlined aria-hidden="true" />{tr("completed")}<span className="wd-muted">{checkpoint.completed.length}</span></Space>}>
       {listEdit("checkpointCompleted", checkpoint.completed, (items) => ({ completed: items }))}
-    </FoldCard>
-
-    <FoldCard {...foldProps} title={<Space><PauseCircleOutlined aria-hidden="true" />{tr("blockers")}</Space>}>
-      {listEdit("checkpointBlockers", checkpoint.blockers, (items) => ({ blockers: items }))}
-      {listEdit("checkpointOpenQuestions", checkpoint.open_questions, (items) => ({ open_questions: items }))}
-    </FoldCard>
-
-    <FoldCard {...foldProps} title={<Space size={6}><ClockCircleOutlined aria-hidden="true" />{tr("changes")}<InfoHint title={tr("showHint")} text={tr("changesHint")} /></Space>}>
-      {events.length ? <div className="wd-stack">{events.slice(0, 3).map((event) => <div key={event.id}><WorkEventEntry contextId={props.contextId ?? event.context_id} event={event} /></div>)}</div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tr("noChanges")} />}
-    </FoldCard>
-
-    <FoldCard {...foldProps} title={<Space><ProfileOutlined aria-hidden="true" />{tr("checkpointEvidenceRefs")}</Space>}>
+      <Typography.Text strong>{tr("checkpointEvidenceRefs")}</Typography.Text>
       {listEdit("checkpointEvidenceRefs", checkpoint.evidence_refs, (items) => ({ evidence_refs: items }))}
     </FoldCard>
-
-    <div ref={changesRef}>
-      <FoldCard
-        {...foldProps}
-        className="wd-focus-card"
-        reveal={pendingReveal}
-        title={<Space size={6}><ThunderboltOutlined aria-hidden="true" />{tr("changesSinceTitle")}<span className="wd-muted">{seenLabel}</span></Space>}
-        extra={!readOnly && focusChanges.length > 0 ? <Button size="small" loading={markSeenPending} onClick={onMarkSeen}>{tr("markSeen")}</Button> : null}
-      >
-        {focusChanges.length ? <div className="wd-stack">{focusChanges.slice(0, 8).map((event) => <div key={event.id}><WorkEventEntry contextId={props.contextId ?? event.context_id} event={event} /></div>)}</div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tr("noChanges")} />}
-      </FoldCard>
-    </div>
-
-    <Typography.Paragraph type="secondary" className="wd-foot-note">
-      <InfoHint title={tr("currentUnknown")} text={tr("currentUnknownHint")} /> {tr("currentUnknown")}
-    </Typography.Paragraph>
   </div>;
 }

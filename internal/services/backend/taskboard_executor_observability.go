@@ -86,7 +86,7 @@ func (e *TaskboardExecutor) Reconcile(ctx context.Context) (taskboard.ReconcileR
 		// ---- Pass 1: running executions and missing delivery links ----
 		for _, ex := range card.Executions {
 			running := ex.Status == taskboard.ExecutionRunning
-			needsDelivery := ex.Host != nil && ex.Host.TurnID != "" && ex.DeliveryID == "" &&
+			needsDelivery := ex.Host != nil && ex.Host.TurnID != "" && ex.Host.EmployeeRunID == "" && ex.DeliveryID == "" &&
 				(running || ex.Status == taskboard.ExecutionCompleted)
 			if !running && !needsDelivery {
 				continue
@@ -127,7 +127,8 @@ func (e *TaskboardExecutor) Reconcile(ctx context.Context) (taskboard.ReconcileR
 				LastTool:    obs.LastTool,
 				LastError:   obs.LastError,
 			}
-			if !live && obs.ErrorType != "" {
+			managed := ex.Host != nil && ex.Host.EmployeeRunID != ""
+			if !live && obs.ErrorType != "" && !(managed && obs.ErrorType == taskboard.ErrTypeInterrupted) {
 				status := taskboard.ExecutionFailed
 				if obs.ErrorType == taskboard.ErrTypeCancelled {
 					status = taskboard.ExecutionCancelled

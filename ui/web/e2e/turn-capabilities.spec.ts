@@ -105,13 +105,13 @@ test("turn inspector shows live capability receipts and revokes the selected tur
   const dialog = page.getByRole("dialog", { name: "Architecture draft" });
   await expect(dialog.getByText("Base revision", { exact: true })).toBeVisible();
   await expect(dialog.getByText("4", { exact: true })).toBeVisible();
-  await expect(dialog.getByText("Draft API", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Draft API", exact: true })).toBeVisible();
   expect(publishAttempts).toBe(0);
   await dialog.getByRole("button", { name: /Publish draft$/ }).click();
   await expect(page.getByText("Publish this architecture draft?")).toBeVisible();
   await page.locator(".ant-popconfirm").getByRole("button", { name: /Publish draft$/ }).click();
   await expect(dialog.getByText("Architecture revision conflict")).toBeVisible();
-  await expect(dialog.getByText("Draft API", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Draft API", exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: /Publish draft$/ }).click();
   await page.locator(".ant-popconfirm").getByRole("button", { name: /Publish draft$/ }).click();
   await expect(dialog.getByText("Published", { exact: true })).toBeVisible();

@@ -1,5 +1,6 @@
 import { request } from "./apiClient";
-import type { TaskboardCard } from "./typesProduct";
+import type { TurnDelivery } from "./typesAgent";
+import type { TaskboardCard, TaskboardChecklistItem } from "./typesProduct";
 
 // Work Context Desktop — long-running work streams (design: docs/work-context-desktop-design.md,
 // WD1 personal SQLite persistence). Types mirror internal/core/workcontext/types.go; all JSON is
@@ -185,8 +186,39 @@ export interface WorkArchitectureNode {
  */
 export interface WorkArchitecture {
   nodes: WorkArchitectureNode[];
+  /** Directed flows between nodes. Containment is `parent_id`; an edge is a call/data flow. */
+  edges?: WorkArchitectureEdge[];
   revision: number;
   updated_at: string;
+  /** Work-state overlay, written by the agent (or by hand) without a structural revision. */
+  progress?: WorkArchitectureProgress | null;
+}
+
+export interface WorkArchitectureEdge {
+  from: string;
+  to: string;
+  label?: string;
+}
+
+/** planned | active | blocked | done — the states an agent or the owner can mark. */
+export type WorkProgressStatus = "planned" | "active" | "blocked" | "done";
+export interface WorkProgressMark {
+  status: WorkProgressStatus;
+  note?: string;
+  updated_at: string;
+}
+export interface WorkArchitectureProgress {
+  nodes?: Record<string, WorkProgressMark>;
+  /** Keyed "from->to". */
+  edges?: Record<string, WorkProgressMark>;
+}
+/** One state mark; an empty status clears it. */
+export interface WorkProgressUpdate {
+  node?: string;
+  from?: string;
+  to?: string;
+  status: WorkProgressStatus | "";
+  note?: string;
 }
 
 export interface WorkArchitecturePreview {
@@ -423,10 +455,19 @@ export function getWorkContextBrief(token: string | null, id: string) {
  * PUT, not PATCH: an architecture is one document. Per-node patching would make it possible
  * to persist a tree with a dangling parent — i.e. a structure that cannot be drawn.
  */
-export function saveWorkArchitecture(token: string | null, id: string, nodes: WorkArchitecture["nodes"], revision: number) {
+export function saveWorkArchitecture(token: string | null, id: string, doc: Pick<WorkArchitecture, "nodes" | "edges">, revision: number) {
   return request<WorkArchitecture>(
     `/v1/work-contexts/${encodeURIComponent(id)}/architecture`,
-    { method: "PUT", body: JSON.stringify({ nodes, if_revision: revision }) },
+    { method: "PUT", body: JSON.stringify({ nodes: doc.nodes, edges: doc.edges ?? [], if_revision: revision }) },
+    token,
+  );
+}
+
+/** Marks blueprint state. Separate from the document PUT: it bumps no revision. */
+export function saveWorkArchitectureProgress(token: string | null, id: string, updates: WorkProgressUpdate[]) {
+  return request<WorkArchitecture>(
+    `/v1/work-contexts/${encodeURIComponent(id)}/architecture/progress`,
+    { method: "PUT", body: JSON.stringify({ updates }) },
     token,
   );
 }
@@ -824,11 +865,30 @@ export interface WorkEmployeeRun {
   status: string;
   card_status?: string;
   execution?: { session_id: string };
+  managed?: boolean;
+  step?: number;
+  step_limit?: number;
+  detail?: string;
+  assignment?: string;
+  question_turn_id?: string;
+  proposed_procedure?: string;
+}
+
+export interface WorkEmployeeLearning {
+  preference?: string;
+  preference_run_id?: string;
+  procedure?: string;
+  procedure_run_id?: string;
 }
 
 export interface WorkEmployeeView {
-  employee: { id: string; name: string; enabled: boolean; run_budget: number; next_run_at?: string };
+  employee: { id: string; name: string; template_id?: string; enabled: boolean; run_budget: number; next_run_at?: string; delivery_learning?: WorkEmployeeLearning };
   runs: WorkEmployeeRun[];
+}
+
+export interface WorkEmployeeDelivery {
+  delivery: TurnDelivery;
+  checklist: TaskboardChecklistItem[];
 }
 
 export function workEmployeePath(contextId: string) {

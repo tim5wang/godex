@@ -28,6 +28,16 @@ type desktopArgs struct {
 	Amount          int    `json:"amount,omitempty"`
 	ScreenshotAfter bool   `json:"screenshot_after,omitempty"`
 	Lang            string `json:"lang,omitempty"`
+
+	// Extended pointer/keyboard controls (drag, right/middle click, double
+	// click, modifier chords, accessibility element targeting).
+	ToX    int      `json:"to_x,omitempty"`
+	ToY    int      `json:"to_y,omitempty"`
+	Button string   `json:"button,omitempty"` // left | right | middle
+	Clicks int      `json:"clicks,omitempty"` // 1 single, 2 double
+	Keys   []string `json:"keys,omitempty"`   // modifiers: cmd|shift|alt|ctrl
+	Role   string   `json:"role,omitempty"`   // accessibility role filter
+	Index  int      `json:"index,omitempty"`  // nth accessibility match
 }
 
 type DesktopStatus struct {
@@ -140,13 +150,13 @@ func NewDesktopService(tempDir string) *DesktopService {
 }
 
 func NewDesktopTool(service *DesktopService) Tool {
-	return NewTypedTool(NewToolSpec("desktop", "Use the local desktop UI for controlled automation: status, screenshot, list_windows, click, type_text, key, scroll, activate_window, clipboard_get, clipboard_set, ocr, find_text, and click_text. Prefer browser automation for web pages; use desktop only for OS dialogs, native apps, file pickers, and cross-window workflows.", map[string]interface{}{
+	return NewTypedTool(NewToolSpec("desktop", "Zero-dependency local desktop automation (built-in fallback). status, screenshot, list_windows, click, drag, click_element, type_text, key, scroll, activate_window, clipboard_get, clipboard_set, ocr, find_text, click_text, dump_accessibility, and ocr_backend. click supports button/clicks/keys for right-click, double-click and modifier chords; drag moves the pointer between two points; click_element targets a macOS accessibility element by role and label (no OCR, no vision) and falls back to click_text elsewhere. Prefer browser automation for web pages; use desktop only for OS dialogs, native apps, file pickers, and cross-window workflows. If a richer computer-use MCP driver is configured (for example a cua-driver MCP server exposing get_window_state, element tokens, background input, and video capture), prefer that driver for element-addressed or background work, and keep this built-in tool as the fallback for machines without an external driver installed.", map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
 			"action": map[string]interface{}{
 				"type":        "string",
-				"description": "status | screenshot | list_windows | click | type_text | key | scroll | activate_window | clipboard_get | clipboard_set | ocr | find_text | click_text | dump_accessibility | ocr_backend",
-				"enum":        []string{"status", "screenshot", "list_windows", "click", "type_text", "key", "scroll", "activate_window", "clipboard_get", "clipboard_set", "ocr", "find_text", "click_text", "dump_accessibility", "ocr_backend"},
+				"description": "status | screenshot | list_windows | click | drag | click_element | type_text | key | scroll | activate_window | clipboard_get | clipboard_set | ocr | find_text | click_text | dump_accessibility | ocr_backend",
+				"enum":        []string{"status", "screenshot", "list_windows", "click", "drag", "click_element", "type_text", "key", "scroll", "activate_window", "clipboard_get", "clipboard_set", "ocr", "find_text", "click_text", "dump_accessibility", "ocr_backend"},
 			},
 			"x": map[string]interface{}{
 				"type":        "integer",
@@ -180,6 +190,36 @@ func NewDesktopTool(service *DesktopService) Tool {
 				"type":        "integer",
 				"description": "Maximum OCR text matches to return. Defaults to 10.",
 			},
+			"to_x": map[string]interface{}{
+				"type":        "integer",
+				"description": "Drag destination x coordinate (action=drag).",
+			},
+			"to_y": map[string]interface{}{
+				"type":        "integer",
+				"description": "Drag destination y coordinate (action=drag).",
+			},
+			"button": map[string]interface{}{
+				"type":        "string",
+				"description": "Mouse button for click/drag: left (default), right, middle.",
+				"enum":        []string{"left", "right", "middle"},
+			},
+			"clicks": map[string]interface{}{
+				"type":        "integer",
+				"description": "Number of clicks: 1 single (default), 2 double, 3 triple.",
+			},
+			"keys": map[string]interface{}{
+				"type":        "array",
+				"description": "Modifier keys held during click/key/drag: cmd, shift, alt, ctrl.",
+				"items":       map[string]string{"type": "string"},
+			},
+			"role": map[string]interface{}{
+				"type":        "string",
+				"description": "Accessibility role filter for click_element (e.g. AXButton). Empty matches any role.",
+			},
+			"index": map[string]interface{}{
+				"type":        "integer",
+				"description": "Zero-based index of the accessibility match to click. Defaults to 0.",
+			},
 		},
 		"required": []string{"action"},
 	}, nil), func(ctx context.Context, args desktopArgs) (ToolResult, error) {
@@ -199,11 +239,21 @@ func NewDesktopTool(service *DesktopService) Tool {
 		case "list_windows":
 			payload, err = service.ListWindows(ctx)
 		case "click":
-			payload, err = service.Click(ctx, args.X, args.Y)
+			payload, err = service.ClickWithOptions(ctx, DesktopPointerOptions{
+				X: args.X, Y: args.Y, Button: args.Button,
+				Clicks: args.Clicks, Modifiers: args.Keys,
+			})
+		case "drag":
+			payload, err = service.Drag(ctx, DesktopDragOptions{
+				FromX: args.X, FromY: args.Y, ToX: args.ToX, ToY: args.ToY,
+				Button: args.Button, Modifiers: args.Keys,
+			})
+		case "click_element":
+			payload, err = service.ClickElement(ctx, args.Role, args.Text, args.Index)
 		case "type_text":
 			payload, err = service.TypeText(ctx, args.Text)
 		case "key":
-			payload, err = service.Key(ctx, args.Key)
+			payload, err = service.KeyWithModifiers(ctx, args.Key, args.Keys)
 		case "scroll":
 			payload, err = service.Scroll(ctx, args.Amount)
 		case "activate_window":
@@ -260,7 +310,7 @@ func (s *DesktopService) Status() DesktopStatus {
 	status := DesktopStatus{
 		Supported: true,
 		OS:        osName,
-		Actions:   []string{"screenshot", "list_windows", "click", "type_text", "key", "clipboard_get", "clipboard_set", "ocr", "find_text", "click_text", "scroll", "activate_window"},
+		Actions:   []string{"status", "screenshot", "list_windows", "click", "drag", "click_element", "type_text", "key", "clipboard_get", "clipboard_set", "ocr", "find_text", "click_text", "scroll", "activate_window"},
 	}
 	status.OCRLanguages = s.ensureOCRBackend().Languages()
 	switch osName {
@@ -320,6 +370,361 @@ func (s *DesktopService) Screenshot(ctx context.Context) (DesktopScreenshotResul
 		CreatedAt:                  now,
 		AutoAttachInSupportedReply: true,
 	}, nil
+}
+
+// DesktopPointerOptions describes one pointer action. The zero value is a
+// plain left single click, which keeps every existing caller behaviour intact.
+type DesktopPointerOptions struct {
+	X         int
+	Y         int
+	Button    string   // left | right | middle
+	Clicks    int      // 1 single, 2 double, 3 triple
+	Modifiers []string // cmd | shift | alt | ctrl
+}
+
+// DesktopDragOptions describes a press-move-release gesture between two points.
+type DesktopDragOptions struct {
+	FromX     int
+	FromY     int
+	ToX       int
+	ToY       int
+	Button    string
+	Modifiers []string
+}
+
+func normalizeMouseButton(button string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(button)) {
+	case "", "left":
+		return "left", nil
+	case "right":
+		return "right", nil
+	case "middle", "center":
+		return "middle", nil
+	default:
+		return "", fmt.Errorf("unsupported mouse button %q (left|right|middle)", button)
+	}
+}
+
+func normalizedClickCount(clicks int) int {
+	if clicks <= 0 {
+		return 1
+	}
+	if clicks > 3 {
+		return 3
+	}
+	return clicks
+}
+
+// normalizeModifiers validates and lowercases modifier names.
+func normalizeModifiers(modifiers []string) ([]string, error) {
+	out := make([]string, 0, len(modifiers))
+	for _, m := range modifiers {
+		switch strings.ToLower(strings.TrimSpace(m)) {
+		case "":
+			continue
+		case "cmd", "command", "meta":
+			out = append(out, "cmd")
+		case "shift":
+			out = append(out, "shift")
+		case "alt", "option", "opt":
+			out = append(out, "alt")
+		case "ctrl", "control":
+			out = append(out, "ctrl")
+		default:
+			return nil, fmt.Errorf("unsupported modifier %q (cmd|shift|alt|ctrl)", m)
+		}
+	}
+	return out, nil
+}
+
+// isPlainLeftClick reports whether the options reduce to the original simple
+// click path (System Events / xdotool / mouse_event), so the historical code
+// path and its exact command output are preserved.
+func (o DesktopPointerOptions) isPlainLeftClick() bool {
+	button, _ := normalizeMouseButton(o.Button)
+	return button == "left" && normalizedClickCount(o.Clicks) == 1 && len(o.Modifiers) == 0
+}
+
+// ClickWithOptions performs a click with button, click-count and modifier
+// support. The simple case delegates to Click so existing behaviour and tests
+// are untouched; anything richer goes through a CoreGraphics JXA script on
+// macOS, xdotool on Linux, and user32 on Windows.
+func (s *DesktopService) ClickWithOptions(ctx context.Context, opts DesktopPointerOptions) (DesktopActionResult, error) {
+	if opts.X < 0 || opts.Y < 0 {
+		return DesktopActionResult{}, fmt.Errorf("desktop click requires non-negative x/y coordinates")
+	}
+	button, err := normalizeMouseButton(opts.Button)
+	if err != nil {
+		return DesktopActionResult{}, err
+	}
+	modifiers, err := normalizeModifiers(opts.Modifiers)
+	if err != nil {
+		return DesktopActionResult{}, err
+	}
+	clicks := normalizedClickCount(opts.Clicks)
+	if button == "left" && clicks == 1 && len(modifiers) == 0 {
+		return s.Click(ctx, opts.X, opts.Y)
+	}
+
+	switch s.currentOS() {
+	case "darwin":
+		script := macClickJXA(opts.X, opts.Y, button, clicks, modifiers)
+		if _, err := s.run(ctx, "osascript", []string{"-l", "JavaScript", "-e", script}, ""); err != nil {
+			return DesktopActionResult{}, fmt.Errorf("macOS desktop click failed: %w", err)
+		}
+	case "linux":
+		btn := "1"
+		switch button {
+		case "right":
+			btn = "3"
+		case "middle":
+			btn = "2"
+		}
+		args := []string{"mousemove", strconv.Itoa(opts.X), strconv.Itoa(opts.Y)}
+		if repeat := clicks; repeat > 1 {
+			args = append(args, "click", "--repeat", strconv.Itoa(repeat), "--delay", "80", btn)
+		} else {
+			args = append(args, "click", btn)
+		}
+		if _, err := s.run(ctx, "xdotool", args, ""); err != nil {
+			return DesktopActionResult{}, fmt.Errorf("Linux desktop click failed; install xdotool and ensure an X11 session is available: %w", err)
+		}
+	case "windows":
+		if err := s.windowsPowerShell(ctx, windowsClickOptionsScript(opts.X, opts.Y, button, clicks), ""); err != nil {
+			return DesktopActionResult{}, fmt.Errorf("Windows desktop click failed: %w", err)
+		}
+	default:
+		return DesktopActionResult{}, s.unsupported()
+	}
+	return DesktopActionResult{Status: "ok", Action: "click", X: opts.X, Y: opts.Y}, nil
+}
+
+// Drag presses at (FromX,FromY), moves to (ToX,ToY) and releases. This is the
+// capability the original implementation lacked entirely: dragging a file,
+// a scrollbar, a selection or a window was impossible.
+func (s *DesktopService) Drag(ctx context.Context, opts DesktopDragOptions) (DesktopActionResult, error) {
+	if opts.FromX < 0 || opts.FromY < 0 || opts.ToX < 0 || opts.ToY < 0 {
+		return DesktopActionResult{}, fmt.Errorf("desktop drag requires non-negative coordinates")
+	}
+	if opts.FromX == opts.ToX && opts.FromY == opts.ToY {
+		return DesktopActionResult{}, fmt.Errorf("desktop drag requires distinct start and end points")
+	}
+	button, err := normalizeMouseButton(opts.Button)
+	if err != nil {
+		return DesktopActionResult{}, err
+	}
+	modifiers, err := normalizeModifiers(opts.Modifiers)
+	if err != nil {
+		return DesktopActionResult{}, err
+	}
+
+	switch s.currentOS() {
+	case "darwin":
+		script := macDragJXA(opts.FromX, opts.FromY, opts.ToX, opts.ToY, button, modifiers)
+		if _, err := s.run(ctx, "osascript", []string{"-l", "JavaScript", "-e", script}, ""); err != nil {
+			return DesktopActionResult{}, fmt.Errorf("macOS desktop drag failed: %w", err)
+		}
+	case "linux":
+		if _, err := s.run(ctx, "xdotool", []string{
+			"mousemove", strconv.Itoa(opts.FromX), strconv.Itoa(opts.FromY),
+			"mousedown", "1",
+			"mousemove", strconv.Itoa(opts.ToX), strconv.Itoa(opts.ToY),
+			"mouseup", "1",
+		}, ""); err != nil {
+			return DesktopActionResult{}, fmt.Errorf("Linux desktop drag failed; install xdotool and ensure an X11 session is available: %w", err)
+		}
+	case "windows":
+		if err := s.windowsPowerShell(ctx, windowsDragScript(opts.FromX, opts.FromY, opts.ToX, opts.ToY), ""); err != nil {
+			return DesktopActionResult{}, fmt.Errorf("Windows desktop drag failed: %w", err)
+		}
+	default:
+		return DesktopActionResult{}, s.unsupported()
+	}
+	return DesktopActionResult{
+		Status: "ok", Action: "drag",
+		X: opts.FromX, Y: opts.FromY,
+	}, nil
+}
+
+// KeyWithModifiers presses key while holding modifiers (e.g. cmd+c). With no
+// modifiers it delegates to Key, preserving the original behaviour.
+func (s *DesktopService) KeyWithModifiers(ctx context.Context, key string, modifiers []string) (DesktopActionResult, error) {
+	normalized, err := normalizeModifiers(modifiers)
+	if err != nil {
+		return DesktopActionResult{}, err
+	}
+	if len(normalized) == 0 {
+		return s.Key(ctx, key)
+	}
+	keyName := strings.ToLower(strings.TrimSpace(key))
+	switch s.currentOS() {
+	case "darwin":
+		code, ok := macKeyCodes[keyName]
+		if !ok {
+			return DesktopActionResult{}, fmt.Errorf("unsupported macOS desktop key %q", key)
+		}
+		script := fmt.Sprintf(`tell application "System Events" to key code %d using {%s}`,
+			code, strings.Join(macModifierNames(normalized), ", "))
+		if _, err := s.run(ctx, "osascript", []string{"-e", script}, ""); err != nil {
+			return DesktopActionResult{}, fmt.Errorf("macOS desktop key with modifiers failed: %w", err)
+		}
+	case "linux":
+		name, ok := linuxKeyNames[keyName]
+		if !ok {
+			return DesktopActionResult{}, fmt.Errorf("unsupported Linux desktop key %q", key)
+		}
+		parts := append(linuxModifierNames(normalized), name)
+		if _, err := s.run(ctx, "xdotool", []string{"key", strings.Join(parts, "+")}, ""); err != nil {
+			return DesktopActionResult{}, fmt.Errorf("Linux desktop key with modifiers failed; install xdotool and ensure an X11 session is available: %w", err)
+		}
+	case "windows":
+		name, ok := windowsKeyNames[keyName]
+		if !ok {
+			return DesktopActionResult{}, fmt.Errorf("unsupported Windows desktop key %q", key)
+		}
+		prefixes := windowsModifierPrefixes(normalized)
+		if err := s.windowsPowerShell(ctx, windowsSendKeysScript(prefixes+name), ""); err != nil {
+			return DesktopActionResult{}, fmt.Errorf("Windows desktop key with modifiers failed: %w", err)
+		}
+	default:
+		return DesktopActionResult{}, s.unsupported()
+	}
+	return DesktopActionResult{Status: "ok", Action: "key"}, nil
+}
+
+// ClickElement clicks an accessibility element matched by role and/or label.
+// This is the element-addressing path: the model names a control instead of
+// guessing pixel coordinates. macOS uses the accessibility tree; other
+// platforms fall back to OCR text matching.
+func (s *DesktopService) ClickElement(ctx context.Context, role, label string, index int) (DesktopActionResult, error) {
+	label = strings.TrimSpace(label)
+	role = strings.TrimSpace(role)
+	if label == "" && role == "" {
+		return DesktopActionResult{}, fmt.Errorf("desktop click_element requires a role or label")
+	}
+	if index < 0 {
+		index = 0
+	}
+
+	if s.currentOS() != "darwin" {
+		if label == "" {
+			return DesktopActionResult{}, fmt.Errorf("desktop click_element without a label is only supported on macOS (accessibility tree)")
+		}
+		result, err := s.ClickText(ctx, label)
+		if err != nil {
+			return DesktopActionResult{}, err
+		}
+		result.Action = "click_element"
+		result.Target = label
+		return result, nil
+	}
+
+	dump, err := s.DumpAccessibility(ctx)
+	if err != nil {
+		return DesktopActionResult{}, err
+	}
+	matches := matchAccessibilityElements(dump.Elements, role, label)
+	if len(matches) == 0 {
+		return DesktopActionResult{}, fmt.Errorf("desktop click_element found no element matching role=%q label=%q", role, label)
+	}
+	if index >= len(matches) {
+		return DesktopActionResult{}, fmt.Errorf("desktop click_element index %d out of range (%d match(es))", index, len(matches))
+	}
+	target := matches[index]
+	x := target.Left + target.Width/2
+	y := target.Top + target.Height/2
+	if target.Width <= 0 || target.Height <= 0 {
+		return DesktopActionResult{}, fmt.Errorf("desktop click_element matched %q but it has no clickable box", label)
+	}
+	if _, err := s.Click(ctx, x, y); err != nil {
+		return DesktopActionResult{}, err
+	}
+	return DesktopActionResult{
+		Status: "ok", Action: "click_element",
+		X: x, Y: y, Target: accessibilityElementLabel(target),
+	}, nil
+}
+
+// matchAccessibilityElements filters elements by role (case-insensitive) and
+// label (matched against title and value, case-insensitive substring).
+func matchAccessibilityElements(elements []DesktopAccessibilityElement, role, label string) []DesktopAccessibilityElement {
+	matches := make([]DesktopAccessibilityElement, 0)
+	var walk func([]DesktopAccessibilityElement)
+	walk = func(items []DesktopAccessibilityElement) {
+		for _, el := range items {
+			roleOK := role == "" || strings.EqualFold(strings.TrimSpace(el.Role), role)
+			labelOK := label == "" ||
+				strings.Contains(strings.ToLower(el.Title), strings.ToLower(label)) ||
+				strings.Contains(strings.ToLower(el.Value), strings.ToLower(label))
+			if roleOK && labelOK {
+				matches = append(matches, el)
+			}
+			walk(el.Children)
+		}
+	}
+	walk(elements)
+	return matches
+}
+
+func accessibilityElementLabel(el DesktopAccessibilityElement) string {
+	if label := strings.TrimSpace(el.Title); label != "" {
+		return label
+	}
+	if value := strings.TrimSpace(el.Value); value != "" {
+		return value
+	}
+	return el.Role
+}
+
+func macModifierNames(modifiers []string) []string {
+	names := make([]string, 0, len(modifiers))
+	for _, m := range modifiers {
+		switch m {
+		case "cmd":
+			names = append(names, "command down")
+		case "shift":
+			names = append(names, "shift down")
+		case "alt":
+			names = append(names, "option down")
+		case "ctrl":
+			names = append(names, "control down")
+		}
+	}
+	return names
+}
+
+func linuxModifierNames(modifiers []string) []string {
+	names := make([]string, 0, len(modifiers))
+	for _, m := range modifiers {
+		switch m {
+		case "cmd":
+			names = append(names, "super")
+		case "shift":
+			names = append(names, "shift")
+		case "alt":
+			names = append(names, "alt")
+		case "ctrl":
+			names = append(names, "ctrl")
+		}
+	}
+	return names
+}
+
+func windowsModifierPrefixes(modifiers []string) string {
+	out := ""
+	for _, m := range modifiers {
+		switch m {
+		case "cmd":
+			out += "^"
+		case "shift":
+			out += "+"
+		case "alt":
+			out += "%"
+		case "ctrl":
+			out += "^"
+		}
+	}
+	return out
 }
 
 func (s *DesktopService) Click(ctx context.Context, x, y int) (DesktopActionResult, error) {
@@ -990,6 +1395,64 @@ public class GodexMouse {
 [GodexMouse]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)`, x, y)
 }
 
+// windowsClickOptionsScript emits a PowerShell snippet for a specific button
+// and click count. user32 mouse_event uses distinct down/up flags per button.
+func windowsClickOptionsScript(x, y int, button string, clicks int) string {
+	down, up := "0x0002", "0x0004" // LEFT
+	switch button {
+	case "right":
+		down, up = "0x0008", "0x0010"
+	case "middle":
+		down, up = "0x0020", "0x0040"
+	}
+	return fmt.Sprintf(`
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class GodexMouseOpt {
+	[DllImport("user32.dll")]
+	public static extern bool SetCursorPos(int X, int Y);
+	[DllImport("user32.dll")]
+	public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+}
+"@
+[GodexMouseOpt]::SetCursorPos(%d, %d) | Out-Null
+for ($i = 0; $i -lt %d; $i++) {
+	[GodexMouseOpt]::mouse_event(%s, 0, 0, 0, [UIntPtr]::Zero)
+	[GodexMouseOpt]::mouse_event(%s, 0, 0, 0, [UIntPtr]::Zero)
+	Start-Sleep -Milliseconds 60
+}`, x, y, clicks, down, up)
+}
+
+// windowsDragScript emits a PowerShell snippet that presses the left button,
+// walks the pointer to the destination, then releases it.
+func windowsDragScript(fromX, fromY, toX, toY int) string {
+	return fmt.Sprintf(`
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class GodexDrag {
+	[DllImport("user32.dll")]
+	public static extern bool SetCursorPos(int X, int Y);
+	[DllImport("user32.dll")]
+	public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+}
+"@
+[GodexDrag]::SetCursorPos(%d, %d) | Out-Null
+Start-Sleep -Milliseconds 60
+[GodexDrag]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+$steps = 16
+for ($i = 1; $i -le $steps; $i++) {
+	$x = [int](%d + (%d - %d) * $i / $steps)
+	$y = [int](%d + (%d - %d) * $i / $steps)
+	[GodexDrag]::SetCursorPos($x, $y) | Out-Null
+	Start-Sleep -Milliseconds 20
+}
+Start-Sleep -Milliseconds 60
+[GodexDrag]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)`,
+		fromX, fromY, fromX, toX, fromX, fromY, toY, fromY)
+}
+
 func windowsSendKeysScript(keys string) string {
 	return `Add-Type -AssemblyName System.Windows.Forms
 [System.Windows.Forms.SendKeys]::SendWait(` + powerShellSingleQuoted(keys) + `)`
@@ -998,6 +1461,86 @@ func windowsSendKeysScript(keys string) string {
 // macScrollJXA emits a JavaScript-for-Automation snippet that posts a
 // CoreGraphics scroll-wheel event. amount > 0 scrolls up, amount < 0 down;
 // each unit is one line. Requires accessibility permission for the host app.
+// macClickJXA emits a JXA script that posts a click with a specific button,
+// click count and modifier chord. Needed because AppleScript's `click at`
+// cannot express right/middle clicks, double clicks, or held modifiers.
+// Requires accessibility permission for the host app.
+func macClickJXA(x, y int, button string, clicks int, modifiers []string) string {
+	down, up := "$.kCGEventLeftMouseDown", "$.kCGEventLeftMouseUp"
+	switch button {
+	case "right":
+		down, up = "$.kCGEventRightMouseDown", "$.kCGEventRightMouseUp"
+	case "middle":
+		down, up = "$.kCGEventOtherMouseDown", "$.kCGEventOtherMouseUp"
+	}
+	return fmt.Sprintf(`ObjC.import('CoreGraphics');
+function godexPost(type, clickState, flags) {
+  var ev = $.CGEventCreateMouseEvent(null, type, $.CGPointMake(%d, %d), 0);
+  if (clickState > 1) { $.CGEventSetIntegerValueField(ev, $.kCGMouseEventClickState, clickState); }
+  if (flags !== 0) { $.CGEventSetFlags(ev, flags); }
+  $.CGEventPost($.kCGHIDEventTap, ev);
+}
+var flags = %s;
+var clicks = %d;
+for (var i = 1; i <= clicks; i++) {
+  godexPost(%s, i, flags);
+  godexPost(%s, i, flags);
+  delay(0.04);
+}`, x, y, jxaFlagExpression(modifiers), clicks, down, up)
+}
+
+// macDragJXA emits a JXA script that presses at the start point, moves through
+// intermediate points, and releases at the destination. The intermediate moves
+// matter: apps treat a zero-duration jump as a click or drop it entirely.
+func macDragJXA(fromX, fromY, toX, toY int, button string, modifiers []string) string {
+	down, up, dragged := "$.kCGEventLeftMouseDown", "$.kCGEventLeftMouseUp", "$.kCGEventLeftMouseDragged"
+	if button == "right" {
+		down, up, dragged = "$.kCGEventRightMouseDown", "$.kCGEventRightMouseUp", "$.kCGEventRightMouseDragged"
+	}
+	return fmt.Sprintf(`ObjC.import('CoreGraphics');
+var flags = %s;
+function godexPost(type, x, y) {
+  var ev = $.CGEventCreateMouseEvent(null, type, $.CGPointMake(x, y), 0);
+  if (flags !== 0) { $.CGEventSetFlags(ev, flags); }
+  $.CGEventPost($.kCGHIDEventTap, ev);
+}
+var fx = %d, fy = %d, tx = %d, ty = %d;
+godexPost($.kCGEventMouseMoved, fx, fy);
+delay(0.05);
+godexPost(%s, fx, fy);
+delay(0.05);
+var steps = 16;
+for (var i = 1; i <= steps; i++) {
+  godexPost(%s, fx + (tx - fx) * i / steps, fy + (ty - fy) * i / steps);
+  delay(0.015);
+}
+delay(0.05);
+godexPost(%s, tx, ty);`, jxaFlagExpression(modifiers),
+		fromX, fromY, toX, toY, down, dragged, up)
+}
+
+// jxaFlagExpression builds a bitwise-or expression of CoreGraphics modifier
+// flags, or "0" when no modifiers are held.
+func jxaFlagExpression(modifiers []string) string {
+	parts := make([]string, 0, len(modifiers))
+	for _, m := range modifiers {
+		switch m {
+		case "cmd":
+			parts = append(parts, "$.kCGEventFlagMaskCommand")
+		case "shift":
+			parts = append(parts, "$.kCGEventFlagMaskShift")
+		case "alt":
+			parts = append(parts, "$.kCGEventFlagMaskAlternate")
+		case "ctrl":
+			parts = append(parts, "$.kCGEventFlagMaskControl")
+		}
+	}
+	if len(parts) == 0 {
+		return "0"
+	}
+	return strings.Join(parts, " | ")
+}
+
 func macScrollJXA(amount int) string {
 	return fmt.Sprintf(`ObjC.import('CoreGraphics');
 const ev = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 1, %d, 0, 0);

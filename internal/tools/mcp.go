@@ -2,9 +2,13 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/tim5wang/godex/internal/core/mcp"
 )
@@ -98,6 +102,65 @@ type callMCPToolArgs struct {
 	Arguments map[string]any `json:"arguments,omitempty"`
 }
 
+// persistMCPImages writes image content blocks returned by an MCP tool to disk
+// and returns their paths, so they join the same artifact pipeline native
+// desktop screenshots use. Without this, a computer-use MCP server's
+// screenshots are silently dropped at the tool-result boundary: only text
+// blocks reach the model and nothing reaches the UI.
+func persistMCPImages(result *mcp.CallResult) []string {
+	if result == nil || len(result.Images) == 0 {
+		return nil
+	}
+	dir := filepath.Join(os.TempDir(), "godex", "mcp-images")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil
+	}
+	stamp := time.Now().Format("20060102-150405.000000000")
+	paths := make([]string, 0, len(result.Images))
+	for idx, img := range result.Images {
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(img.Data))
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		name := fmt.Sprintf("mcp-image-%s-%d%s", stamp, idx, imageExtension(img.MimeType))
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			continue
+		}
+		paths = append(paths, path)
+	}
+	return paths
+}
+
+// imageExtension maps an image MIME type to a file extension.
+func imageExtension(mimeType string) string {
+	switch strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0])) {
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	default:
+		return ".png"
+	}
+}
+
+// mcpResultToolResult wraps an MCP call result into a ToolResult, persisting
+// any image blocks as artifacts and telling the model where they went.
+func mcpResultToolResult(result *mcp.CallResult) ToolResult {
+	out := ToolResult{Text: result.Text, Structured: result}
+	paths := persistMCPImages(result)
+	if len(paths) == 0 {
+		return out
+	}
+	out.ArtifactPaths = paths
+	note := fmt.Sprintf("\n[%d image(s) returned; saved as artifacts: %s]",
+		len(paths), strings.Join(paths, ", "))
+	out.Text = strings.TrimRight(out.Text, "\n") + note
+	return out
+}
+
 // NewCallMCPToolTool calls one tool on a configured stdio MCP server.
 func NewCallMCPToolTool(runner MCPToolRunner) Tool {
 	return NewTypedTool(NewToolSpec("call_mcp_tool", "Call one tool on a configured stdio MCP server", map[string]interface{}{
@@ -124,7 +187,7 @@ func NewCallMCPToolTool(runner MCPToolRunner) Tool {
 		if result.IsError {
 			return ToolResult{}, fmt.Errorf("mcp tool %s/%s failed: %s", args.Server, args.Tool, result.Text)
 		}
-		return ToolResult{Text: result.Text, Structured: result}, nil
+		return mcpResultToolResult(result), nil
 	})
 }
 
@@ -233,7 +296,7 @@ func NewMCPServerTool(caller MCPServerCaller, serverName string, decl mcp.Tool) 
 		if result.IsError {
 			return ToolResult{}, fmt.Errorf("mcp tool %s/%s failed: %s", serverName, decl.Name, result.Text)
 		}
-		return ToolResult{Text: result.Text, Structured: result}, nil
+		return mcpResultToolResult(result), nil
 	}), nil
 }
 

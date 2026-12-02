@@ -41,17 +41,19 @@ type EmployeeSpec struct {
 type Employee struct {
 	EmployeeSpec
 	Scope     `json:"-"`
-	ContextID string `json:"context_id"`
-	ID        string `json:"id"`
-	Enabled   bool   `json:"enabled"`
-	NextRunAt string `json:"next_run_at,omitempty"`
+	ContextID string           `json:"context_id"`
+	ID        string           `json:"id"`
+	Enabled   bool             `json:"enabled"`
+	NextRunAt string           `json:"next_run_at,omitempty"`
+	Learning  EmployeeLearning `json:"delivery_learning"`
 }
 
 type EmployeeRun struct {
-	ID        string `json:"id"`
-	Trigger   string `json:"trigger"`
-	CardID    string `json:"card_id,omitempty"`
-	CreatedAt string `json:"created_at"`
+	ID        string            `json:"id"`
+	Trigger   string            `json:"trigger"`
+	CardID    string            `json:"card_id,omitempty"`
+	CreatedAt string            `json:"created_at"`
+	Delivery  *EmployeeDelivery `json:"-"`
 }
 
 func (s *Store) CreateEmployee(ctx context.Context, scope Scope, contextID string, spec EmployeeSpec, now time.Time) (Employee, error) {
@@ -69,7 +71,7 @@ func (s *Store) CreateEmployee(ctx context.Context, scope Scope, contextID strin
 		return Employee{}, err
 	}
 	item := Employee{EmployeeSpec: spec, Scope: scope, ContextID: contextID, ID: newID(), Enabled: true, NextRunAt: nextEmployeeRun(spec, now)}
-	res, err := tx.ExecContext(ctx, `INSERT INTO wc_employees VALUES (?,?,?,?,?,?)
+	res, err := tx.ExecContext(ctx, `INSERT INTO wc_employees(tenant_id,context_id,id,spec,enabled,next_run_at) VALUES (?,?,?,?,?,?)
 		ON CONFLICT(tenant_id, context_id) DO NOTHING`, tenant, contextID, item.ID, string(raw), item.Enabled, item.NextRunAt)
 	if err != nil {
 		return Employee{}, err
@@ -94,15 +96,17 @@ func (s *Store) Employee(ctx context.Context, scope Scope, contextID string) (Em
 func readEmployee(ctx context.Context, db rowQueryer, scope Scope, contextID string) (Employee, error) {
 	tenant, owner := scopeArgs(scope)
 	item := Employee{Scope: scope, ContextID: contextID}
-	var raw string
-	err := db.QueryRowContext(ctx, `SELECT e.id,e.spec,e.enabled,e.next_run_at FROM wc_employees e
+	var raw, learning string
+	err := db.QueryRowContext(ctx, `SELECT e.id,e.spec,e.enabled,e.next_run_at,e.delivery_learning FROM wc_employees e
 		JOIN wc_contexts c ON c.tenant_id=e.tenant_id AND c.id=e.context_id WHERE c.tenant_id=? AND c.owner_id=? AND c.id=?`,
-		tenant, owner, contextID).Scan(&item.ID, &raw, &item.Enabled, &item.NextRunAt)
+		tenant, owner, contextID).Scan(&item.ID, &raw, &item.Enabled, &item.NextRunAt, &learning)
 	if err != nil {
 		return Employee{}, notFound(err)
 	}
-	err = json.Unmarshal([]byte(raw), &item.EmployeeSpec)
-	return item, err
+	if err := json.Unmarshal([]byte(raw), &item.EmployeeSpec); err != nil {
+		return Employee{}, err
+	}
+	return item, json.Unmarshal([]byte(learning), &item.Learning)
 }
 
 func (s *Store) SetEmployeeEnabled(ctx context.Context, scope Scope, contextID string, enabled bool, now time.Time) (Employee, error) {
@@ -134,7 +138,7 @@ func (s *Store) SetEmployeeEnabled(ctx context.Context, scope Scope, contextID s
 
 // ReserveEmployeeRun charges one run per stable trigger, and advances a due
 // schedule in the same transaction. Replays can read the original reservation.
-func (s *Store) ReserveEmployeeRun(ctx context.Context, scope Scope, contextID, trigger, due string, now time.Time) (Employee, EmployeeRun, error) {
+func (s *Store) ReserveEmployeeRun(ctx context.Context, scope Scope, contextID, trigger, due string, input *string, now time.Time) (Employee, EmployeeRun, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Employee{}, EmployeeRun{}, err
@@ -144,10 +148,13 @@ func (s *Store) ReserveEmployeeRun(ctx context.Context, scope Scope, contextID, 
 	if err != nil {
 		return item, EmployeeRun{}, err
 	}
-	run := EmployeeRun{Trigger: trigger}
-	err = tx.QueryRowContext(ctx, `SELECT id,card_id,created_at FROM wc_employee_runs WHERE tenant_id=? AND context_id=? AND trigger=?`,
-		item.TenantID, contextID, trigger).Scan(&run.ID, &run.CardID, &run.CreatedAt)
+	run, err := scanEmployeeRun(tx.QueryRowContext(ctx, `SELECT `+employeeRunColumns+` FROM wc_employee_runs WHERE tenant_id=? AND context_id=? AND trigger=?`,
+		item.TenantID, contextID, trigger))
 	if err == nil {
+		// A nil input on an internal dispatch retry replays the frozen reservation.
+		if input != nil && (run.Delivery == nil || run.Delivery.Input != *input) {
+			return item, EmployeeRun{}, fmt.Errorf("%w: this request key is bound to different run input", ErrConflict)
+		}
 		return item, run, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -170,9 +177,18 @@ func (s *Store) ReserveEmployeeRun(ctx context.Context, scope Scope, contextID, 
 	if count >= item.RunBudget {
 		return item, run, fmt.Errorf("%w: employee run budget exhausted", ErrConflict)
 	}
-	run.ID, run.CreatedAt = newID(), formatStamp(now)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO wc_employee_runs(tenant_id,context_id,id,trigger,created_at) VALUES (?,?,?,?,?)`,
-		item.TenantID, contextID, run.ID, trigger, run.CreatedAt); err != nil {
+	run = EmployeeRun{ID: newID(), Trigger: trigger, CreatedAt: formatStamp(now)}
+	var delivery string
+	if input != nil {
+		run.Delivery = &EmployeeDelivery{Input: *input, Learning: item.Learning}
+		raw, err := json.Marshal(run.Delivery)
+		if err != nil {
+			return item, EmployeeRun{}, err
+		}
+		delivery = string(raw)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO wc_employee_runs(tenant_id,context_id,id,trigger,created_at,delivery_spec,delivery_pending) VALUES (?,?,?,?,?,?,?)`,
+		item.TenantID, contextID, run.ID, trigger, run.CreatedAt, delivery, run.Delivery != nil); err != nil {
 		return item, run, err
 	}
 	if due != "" {
@@ -191,8 +207,24 @@ func (s *Store) LinkEmployeeRun(ctx context.Context, item Employee, runID, cardI
 	return err
 }
 
+const employeeRunColumns = "id,trigger,card_id,created_at,delivery_spec"
+
+func scanEmployeeRun(row interface{ Scan(...any) error }) (EmployeeRun, error) {
+	var run EmployeeRun
+	var delivery string
+	if err := row.Scan(&run.ID, &run.Trigger, &run.CardID, &run.CreatedAt, &delivery); err != nil {
+		return EmployeeRun{}, err
+	}
+	if delivery != "" {
+		if err := json.Unmarshal([]byte(delivery), &run.Delivery); err != nil {
+			return EmployeeRun{}, err
+		}
+	}
+	return run, nil
+}
+
 func (s *Store) EmployeeRuns(ctx context.Context, item Employee) ([]EmployeeRun, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,trigger,card_id,created_at FROM wc_employee_runs WHERE tenant_id=? AND context_id=? ORDER BY rowid DESC`,
+	rows, err := s.db.QueryContext(ctx, `SELECT `+employeeRunColumns+` FROM wc_employee_runs WHERE tenant_id=? AND context_id=? ORDER BY rowid DESC`,
 		item.TenantID, item.ContextID)
 	if err != nil {
 		return nil, err
@@ -200,8 +232,8 @@ func (s *Store) EmployeeRuns(ctx context.Context, item Employee) ([]EmployeeRun,
 	defer rows.Close()
 	out := make([]EmployeeRun, 0)
 	for rows.Next() {
-		var run EmployeeRun
-		if err := rows.Scan(&run.ID, &run.Trigger, &run.CardID, &run.CreatedAt); err != nil {
+		run, err := scanEmployeeRun(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, run)

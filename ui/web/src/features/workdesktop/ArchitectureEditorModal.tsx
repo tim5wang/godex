@@ -5,12 +5,14 @@ import {
   ARCH_KINDS,
   blankRow,
   depthOf,
+  edgesToText,
+  parseEdges,
   rowsFromArchitecture,
   rowsToNodes,
   validateRows,
   type ArchitectureRow,
 } from "./architectureDraft";
-import type { WorkArchitecture } from "../../lib/apiWorkContext";
+import type { WorkArchitecture, WorkArchitectureEdge } from "../../lib/apiWorkContext";
 
 /**
  * ArchitectureEditorModal edits the declared architecture as a TABLE, not on the map.
@@ -29,15 +31,17 @@ export function ArchitectureEditorModal(props: {
   architecture: WorkArchitecture | null | undefined;
   saving: boolean;
   onCancel: () => void;
-  onSave: (nodes: NonNullable<ReturnType<typeof rowsToNodes>>, revision: number) => void;
+  onSave: (nodes: NonNullable<ReturnType<typeof rowsToNodes>>, edges: WorkArchitectureEdge[], revision: number) => void;
   tr: (key: string, vars?: Record<string, string | number>) => string;
   trLabel: (prefix: string, value: string) => string;
 }) {
   const { architecture, saving, onCancel, onSave, tr, trLabel } = props;
   const [rows, setRows] = useState<ArchitectureRow[]>(() => rowsFromArchitecture(architecture));
   const [revision] = useState(architecture?.revision ?? 0);
+  const [edgesText, setEdgesText] = useState(() => edgesToText(architecture?.edges));
 
-  const issues = useMemo(() => validateRows(rows), [rows]);
+  const flows = useMemo(() => parseEdges(edgesText, new Set(rows.map((row) => row.id.trim()).filter(Boolean))), [edgesText, rows]);
+  const issues = useMemo(() => [...validateRows(rows), ...flows.issues], [rows, flows]);
   // A row-level error map, so the offending cell is marked instead of only listed below.
   const issuesByRow = useMemo(() => {
     const map = new Map<number, string[]>();
@@ -58,7 +62,7 @@ export function ArchitectureEditorModal(props: {
       .map((row) => ({ value: row.id.trim(), label: `${row.name || row.id} (${row.id})` }));
 
   const nodes = rowsToNodes(rows);
-  const canSave = nodes !== null && !saving;
+  const canSave = nodes !== null && flows.issues.length === 0 && !saving;
 
   return (
     <Modal
@@ -75,7 +79,7 @@ export function ArchitectureEditorModal(props: {
             icon={<SaveOutlined aria-hidden="true" />}
             disabled={!canSave}
             loading={saving}
-              onClick={() => nodes && onSave(nodes, revision)}
+              onClick={() => nodes && onSave(nodes, flows.edges, revision)}
           >
             {tr("save")}
           </Button>
@@ -241,6 +245,20 @@ export function ArchitectureEditorModal(props: {
         </Button>
         <Tag>{tr("architectureCount", { count: rows.length })}</Tag>
       </Space>
+
+      {/* Flows as text, one per line: an arrow is two ids and a word, and a second table for
+          that would be more chrome than content. */}
+      <div className="wd-arch-edges">
+        <Typography.Text strong>{tr("architectureEdges")}</Typography.Text>
+        <Input.TextArea
+          aria-label={tr("architectureEdges")}
+          data-testid="wd-arch-edges"
+          autoSize={{ minRows: 3, maxRows: 10 }}
+          placeholder={tr("architectureEdgesPlaceholder")}
+          value={edgesText}
+          onChange={(event) => setEdgesText(event.target.value)}
+        />
+      </div>
     </Modal>
   );
 }

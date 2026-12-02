@@ -82,7 +82,7 @@ func ExecutionID(runID string) string { return "exec-employee-" + runID }
 // AwaitingOutcome reports whether a run in this state blocks another trigger.
 func AwaitingOutcome(status string) bool {
 	switch status {
-	case "reserved", "running", "pending_approval", "interrupted":
+	case "reserved", "running", "pending_approval", "interrupted", "continuing", "waiting_input", "checking":
 		return true
 	default:
 		return false

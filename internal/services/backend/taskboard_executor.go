@@ -67,12 +67,16 @@ type taskboardDispatchPlan struct {
 	TemplateID       string `json:"template_id,omitempty"`
 	TemplateRevision string `json:"template_revision,omitempty"`
 
-	store           *workcontext.Store
-	scope           workcontext.Scope
-	desktopID       string
-	desktopArchived bool
-	template        templates.AgentTemplate
-	employee        bool
+	store              *workcontext.Store
+	scope              workcontext.Scope
+	desktopID          string
+	desktopArchived    bool
+	template           templates.AgentTemplate
+	employee           bool
+	employeeRunID      string
+	employeePrompt     string
+	employeePrevious   *taskboard.Execution
+	employeeScopeCheck bool
 }
 
 func (e *TaskboardExecutor) prepareDispatch(ctx context.Context, card taskboard.Card) (taskboardDispatchPlan, error) {
@@ -197,11 +201,15 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 	}
 	var workerLinkID string
 	if workID != "" {
-		link, err := plan.store.LinkSession(ctx, workScope, workID, workcontext.SessionLink{SessionID: sessionID, Topic: card.Title, Role: "worker"})
-		if err != nil {
-			return taskboard.Execution{}, fmt.Errorf("taskboard: bind execution to work desktop: %w", err)
+		if plan.employeePrevious != nil {
+			workerLinkID = plan.employeePrevious.Host.DesktopLinkID
+		} else {
+			link, err := plan.store.LinkSession(ctx, workScope, workID, workcontext.SessionLink{SessionID: sessionID, Topic: card.Title, Role: "worker"})
+			if err != nil {
+				return taskboard.Execution{}, fmt.Errorf("taskboard: bind execution to work desktop: %w", err)
+			}
+			workerLinkID = link.ID
 		}
-		workerLinkID = link.ID
 	}
 	// A card keeps one stable execution session. If PJM explicitly changes the
 	// template on a later dispatch, apply the new template to that reused
@@ -229,9 +237,23 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 		hostRef.DesktopLinkID = workerLinkID
 		if plan.employee {
 			hostRef.TemplateRevision = plan.TemplateRevision
+			hostRef.EmployeeRunID = plan.employeeRunID
+			hostRef.EmployeeScopeCheck = plan.employeeScopeCheck
 		}
 		var replay bool
-		execution, replay, err = e.ledger.StartExecutionAtVersion(card.ID, executionID, sessionID, "taskboard", hostRef, plan.Version)
+		start := func() error {
+			var err error
+			execution, replay, err = e.ledger.StartExecutionAtVersion(card.ID, executionID, sessionID, "taskboard", hostRef, plan.Version)
+			return err
+		}
+		if previous := plan.employeePrevious; previous != nil {
+			if workID == "" || workerLinkID == "" || previous.SessionID != sessionID {
+				return taskboard.Execution{}, workcontext.ErrNotFound
+			}
+			err = plan.store.WithDelegatedCard(ctx, workScope, card.ID, sessionID, workerLinkID, previous.StartedAt, start)
+		} else {
+			err = start()
+		}
 		if err != nil {
 			if errors.Is(err, taskboard.ErrPathConflict) {
 				err = taskboard.ErrPathConflict
@@ -253,7 +275,7 @@ func (e *TaskboardExecutor) executeDispatchPlan(ctx context.Context, card taskbo
 		// Keep the taskboard tool available on top of the template's exact set.
 		session.agent.ActivateBundles("task_board")
 	}
-	envelope := message.NewRuntimeEnvelope(message.SourceBackground, sessionID, "taskboard", taskboardexecution.Prompt(card, rootDir), e.service.now(), map[string]string{
+	envelope := message.NewRuntimeEnvelope(message.SourceBackground, sessionID, "taskboard", taskboardexecution.ManagedPrompt(card, rootDir, plan.employeePrompt), e.service.now(), map[string]string{
 		taskboardCardIDMetadataKey: card.ID,
 		taskboardTitleMetadataKey:  card.Title,
 	})

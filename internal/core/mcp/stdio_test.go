@@ -120,8 +120,23 @@ func TestFakeMCPHelperServer(t *testing.T) {
 				}
 			} else {
 				message, _ := params.Arguments["message"].(string)
-				result = map[string]any{
-					"content": []map[string]any{{"type": "text", "text": "echo: " + message}},
+				if message == "screenshot" {
+					// Mimics a computer-use MCP server: a text caption plus an
+					// image block. The client must preserve both.
+					result = map[string]any{
+						"content": []map[string]any{
+							{"type": "text", "text": "captured"},
+							{
+								"type":     "image",
+								"data":     "iVBORw0KGgo=", // 8-byte PNG signature
+								"mimeType": "image/png",
+							},
+						},
+					}
+				} else {
+					result = map[string]any{
+						"content": []map[string]any{{"type": "text", "text": "echo: " + message}},
+					}
 				}
 			}
 		default:
@@ -201,6 +216,44 @@ func TestManagerListsAndCallsStdioTools(t *testing.T) {
 	}
 	if !failed.IsError {
 		t.Fatalf("expected isError for boom, got %+v", failed)
+	}
+}
+
+// TestCallToolPreservesImageBlocks guards the regression this fix addresses:
+// the MCP client used to keep only "text" content blocks, silently dropping
+// every screenshot a computer-use server returned.
+func TestCallToolPreservesImageBlocks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping stdio MCP integration in short mode")
+	}
+	workspace := t.TempDir()
+	configPath := writeStdioConfig(t, workspace)
+	manager := NewManager(configPath, workspace, filepath.Join(workspace, ".godex", ".tmp"))
+
+	call, err := manager.CallTool(context.Background(), "fake", "echo", map[string]any{"message": "screenshot"})
+	if err != nil {
+		t.Fatalf("call tool: %v", err)
+	}
+	if call.Text != "captured" {
+		t.Fatalf("text block lost or altered: %q", call.Text)
+	}
+	if len(call.Images) != 1 {
+		t.Fatalf("expected 1 image block over the wire, got %d (%+v)", len(call.Images), call.Images)
+	}
+	img := call.Images[0]
+	if img.MimeType != "image/png" {
+		t.Fatalf("mime type = %q, want image/png", img.MimeType)
+	}
+	if img.Data != "iVBORw0KGgo=" {
+		t.Fatalf("image payload not preserved: %q", img.Data)
+	}
+	// Text-only results must not gain a spurious image entry.
+	plain, err := manager.CallTool(context.Background(), "fake", "echo", map[string]any{"message": "hi"})
+	if err != nil {
+		t.Fatalf("plain call: %v", err)
+	}
+	if len(plain.Images) != 0 {
+		t.Fatalf("text-only result must carry no images, got %+v", plain.Images)
 	}
 }
 

@@ -14,13 +14,13 @@ const (
 	automaticResumeAttempted automaticResumeState = "attempted"
 )
 
-// scheduleCapabilityResume records the restart intent on the original turn so
+// scheduleExactTurnResume records the restart intent on the original turn so
 // both a crash before launch and a crash during the attempt have durable state.
-func (s *sessionState) scheduleCapabilityResume(turnID string) (automaticResumeState, bool) {
+func (s *sessionState) scheduleExactTurnResume(turnID string, boundEmployee bool) (automaticResumeState, bool) {
 	s.turnsMu.Lock()
 	defer s.turnsMu.Unlock()
 	idx := turnRecordIndex(s.turns, turnID)
-	if idx < 0 || s.turns[idx].Capabilities == nil {
+	if idx < 0 || (!boundEmployee && s.turns[idx].Capabilities == nil) {
 		return "", false
 	}
 	record := &s.turns[idx]

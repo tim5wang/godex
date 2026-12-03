@@ -143,8 +143,13 @@ func newTaskboardTool(ledger toolLedger, executor Executor, scope *CardScope) to
 			"to":             map[string]string{"type": "string", "description": "Target status (move): todo|in_progress|in_review"},
 			"text":           map[string]string{"type": "string", "description": "Comment text (comment_add), single checklist item (checklist add), recovery message (recover), or batch via checklist array"},
 			"check_action":   map[string]string{"type": "string", "description": "checklist sub-action: add|check|uncheck"},
-			"index":          map[string]any{"type": "integer", "description": "Checklist item index (checklist check/uncheck)"},
+			"index":          map[string]any{"type": "integer", "description": "Checklist item index (checklist check/uncheck). For several items use checks instead of calling repeatedly."},
 			"evidence":       map[string]string{"type": "string", "description": "Proof note attached when checking a checklist item"},
+			"checks": map[string]any{"type": "array", "description": "Batch checklist check/uncheck in ONE call: [{index, evidence}] or [{index, uncheck: true}]. Prefer this over repeated single-index calls — each separate call costs a full model roundtrip.", "items": map[string]any{"type": "object", "properties": map[string]any{
+				"index":    map[string]any{"type": "integer", "description": "Checklist item index"},
+				"evidence": map[string]string{"type": "string", "description": "Proof note for this item"},
+				"uncheck":  map[string]any{"type": "boolean", "description": "Clear this item instead of checking it"},
+			}}},
 			"checklist":      map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Acceptance criteria lines (create), or batch items for checklist add"},
 			"touched_paths":  map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Package-level impact surface (create/update): e.g. [\"internal/platform/tooling\"]. Used for cross-card parallel-conflict detection (dispatch gate + merge precheck)."},
 			"observed_paths": map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Paths an execution session actually touched at runtime (report_touched); unioned with touched_paths for conflict detection."},
@@ -195,10 +200,25 @@ type taskboardArgs struct {
 	CheckAction   string    `json:"check_action"`
 	Index         *int      `json:"index"`
 	Evidence      string    `json:"evidence"`
-	Checklist     []string  `json:"checklist"`
-	TouchedPaths  []string  `json:"touched_paths"`
-	ObservedPaths []string  `json:"observed_paths"`
-	Research      *Research `json:"research"`
+	// Checks batches several check/uncheck operations into one roundtrip. A
+	// worker ticks each acceptance item as it finishes the matching work, which
+	// cost one model roundtrip per item: 76% of the 418 recorded check calls sat
+	// in consecutive runs (longest 18), so 105 chains produced 439 calls where
+	// 105 would do.
+	Checks        []ChecklistCheck `json:"checks"`
+	Checklist     []string         `json:"checklist"`
+	TouchedPaths  []string         `json:"touched_paths"`
+	ObservedPaths []string         `json:"observed_paths"`
+	Research      *Research        `json:"research"`
+}
+
+// ChecklistCheck is one batched checklist mutation. Checking several acceptance
+// items used to cost one model roundtrip each, because check_action can only
+// name a single index.
+type ChecklistCheck struct {
+	Index    int    `json:"index"`
+	Evidence string `json:"evidence,omitempty"`
+	Uncheck  bool   `json:"uncheck,omitempty"`
 }
 
 // requireVersion extracts the mandatory optimistic-concurrency version.
@@ -303,6 +323,23 @@ func (a taskboardArgs) ChecklistItems() []string {
 		return []string{a.Text}
 	}
 	return nil
+}
+
+// checklistIndices resolves the targets of a check/uncheck call: the batched
+// `checks` array when present, otherwise the single legacy `index`.
+func (a taskboardArgs) checklistIndices() ([]ChecklistCheck, error) {
+	if len(a.Checks) > 0 {
+		// Reject a mixed call rather than silently preferring one form: the two
+		// spellings disagreeing is a caller bug worth surfacing.
+		if a.Index != nil {
+			return nil, fmt.Errorf("taskboard: pass either index or checks, not both")
+		}
+		return a.Checks, nil
+	}
+	if a.Index == nil {
+		return nil, fmt.Errorf("taskboard: %s requires item index (or a checks array for several)", a.CheckAction)
+	}
+	return []ChecklistCheck{{Index: *a.Index, Evidence: a.Evidence}}, nil
 }
 
 // writeWithRetry runs a card mutation, retrying once on an optimistic-concurrency

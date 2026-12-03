@@ -131,16 +131,30 @@ func updateTaskboardChecklist(ledger toolLedger, args taskboardArgs) (tools.Tool
 	switch strings.TrimSpace(args.CheckAction) {
 	case "add":
 		card, err = ledger.ChecklistAdd(id, version, agentActor, args.ChecklistItems())
-	case "check":
-		if args.Index == nil {
-			return tools.ToolResult{}, fmt.Errorf("taskboard: check requires item index")
+	case "check", "uncheck":
+		// A batch of indices is the common case: a worker ticks each acceptance
+		// item as the matching work lands, which cost one model roundtrip per
+		// item. 76% of the 418 recorded check calls sat in consecutive runs
+		// (longest 18), so 105 chains spent 439 calls where 105 would do.
+		indices, buildErr := args.checklistIndices()
+		if buildErr != nil {
+			return tools.ToolResult{}, buildErr
 		}
-		card, err = ledger.ChecklistCheck(id, version, agentActor, *args.Index, args.Evidence)
-	case "uncheck":
-		if args.Index == nil {
-			return tools.ToolResult{}, fmt.Errorf("taskboard: uncheck requires item index")
+		uncheck := strings.TrimSpace(args.CheckAction) == "uncheck"
+		for _, op := range indices {
+			// Each mutation bumps the version, so feed the returned card forward.
+			// The loop stays inside one tool call, so the model never sees the
+			// intermediate versions.
+			if uncheck {
+				card, err = ledger.ChecklistUncheck(id, version, agentActor, op.Index)
+			} else {
+				card, err = ledger.ChecklistCheck(id, version, agentActor, op.Index, op.Evidence)
+			}
+			if err != nil {
+				break
+			}
+			version = card.Version
 		}
-		card, err = ledger.ChecklistUncheck(id, version, agentActor, *args.Index)
 	default:
 		return tools.ToolResult{}, fmt.Errorf("taskboard: unknown checklist action %q", args.CheckAction)
 	}

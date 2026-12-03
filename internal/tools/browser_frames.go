@@ -6,19 +6,36 @@ import (
 	"image"
 	"image/jpeg"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-rod/rod/lib/proto"
 )
 
-// BrowserFrame is one downsampled JPEG frame of a browser page plus the page
+// BrowserFrame is one frame of a remote screen (today: a browser page) plus the
 // identity/metadata that goes with it. Sent over the frame-stream WebSocket.
+//
+// The message shape is deliberately codec-agnostic: `codec` names the payload
+// encoding and empty means jpeg (the only encoding produced today). The payload
+// field keeps its historical name `jpeg` so existing clients stay compatible;
+// a future HEVC/H.265 or AV1 transport can set codec and reuse the same field
+// without changing the contract or the consumers.
 type BrowserFrame struct {
 	PageID string `json:"page_id"`
 	URL    string `json:"url,omitempty"`
 	Title  string `json:"title,omitempty"`
+	Codec  string `json:"codec,omitempty"`
 	JPEG   []byte `json:"jpeg"`
+}
+
+// frameCodecOrJPEG normalizes an empty codec to the current default. Callers
+// that publish frames use it so an unset field never reaches the wire as "".
+func frameCodecOrJPEG(codec string) string {
+	if strings.TrimSpace(codec) == "" {
+		return "jpeg"
+	}
+	return strings.TrimSpace(codec)
 }
 
 const (
@@ -90,11 +107,38 @@ func (s *BrowserService) NotifyView(sessionID, pageID, url string) {
 	}
 }
 
+// SetStepNotifier installs a callback that receives every executed browser
+// script primitive (op, target, ok, ms). The backend wires this to the session
+// event stream so the Browser panel can render a live action log rather than
+// only the resulting frames.
+func (s *BrowserService) SetStepNotifier(fn func(sessionID string, step BrowserStep)) {
+	s.mu.Lock()
+	s.stepNotifier = fn
+	s.mu.Unlock()
+}
+
+// NotifyStep reports one executed script primitive. Satisfies browserStepSink
+// so RunBrowserScript can stream progress without a nil check at every call
+// site.
+func (s *BrowserService) NotifyStep(sessionID string, step BrowserStep) {
+	s.mu.Lock()
+	fn := s.stepNotifier
+	s.mu.Unlock()
+	if fn != nil {
+		fn(sessionID, step)
+	}
+}
+
 // SubscribeFrames returns a channel of downsampled JPEG frames for a page in a
 // session, plus a cancel func. The stream is per (session, page): the caller
 // must already be authorized for the session (session ownership is enforced at
 // the WS layer). Frames stop automatically when idle for frameIdleTimeout.
 func (s *BrowserService) SubscribeFrames(sessionID, pageID string) (<-chan BrowserFrame, func()) {
+	// Pull in pages an external driver (playwright-mcp over a shared CDP
+	// endpoint) created, before resolving the page: without this the stream
+	// 404s on exactly the setup the preview panel is meant to observe.
+	s.maybeAdoptBeforeFrame(sessionID)
+
 	s.mu.Lock()
 	if _, err := s.pageStateLocked(sessionID, pageID); err != nil {
 		s.mu.Unlock()
@@ -260,6 +304,7 @@ func (p *framePump) runScreencast() bool {
 			_ = proto.PageScreencastFrameAck{SessionID: frame.SessionID}.Call(page)
 			p.forward(BrowserFrame{
 				PageID: p.pageID,
+				Codec:  frameCodecOrJPEG("jpeg"),
 				JPEG:   frame.Data,
 			})
 			// First frame delivered: screencast works, disarm the guard.
@@ -320,7 +365,7 @@ func (p *framePump) runScreenshotLoop() {
 			if err != nil {
 				continue
 			}
-			p.forward(BrowserFrame{PageID: p.pageID, JPEG: down})
+			p.forward(BrowserFrame{PageID: p.pageID, Codec: frameCodecOrJPEG("jpeg"), JPEG: down})
 		}
 	}
 }

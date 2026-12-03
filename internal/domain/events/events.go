@@ -39,6 +39,11 @@ const (
 	EventTurnCapabilitiesChanged  EventType = "turn_capabilities_changed"
 	EventTurnCompleted            EventType = "turn_completed"
 	EventBrowserView              EventType = "browser.view"
+	// EventBrowserStep carries one executed browser script primitive (op,
+	// target, ok, ms). Separate from browser.view on purpose: view events are
+	// page identity (activation/follow), step events are the action stream the
+	// panel renders as "what the agent is doing right now".
+	EventBrowserStep EventType = "browser.step"
 )
 
 // Event is the shared runtime event envelope for all frontends.
@@ -56,6 +61,18 @@ type BrowserViewPayload struct {
 	SessionID string `json:"session_id,omitempty"`
 	PageID    string `json:"page_id,omitempty"`
 	URL       string `json:"url,omitempty"`
+}
+
+// BrowserStepPayload carries one executed browser script primitive so the panel
+// can show live progress instead of only the resulting picture.
+type BrowserStepPayload struct {
+	SessionID string `json:"session_id,omitempty"`
+	Index     int    `json:"index"`
+	Op        string `json:"op"`
+	Target    string `json:"target,omitempty"`
+	OK        bool   `json:"ok"`
+	MS        int64  `json:"ms"`
+	Error     string `json:"error,omitempty"`
 }
 
 // MessagePayload carries one accepted inbound message.

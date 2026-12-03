@@ -45,6 +45,10 @@ type SharedDependencies struct {
 	// backend. It is re-applied after ApplyConfig rebuilds the dependency set
 	// (the rebuild creates a fresh BrowserService instance).
 	browserViewNotifier func(sessionID, pageID, url string)
+	// browserStepNotifier is the browser.step event sink installed by the
+	// backend: it carries each executed script primitive so the Browser panel
+	// can show live progress. Re-applied after ApplyConfig rebuilds.
+	browserStepNotifier func(sessionID string, step tools.BrowserStep)
 	// longTaskResumeOnce guards the one-time sweep of stale longtask run
 	// records at process startup. After a crash the previous process may
 	// leave runs marked "running"; this flips them to "interrupted" so they
@@ -138,6 +142,7 @@ func (s *SharedDependencies) ApplyConfig(cfg *config.Config) {
 	subagentJobs := s.deps.subagentJobs
 	cdpDialer := s.browserCDPDialer
 	browserViewNotifier := s.browserViewNotifier
+	browserStepNotifier := s.browserStepNotifier
 	s.mu.RUnlock()
 	if historyService != nil {
 		_ = historyService.Close()
@@ -158,6 +163,9 @@ func (s *SharedDependencies) ApplyConfig(cfg *config.Config) {
 	}
 	if browserViewNotifier != nil {
 		deps.browser.SetViewNotifier(browserViewNotifier)
+	}
+	if browserStepNotifier != nil {
+		deps.browser.SetStepNotifier(browserStepNotifier)
 	}
 	s.mu.Lock()
 	s.deps = deps
@@ -232,6 +240,22 @@ func (s *SharedDependencies) SetBrowserViewNotifier(fn func(sessionID, pageID, u
 	s.browserViewNotifier = fn
 	if s.deps.browser != nil {
 		s.deps.browser.SetViewNotifier(fn)
+	}
+	s.mu.Unlock()
+}
+
+// SetBrowserStepNotifier installs the browser.step event sink: one event per
+// executed script primitive (op/target/ok/ms). The backend wires it to the
+// session event stream so the Browser panel can render a live action log
+// instead of only the resulting frames.
+func (s *SharedDependencies) SetBrowserStepNotifier(fn func(sessionID string, step tools.BrowserStep)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.browserStepNotifier = fn
+	if s.deps.browser != nil {
+		s.deps.browser.SetStepNotifier(fn)
 	}
 	s.mu.Unlock()
 }

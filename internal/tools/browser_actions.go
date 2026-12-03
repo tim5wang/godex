@@ -19,6 +19,7 @@ import (
 func NewBrowserService(cfg config.BrowserConfig, tempDir string, storage ...config.StorageConfig) *BrowserService {
 	service := &BrowserService{
 		pages:              make(map[string]map[string]*browserPageState),
+		lastAdoptAt:        make(map[string]time.Time),
 		now:                time.Now,
 		tempDir:            tempDir,
 		resolveBrowserPath: browserutil.ResolvePath,
@@ -45,6 +46,10 @@ func (s *BrowserService) ApplyConfig(cfg config.BrowserConfig, tempDir string) {
 	s.tempDir = tempDir
 	s.stopLocked()
 	s.pages = make(map[string]map[string]*browserPageState)
+	// Config swapped: the previous adoption throttle no longer applies.
+	s.adoptMu.Lock()
+	s.lastAdoptAt = make(map[string]time.Time)
+	s.adoptMu.Unlock()
 }
 
 func (s *BrowserService) Status() BrowserStatus {
@@ -122,11 +127,21 @@ func (s *BrowserService) openPageLocked(ctx context.Context, sessionID, rawURL s
 	s.mu.Unlock()
 
 	timeout := cfgTimeout(cfg.ActionTimeoutSeconds)
-	pageCtx, pageCancel := context.WithTimeout(ctx, timeout)
-	defer pageCancel()
-	page, err := browser.Context(pageCtx).Page(proto.TargetCreateTarget{URL: rawURL})
+	// The tab must be created on the LONG-LIVED browser, never on a
+	// timeout-scoped clone: a page inherits its context chain from the browser
+	// it was created from, so creating it on `browser.Context(pageCtx)` left
+	// every later interaction (hover/scroll/click/screenshot) failing instantly
+	// with "context canceled" as soon as the creation timeout fired.
+	page, err := browser.Page(proto.TargetCreateTarget{URL: "about:blank"})
 	if err != nil {
 		return BrowserPage{}, err
+	}
+	if strings.TrimSpace(rawURL) != "" {
+		// Bound only the initial navigation, not the page's whole lifetime.
+		if err := page.Timeout(timeout).Navigate(rawURL); err != nil {
+			_ = page.Close()
+			return BrowserPage{}, err
+		}
 	}
 	if err := page.WaitStable(300 * time.Millisecond); err != nil && ctx.Err() == nil {
 		// Best effort: still keep the page if it opened.
@@ -139,6 +154,9 @@ func (s *BrowserService) openPageLocked(ctx context.Context, sessionID, rawURL s
 			SessionID: sessionID,
 		},
 		refs: make(map[string]string),
+		// Record the CDP target id so external-page adoption does not register
+		// this same page a second time on its next tick.
+		targetID: string(page.TargetID),
 	}
 	state.mu.Lock()
 	s.refreshPageInfoLocked(state)
@@ -445,33 +463,64 @@ func (s *BrowserService) TypeTarget(ctx context.Context, sessionID, pageID strin
 }
 
 // typeElementOnPageLocked fills text into the element matching selector. The
-// fast path uses real keyboard input; the fallback pierces shadow roots and
-// same-origin iframes with a JS value assignment.
+// fast path uses real keyboard input; the fallback assigns value/contentEditable
+// through JS, and the last resort pierces shadow roots and same-origin iframes.
 func (s *BrowserService) typeElementOnPageLocked(page *rod.Page, selector, text string) error {
+	// 1) Real keyboard input: the most faithful path (frameworks listen to keydown).
 	if el, err := page.Element(selector); err == nil {
 		if err := el.SelectAllText(); err == nil {
 			if err := el.Input(text); err == nil {
 				return nil
 			}
 		}
-		if _, err := el.Eval(`(v) => {
-if (this && this.isContentEditable) {
-  this.textContent = v;
-  this.dispatchEvent(new Event("input", { bubbles: true }));
-  return "ok";
-}
-throw new Error("element does not accept text input");
-}`, text); err != nil {
-			return err
-		}
+	}
+	// 2) Direct value/contentEditable assignment. The previous version only
+	// handled contentEditable here and threw for plain <input>, even though the
+	// keyboard path can legitimately fail on a normal text field (focus races,
+	// readonly toggles, overlays) — which surfaced as "element does not accept
+	// text input" on a plain placeholder-only input.
+	if err := assignValueOnPage(page, selector, text); err == nil {
 		return nil
 	}
+	// 3) Last resort: pierce shadow roots and same-origin iframes.
 	ok, err := page.Eval(pierceTypeScript(selector, text))
 	if err != nil {
 		return err
 	}
 	if !ok.Value.Bool() {
-		return fmt.Errorf("element not found: %s", selector)
+		return fmt.Errorf("element not found or does not accept text input: %s", selector)
+	}
+	return nil
+}
+
+// assignValueOnPage writes text into the element's value (or contentEditable
+// content) and fires the input/change events frameworks listen to. It returns
+// an error when the element is missing or accepts neither, so the caller can
+// fall through to the shadow-DOM/iframe piercing path.
+func assignValueOnPage(page *rod.Page, selector, text string) error {
+	res, err := page.Eval(`(sel, v) => {
+const el = document.querySelector(sel);
+if (!el) return false;
+try { el.scrollIntoView({ block: "center", behavior: "instant" }); } catch (e) {}
+try { el.focus(); } catch (e) {}
+if ("value" in el && el.value !== undefined) {
+  el.value = v;
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}
+if (el.isContentEditable) {
+  el.textContent = v;
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  return true;
+}
+return false;
+}`, selector, text)
+	if err != nil {
+		return err
+	}
+	if res == nil || !res.Value.Bool() {
+		return fmt.Errorf("element %q does not accept text input", selector)
 	}
 	return nil
 }

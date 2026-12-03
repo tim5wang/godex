@@ -154,6 +154,10 @@ type browserPageState struct {
 	handoffActive bool
 	handoffReason string
 	handoffAt     time.Time
+	// targetID is the CDP target id. Pages created by an external driver
+	// (playwright-mcp over a shared CDP endpoint) are tracked by it so adoption
+	// does not register the same page twice.
+	targetID string
 }
 
 // BrowserService manages lightweight rod-backed browser automation for Godex sessions.
@@ -178,13 +182,28 @@ type BrowserService struct {
 
 	// frameMu guards framePumps, the registry of active (session, page) frame
 	// streams created by SubscribeFrames.
-	frameMu   sync.Mutex
+	frameMu    sync.Mutex
 	framePumps map[string]*framePump
 
 	// viewNotifier, when installed, receives browser.view notifications
 	// (sessionID, pageID, url) whenever the browser tool operates on a page.
 	// The backend wires this to the session event stream.
 	viewNotifier func(sessionID, pageID, url string)
+
+	// stepNotifier, when installed, receives every executed script primitive so
+	// the UI can show live progress ("what is the agent doing") instead of only
+	// the resulting picture. Optional: nil is a no-op.
+	stepNotifier func(sessionID string, step BrowserStep)
+
+	// adoptMu guards lastAdoptAt, the per-session throttle for pulling pages an
+	// external driver created into this session's registry.
+	adoptMu     sync.Mutex
+	lastAdoptAt map[string]time.Time
+
+	// enumerateTargets, when set, replaces the CDP target enumeration used by
+	// AdoptExternalPages. Injectable so the adoption bookkeeping is testable
+	// without a live browser; nil falls back to browser.Pages().
+	enumerateTargets func() ([]adoptableTarget, error)
 }
 
 // SetStateDir installs the durable state directory. When the browser is

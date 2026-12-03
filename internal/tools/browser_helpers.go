@@ -62,19 +62,6 @@ func mapKey(key string) input.Key {
 	}
 }
 
-func locatorFromArgs(args browserArgs) BrowserLocator {
-	return BrowserLocator{
-		Ref:          strings.TrimSpace(args.Ref),
-		Selector:     strings.TrimSpace(args.Selector),
-		Text:         strings.TrimSpace(args.MatchText),
-		Placeholder:  strings.TrimSpace(args.Placeholder),
-		Label:        strings.TrimSpace(args.Label),
-		Tag:          strings.TrimSpace(args.Tag),
-		HrefContains: strings.TrimSpace(args.HrefContains),
-		InputType:    strings.TrimSpace(args.InputType),
-	}
-}
-
 func locatorFromField(field BrowserFormField) BrowserLocator {
 	return BrowserLocator{
 		Ref:         strings.TrimSpace(field.Ref),
@@ -149,7 +136,7 @@ func snapshotScript(maxChars int) string {
   }
   function a11yOf(el) {
     const role = el.getAttribute("role") || "";
-    const ariaLabel = el.getAttribute("aria-label") || "";
+    let ariaLabel = el.getAttribute("aria-label") || "";
     let ariaChecked = el.getAttribute("aria-checked") || "";
     if (!ariaChecked) {
       if (el.getAttribute("checked") !== null) ariaChecked = "true";

@@ -587,6 +587,9 @@ func NewService(cfg *config.Config, shared *agent.SharedDependencies, commandSer
 	// dependency set re-applies it to the fresh BrowserService).
 	if b := service.BrowserService(); b != nil {
 		shared.SetBrowserViewNotifier(service.emitBrowserView)
+		// browser.step carries each executed script primitive so the panel can
+		// show a live action log instead of only the resulting picture.
+		shared.SetBrowserStepNotifier(service.emitBrowserStep)
 	}
 	// One-time startup sweep: flip any longtask run records left "running"
 	// by a crashed process to "interrupted" so they can be resumed via
@@ -631,6 +634,33 @@ func (s *Service) emitBrowserView(sessionID, pageID, url string) {
 		Type:      events.EventBrowserView,
 		Timestamp: time.Now(),
 		Payload:   events.BrowserViewPayload{SessionID: sessionID, PageID: pageID, URL: url},
+	})
+}
+
+// emitBrowserStep routes one executed browser script primitive into the owning
+// session's event stream. The Browser panel renders these as a live action log;
+// unknown sessions are ignored like emitBrowserView.
+func (s *Service) emitBrowserStep(sessionID string, step tools.BrowserStep) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	session, err := s.requireSession(sessionID)
+	if err != nil {
+		return
+	}
+	session.events.Emit(events.Event{
+		SessionID: sessionID,
+		Type:      events.EventBrowserStep,
+		Timestamp: time.Now(),
+		Payload: events.BrowserStepPayload{
+			SessionID: sessionID,
+			Index:     step.Index,
+			Op:        step.Op,
+			Target:    step.Target,
+			OK:        step.OK,
+			MS:        step.MS,
+			Error:     step.Error,
+		},
 	})
 }
 

@@ -1521,8 +1521,11 @@ func inferPermissionMutation(toolName string, input map[string]interface{}) bool
 			return true
 		}
 	case "browser":
+		// The tool surface is run/handoff/resume/status/list_pages/close. Driving
+		// the browser (run) and handing a session over both mutate the user's
+		// browser state; status/list_pages are read-only; close drops a page.
 		switch strings.ToLower(strings.TrimSpace(asString(input["action"]))) {
-		case "open", "navigate", "click", "type", "press", "screenshot", "fill_form", "upload_file", "download", "capture_page", "search_and_open", "handoff", "resume":
+		case "run", "handoff", "resume", "close":
 			return true
 		}
 	case "desktop":

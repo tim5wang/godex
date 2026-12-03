@@ -30,8 +30,8 @@ func TestBrowserToolRequiresSessionContextForOpen(t *testing.T) {
 	}, t.TempDir()), t.TempDir())
 
 	if _, err := tool.Execute(context.Background(), map[string]interface{}{
-		"action": "open",
-		"url":    "https://example.com",
+		"action": "run",
+		"script": `browser.goto("https://example.com");`,
 	}); err == nil {
 		t.Fatalf("expected missing session context error")
 	}
@@ -129,6 +129,11 @@ func TestBrowserServiceListPagesDoesNotBlockDuringLaunch(t *testing.T) {
 	<-openDone
 }
 
+// TestNewBrowserToolSchemaIncludesEnhancedActions pins the deliberately narrow
+// tool surface: one script channel (run) plus the lifecycle/stateful actions
+// that cannot live inside a script. Per-step operations are script primitives
+// now, so their absence here is the point — seeing one reappear means the
+// surface silently widened again.
 func TestNewBrowserToolSchemaIncludesEnhancedActions(t *testing.T) {
 	tool := NewBrowserTool(NewBrowserService(config.BrowserConfig{
 		Enabled: true,
@@ -155,9 +160,23 @@ func TestNewBrowserToolSchemaIncludesEnhancedActions(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"find", "fill_form", "upload_file", "wait_network_idle", "network_snapshot", "download", "capture_page", "search_and_open", "handoff", "resume"} {
+	for _, name := range []string{"run", "handoff", "resume", "status", "list_pages", "close"} {
 		if !containsString(enums, name) {
-			t.Fatalf("expected enhanced browser action %q in schema, got %v", name, enums)
+			t.Fatalf("expected browser action %q in schema, got %v", name, enums)
+		}
+	}
+	for _, removed := range []string{
+		"open", "navigate", "snapshot", "click", "type", "press", "wait", "find",
+		"fill_form", "upload_file", "wait_network_idle", "network_snapshot", "download",
+		"screenshot", "capture_page", "search_and_open", "switch_tab", "close_tab", "open_tab",
+	} {
+		if containsString(enums, removed) {
+			t.Fatalf("atomic action %q must be a script primitive, not a tool action (got %v)", removed, enums)
+		}
+	}
+	for _, field := range []string{"script", "timeout_ms"} {
+		if _, ok := props[field]; !ok {
+			t.Fatalf("expected %q property for action=run", field)
 		}
 	}
 }
@@ -436,14 +455,11 @@ func TestBrowserToolEnhancedArtifactSmoke(t *testing.T) {
 		SessionID: "session-1",
 	})
 	result, err := handler.HandleResult(ctx, "browser", map[string]interface{}{
-		"action":          "capture_page",
-		"url":             server.URL,
-		"network_idle_ms": 500,
-		"full_page":       true,
-		"max_chars":       2000,
+		"action": "run",
+		"script": `const shot = browser.capture({url: "` + server.URL + `", network_idle_ms: 500, full_page: true, max_chars: 2000}); return shot.page.url;`,
 	})
 	if err != nil {
-		t.Fatalf("capture page via tool handler: %v", err)
+		t.Fatalf("capture via run script: %v", err)
 	}
 	if len(result.ArtifactPaths) != 1 {
 		t.Fatalf("expected one screenshot artifact path, got %+v", result.ArtifactPaths)

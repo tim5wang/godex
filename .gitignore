@@ -4,6 +4,8 @@
 .team
 .superpowers/
 .playwright-cli
+# playwright-mcp writes page snapshots here when a test drives it in-process
+.playwright-mcp
 .transcripts
 .vscode
 .idea

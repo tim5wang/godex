@@ -90,22 +90,35 @@ func TestBrowserServicePersistentProfileDir(t *testing.T) {
 	}
 }
 
-// TestBrowserToolTabActionsRequirePageID verifies switch_tab / close_tab
-// reject missing page ids at the tool boundary.
-func TestBrowserToolTabActionsRequirePageID(t *testing.T) {
+// TestBrowserToolRemovedAtomicActionsFailHelpfully pins the plan-B contract at
+// the tool boundary: tab switching and other per-step operations are script
+// primitives now, so the tool rejects them and points at the narrow action set
+// instead of silently accepting a widened surface. `close` is the one tab
+// action left, and it still requires a page id.
+func TestBrowserToolRemovedAtomicActionsFailHelpfully(t *testing.T) {
 	service := NewBrowserService(config.BrowserConfig{Enabled: true}, t.TempDir())
 	tool := NewBrowserTool(service, t.TempDir())
 	handler := NewToolHandler()
 	handler.Register(tool)
 
 	ctx := WithSessionID(t.Context(), "session-tab")
-	for _, action := range []string{"switch_tab", "close_tab"} {
+	for _, action := range []string{"switch_tab", "close_tab", "open", "click", "snapshot"} {
 		_, err := handler.HandleResult(ctx, "browser", map[string]interface{}{"action": action})
 		if err == nil {
-			t.Fatalf("expected %s to require page_id, got nil error", action)
+			t.Fatalf("expected %s to be rejected as a tool action", action)
 		}
-		if !strings.Contains(err.Error(), "page_id") {
-			t.Fatalf("expected error mentioning page_id for %s, got %v", action, err)
+		if !strings.Contains(err.Error(), "unknown browser action") {
+			t.Fatalf("expected an unknown-action error for %s, got %v", action, err)
 		}
+		if !strings.Contains(err.Error(), "run") {
+			t.Fatalf("expected the rejection for %s to point at valid actions, got %v", action, err)
+		}
+	}
+
+	// close 仍是工具动作，缺 page_id 时必须报错（具体文案由服务层决定：可能先报
+	// 「该会话没有页面」，也可能报缺 page_id）。
+	_, err := handler.HandleResult(ctx, "browser", map[string]interface{}{"action": "close"})
+	if err == nil {
+		t.Fatalf("expected close without page_id to fail, got nil error")
 	}
 }

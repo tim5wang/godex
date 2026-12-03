@@ -65,6 +65,23 @@ type QueueLoader interface {
 	LoadQueue(ctx context.Context, id string) (json.RawMessage, bool, error)
 }
 
+// PathReporter is implemented by stores that own an on-disk file. Callers use
+// it to tell a config reload that still points at the same database — in which
+// case the live store must be kept (closing it would drop prepared statements
+// under running requests) — from one that moved to a different file.
+type PathReporter interface {
+	Path() string
+}
+
+// StorePath reports the backing path of store, or "" when the store does not
+// expose one.
+func StorePath(store Store) string {
+	if reporter, ok := store.(PathReporter); ok {
+		return reporter.Path()
+	}
+	return ""
+}
+
 func CopySession(ctx context.Context, dst Store, src Store, sessionID string) error {
 	data, ok, err := src.Load(ctx, sessionID)
 	if err != nil {

@@ -63,16 +63,44 @@ func (s *Service) ApplyConfig(cfg *config.Config) error {
 
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
-	store, storeErr := newSessionStore(cfg)
 	s.shared.ApplyConfig(cfg)
+
+	// Reuse the live store when the config still points at the same database.
+	// Opening a second pool for one file buys nothing and costs contention: the
+	// old pool was never closed, so every config reload added another set of
+	// connections racing for the same write lock.
+	s.mu.Lock()
+	previous := s.store
+	previousPath := sessionstore.StorePath(previous)
+	s.mu.Unlock()
+
+	targetPath := sessionStorePath(cfg)
+	var store sessionstore.Store
+	var storeErr error
+	var retired sessionstore.Store
+	if previous != nil && sameFile(previousPath, targetPath) {
+		store = previous
+	} else {
+		store, storeErr = newSessionStore(cfg)
+		if storeErr == nil {
+			retired = previous
+		}
+	}
+
 	s.mu.Lock()
 	s.cfg = cfg
+	// Assigning is a no-op when store is the pointer already in place.
 	s.store, s.storeErr = store, storeErr
 	sessions := make([]*sessionState, 0, len(s.sessions))
 	for _, session := range s.sessions {
 		sessions = append(sessions, session)
 	}
 	s.mu.Unlock()
+
+	// Close outside the lock: Close blocks until in-flight queries drain.
+	if closer, ok := retired.(interface{ Close() error }); ok && retired != nil {
+		_ = closer.Close()
+	}
 
 	if s.commands != nil {
 		s.commands.SetConfig(cfg)

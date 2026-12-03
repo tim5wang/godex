@@ -11,15 +11,38 @@ import (
 	"github.com/tim5wang/godex/internal/sessionstore"
 )
 
+// sessionStorePath resolves the database file a config points at. It is the
+// single place the default path is decided, so comparing "same store or not"
+// cannot drift from where the store is actually opened.
+func sessionStorePath(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	if path := strings.TrimSpace(cfg.Storage.SQLitePath); path != "" {
+		return path
+	}
+	return filepath.Join(cfg.StateDir, "session-store.sqlite")
+}
+
 func newSessionStore(cfg *config.Config) (sessionstore.Store, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("missing config")
 	}
-	path := strings.TrimSpace(cfg.Storage.SQLitePath)
-	if path == "" {
-		path = filepath.Join(cfg.StateDir, "session-store.sqlite")
+	return sessionstore.NewSQLiteStore(sessionStorePath(cfg))
+}
+
+// sameFile reports whether two paths name the same database file, tolerating
+// relative vs absolute spellings of the same location.
+func sameFile(left, right string) bool {
+	if left == "" || right == "" {
+		return false
 	}
-	return sessionstore.NewSQLiteStore(path)
+	leftAbs, leftErr := filepath.Abs(left)
+	rightAbs, rightErr := filepath.Abs(right)
+	if leftErr != nil || rightErr != nil {
+		return left == right
+	}
+	return leftAbs == rightAbs
 }
 
 func (s *Service) sqliteSessionStore() sessionstore.Store {

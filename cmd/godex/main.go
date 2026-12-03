@@ -165,6 +165,12 @@ func main() {
 		if manager := shared.MCPManager(); manager != nil {
 			manager.Close()
 		}
+		// History search owns a second pool on the same session-store.sqlite as
+		// the backend. Leaving it open keeps the file's write lock held (and, in
+		// WAL mode, its -wal/-shm sidecars on disk) after shutdown has begun.
+		if historyService := shared.HistoryService(); historyService != nil {
+			_ = historyService.Close()
+		}
 	}()
 	commandService := commands.NewService(cfg)
 	commandService.SetDoctor(manager.Doctor)

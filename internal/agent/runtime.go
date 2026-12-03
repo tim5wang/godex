@@ -27,6 +27,7 @@ import (
 	"github.com/tim5wang/godex/internal/platform/tooling"
 	"github.com/tim5wang/godex/internal/pluginrt"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
+	"github.com/tim5wang/godex/internal/services/historysearch"
 	"github.com/tim5wang/godex/internal/services/sessionadmin"
 	"github.com/tim5wang/godex/internal/toolruntime"
 	"github.com/tim5wang/godex/internal/tools"
@@ -90,6 +91,18 @@ func (s *SharedDependencies) MCPManager() *mcp.Manager {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.deps.mcpMgr
+}
+
+// HistoryService returns the shared history-search service, or nil when the
+// workspace has none. That service owns a SQLite pool on the same
+// session-store file as the backend, so process shutdown must close it too.
+func (s *SharedDependencies) HistoryService() *historysearch.Service {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.deps.history
 }
 
 // PluginManager returns the shared plugin kernel that owns reversible

@@ -3497,6 +3497,10 @@ func newTestConfig(t *testing.T) *config.Config {
 	// resource leak rather than a test flake: it is opened lazily on the first turn
 	// (refreshWorkContextFeedback) and left open, so SQLite's -wal/-shm files sit inside the
 	// directory RemoveAll is walking. Closing releases them before the directory is removed.
+	//
+	// The shared history-search service is the same story one level up: it opens its OWN pool on
+	// the same session-store.sqlite, so closing only service.store left a second handle (and its
+	// WAL sidecars) alive inside the directory being removed.
 	t.Cleanup(func() {
 		testDrainMu.Lock()
 		services := testDrainTargets[cfg]
@@ -3505,6 +3509,11 @@ func newTestConfig(t *testing.T) *config.Config {
 		for _, service := range services {
 			_ = service.CancelIdleSessions(context.Background())
 			_ = service.CloseWorkContexts()
+			if service.shared != nil {
+				if historyService := service.shared.HistoryService(); historyService != nil {
+					_ = historyService.Close()
+				}
+			}
 			if store, ok := service.store.(*sessionstore.SQLiteStore); ok && store != nil {
 				_ = store.Close()
 			}

@@ -40,9 +40,14 @@ type ServerConfig struct {
 	Args    []string          `json:"args,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
 	// URL/Headers configure a remote Streamable HTTP server. URL is required
-	// for type "streamable-http"; Headers are merged into every POST (e.g.
-	// Authorization). SessionRequired is reserved for future Mcp-Session-Id
-	// support; the current client is stateless even when it is true.
+	// for type "streamable-http"; Headers are merged into every request (e.g.
+	// Authorization).
+	//
+	// SessionRequired is advisory only: the client follows the server. When the
+	// server returns an Mcp-Session-Id header it is echoed on every subsequent
+	// request, and a server that omits the header is served session-free. The
+	// field is kept so existing configs keep loading; it no longer gates
+	// behaviour.
 	URL             string            `json:"url,omitempty"`
 	Headers         map[string]string `json:"headers,omitempty"`
 	SessionRequired bool              `json:"session_required,omitempty"`

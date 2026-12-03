@@ -48,22 +48,24 @@
 ```
 
 - `type` 新增 `"streamable-http"`（现有 `"stdio"` / `"filesystem"` 不变）。
-- `session_required`: 当前是为未来 `Mcp-Session-Id` 会话保持预留的兼容字段；即使设为 true，现有 client 仍按无状态单 POST 工作。不要把它当成已实现能力。
+- `session_required`: 兼容保留字段，不再影响行为。SDK 会跟随服务端：服务端返回 `Mcp-Session-Id` 就自动在后续请求回传，不返回则按无 session 服务。
 
-### 1.3 client 实现（与 stdio 共享 JSON-RPC 桥）
+### 1.3 client 实现（官方 SDK 统一两种传输）
 
-- 新增 `httpClient`，与 `stdioClient` 共享同一套 JSON-RPC 方法调用（initialize/tools/list/tools/call）——区别仅在传输层：
-  - stdio：进程 stdin/stdout 读写；
-  - http：POST 到 url，`Accept: application/json, text/event-stream`，带 `MCP-Protocol-Version` 头。
-- `Manager.CallTool`/`ListServerTools` 按 `ServerConfig.Type` 分派到 stdio 或 http client。
+- `internal/core/mcp/sdk_client.go` 用官方 `modelcontextprotocol/go-sdk` 实现 `rpcClient`，stdio 与 streamable-http 的差异只在构造 transport 的那几行：
+  - stdio：`CommandTransport`（换行分隔 JSON，子进程 stdin/stdout）；
+  - http：`StreamableClientTransport`（单端点 POST，JSON 或 SSE 响应，标准 `Mcp-*` 头）。
+- `Manager` 保留自己的池化、失败冷却、singleflight 发现与状态上报，只把 `rpcClient` 实现换掉；`internal/core/mcp/fsprovider.go` 把本地目录也实现为进程内 SDK server，使 resources 走同一条路径。
 - 复用 `Agent.registerMCPServerTools` 的注册路径，owner 仍为 `mcp:<server>`，工具名 `<server>__<tool>` 不变。
 
 ### 1.4 连接 / 重连 / 流式
 
-- **无状态优先（当前实现）**：每次调用是独立 POST；网络错误、读取失败和 5xx 最多尝试 3 次，重试前等待 2s/4s；4xx 不重试，并受调用 context 取消。
-- **会话保持（Planned）**：当前不读取或回传 `Mcp-Session-Id`；若后续实现，必须新增 header/session 失效回归测试后才能把 `session_required` 标为可用。
-- **SSE 响应（当前 baseline）**：POST 返回 `text/event-stream` 时解析终态 `message`；当前不是增量事件订阅或长连接 transport。
-- **超时**：单次 `tools/call` HTTP 超时 10s；上游超时返回 `502 bad_gateway`，指明 server 名。
+- **传输实现**：stdio 与 streamable-http 均由官方 `modelcontextprotocol/go-sdk` 承担（`CommandTransport` / `StreamableClientTransport`）。godex 侧只做类型映射、客户端池化与错误语义。
+- **版本协商**：连接时先发 `server/discover`，取双方最高版本；无交集或旧版服务端则回退 `initialize`（协商结果封顶 2025-11-25）。2026-07-28 起每请求自带 `_meta`（协议版本、客户端身份、能力），无 initialize 握手。
+- **会话保持**：服务端返回 `Mcp-Session-Id` 时自动回传；无 header 的服务端也完整支持（sessionless）。
+- **重连**：`StreamableClientTransport.MaxRetries` 默认 3；stdio 连接断开由 SDK 返回 `ErrConnectionClosed`，Manager 捕获后丢弃该 client，下次调用重连。
+- **通知与服务端请求**：`subscriptions/listen` 与 MRTR 由 SDK 处理；Elicitation 通过 `Manager.SetElicitationHandler` 接线，未装 handler 时统一回 `decline`，不会让服务端挂死。
+- **超时**：受调用 context 控制（取消会通过协议传给服务端），不再有硬编码的 10s/30s。
 
 ---
 

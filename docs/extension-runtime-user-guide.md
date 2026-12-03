@@ -173,7 +173,7 @@ paths:
 }
 ```
 
-HTTP client 会发送 JSON-RPC POST，并接受 `application/json` 或 `text/event-stream` 终态响应。网络错误、读取失败和 5xx 最多尝试 3 次（重试前等待 2s/4s），4xx 不重试；单次 HTTP client timeout 为 10 秒。`session_required` 当前只是兼容预留字段，不会维护 `Mcp-Session-Id`。
+HTTP 传输由官方 `modelcontextprotocol/go-sdk` 实现：连接时协商双方最高协议版本（2026-07-28 起为无状态 `_meta` 模型，失败回退旧版 `initialize`），每请求携带协议版本与客户端能力；服务端返回 `Mcp-Session-Id` 时自动回传，否则按无 session 服务；列表自动翻页；网络失败按 SDK 的 `MaxRetries`（默认 3）重试。`session_required` 现为兼容保留字段，不再影响行为。
 
 ### 3.4 安全注意事项
 

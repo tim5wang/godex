@@ -15,8 +15,8 @@ import (
 
 // MCPReader provides read-only access to configured MCP resources.
 type MCPReader interface {
-	ListResources() ([]mcp.Resource, error)
-	ReadResource(serverName, uri string) (*mcp.ReadResult, error)
+	ListResources(ctx context.Context) ([]mcp.Resource, error)
+	ReadResource(ctx context.Context, serverName, uri string) (*mcp.ReadResult, error)
 }
 
 // MCPToolRunner provides access to tools exposed by stdio MCP servers (the
@@ -45,8 +45,8 @@ func NewListMCPResourcesTool(reader MCPReader) Tool {
 		"type":       "object",
 		"properties": map[string]interface{}{},
 	}, nil), func(ctx context.Context, args listMCPResourcesArgs) (ToolResult, error) {
-		_ = ctx
-		resources, err := reader.ListResources()
+		_ = args
+		resources, err := reader.ListResources(ctx)
 		if err != nil {
 			return ToolResult{}, err
 		}
@@ -64,14 +64,13 @@ func NewReadMCPResourceTool(reader MCPReader) Tool {
 		},
 		"required": []string{"server", "uri"},
 	}, nil), func(ctx context.Context, args readMCPResourceArgs) (ToolResult, error) {
-		_ = ctx
 		if strings.TrimSpace(args.Server) == "" {
 			return ToolResult{}, fmt.Errorf("missing server argument")
 		}
 		if strings.TrimSpace(args.URI) == "" {
 			return ToolResult{}, fmt.Errorf("missing uri argument")
 		}
-		result, err := reader.ReadResource(args.Server, args.URI)
+		result, err := reader.ReadResource(ctx, args.Server, args.URI)
 		if err != nil {
 			return ToolResult{}, err
 		}
@@ -256,11 +255,15 @@ type MCPServerCaller interface {
 	CallTool(ctx context.Context, serverName, toolName string, args map[string]any) (*mcp.CallResult, error)
 }
 
-// NewMCPServerTool creates a first-class tool bound to one stdio MCP server:
-// the declared tool name (namespaced as <server>__<tool>) calls through the
-// manager to that server. This is the §5.2 'dynamic per-server tool
-// registration' path — MCP tools appear directly in the catalog with the
-// server as owner instead of only via the generic list/call bridge.
+// NewMCPServerTool creates a first-class tool bound to one MCP server: the
+// declared tool name (namespaced as <server>__<tool>) calls through the manager
+// to that server. This is the §5.2 'dynamic per-server tool registration' path —
+// MCP tools appear directly in the catalog with the server as owner instead of
+// only via the generic list/call bridge.
+//
+// The server's input schema is forwarded as declared. Earlier versions kept only
+// "properties" and "required", which silently dropped oneOf/anyOf, enum, pattern
+// and additionalProperties and left the model guessing at argument shapes.
 func NewMCPServerTool(caller MCPServerCaller, serverName string, decl mcp.Tool) (Tool, error) {
 	if caller == nil {
 		return nil, fmt.Errorf("mcp tool %s/%s: nil caller", serverName, decl.Name)
@@ -269,24 +272,13 @@ func NewMCPServerTool(caller MCPServerCaller, serverName string, decl mcp.Tool) 
 		return nil, fmt.Errorf("mcp tool: missing server or tool name")
 	}
 	name := mcpToolName(serverName, decl.Name)
-	schema := map[string]interface{}{
-		"type":       "object",
-		"properties": map[string]interface{}{},
-	}
-	if len(decl.InputSchema) > 0 {
-		var parsed map[string]interface{}
-		if err := json.Unmarshal(decl.InputSchema, &parsed); err == nil {
-			if props, ok := parsed["properties"].(map[string]interface{}); ok {
-				schema["properties"] = props
-			}
-			if req, ok := parsed["required"]; ok {
-				schema["required"] = req
-			}
-		}
-	}
+	schema := mcpInputSchema(decl.InputSchema)
 	description := decl.Description
 	if description == "" {
 		description = fmt.Sprintf("MCP tool %s from server %s", decl.Name, serverName)
+	}
+	if title := strings.TrimSpace(decl.Title); title != "" && !strings.Contains(description, title) {
+		description = title + ": " + description
 	}
 	return NewTypedTool(NewToolSpec(name, description, schema, nil), func(ctx context.Context, args map[string]any) (ToolResult, error) {
 		result, err := caller.CallTool(ctx, serverName, decl.Name, args)
@@ -298,6 +290,31 @@ func NewMCPServerTool(caller MCPServerCaller, serverName string, decl mcp.Tool) 
 		}
 		return mcpResultToolResult(result), nil
 	}), nil
+}
+
+// mcpInputSchema normalizes a server-declared input schema into the shape the
+// tool runtime accepts, preserving every JSON Schema keyword the server sent.
+func mcpInputSchema(raw json.RawMessage) map[string]interface{} {
+	fallback := map[string]interface{}{
+		"type":       "object",
+		"properties": map[string]interface{}{},
+	}
+	if len(raw) == 0 {
+		return fallback
+	}
+	var parsed map[string]interface{}
+	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed) == 0 {
+		return fallback
+	}
+	// The tool runtime requires an object-typed schema; fill it in when the
+	// server relied on the protocol default.
+	if _, ok := parsed["type"]; !ok {
+		parsed["type"] = "object"
+	}
+	if _, ok := parsed["properties"]; !ok {
+		parsed["properties"] = map[string]interface{}{}
+	}
+	return parsed
 }
 
 // mcpToolName namespaces an MCP tool as <server>__<tool> so distinct servers

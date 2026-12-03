@@ -1028,9 +1028,9 @@ godex import claude --source ~/.claude --package claude-user
 }
 ```
 
-- `type: filesystem`：只读文件系统资源，通过 `list_mcp_resources` / `read_mcp_resource` 使用。
-- `type: stdio`：进程外 MCP server（JSON-RPC 2.0 over stdio），**任何语言实现都成为 GoDex 插件**——通过 `list_mcp_tools` / `call_mcp_tool` 调用工具、`list_mcp_prompts` / `get_mcp_prompt` 渲染 prompt；此外每个 stdio server 的工具会按 server 动态注册为一等工具（命名 `<server>__<tool>`，owner `mcp:<server>`，可独立卸载）。这是不引入 wazero 的「运行时拓展」桥接路径（进程外插件，与进程内 WASM 内核正交）。stdio 调用默认 30s 超时，受会话 context 取消约束。
-- `type: streamable-http`：远端 JSON-RPC MCP server；支持 JSON 与 SSE 终态响应，网络/5xx 最多尝试 3 次，单次 client timeout 10s。当前是无状态 baseline，`session_required` 不会维护 `Mcp-Session-Id`。
+- `type: filesystem`：只读文件系统资源。进程内由一个 SDK MCP server 承载，因此与远端 server 走同一条 resources 通路。
+- `type: stdio`：进程外 MCP server（JSON-RPC 2.0 over stdio），**任何语言实现都成为 GoDex 插件**——通过 `list_mcp_tools` / `call_mcp_tool` 调用工具、`list_mcp_prompts` / `get_mcp_prompt` 渲染 prompt；此外每个 stdio server 的工具会按 server 动态注册为一等工具（命名 `<server>__<tool>`，owner `mcp:<server>`，可独立卸载）。这是不引入 wazero 的「运行时拓展」桥接路径（进程外插件，与进程内 WASM 内核正交）。调用受会话 context 取消约束（取消会通过协议传给 server）。
+- `type: streamable-http`：远端 MCP server。传输与协议由官方 `modelcontextprotocol/go-sdk` 实现：连接时协商双方最高协议版本（2026-07-28 → 2024-11-05，`server/discover` 失败回退旧版 `initialize`）；服务端返回 `Mcp-Session-Id` 时自动在后续请求回传，不返回则按无 session 服务；`tools/list` 等列表自动翻页；网络错误按 SDK 的 `MaxRetries` 重试。`session_required` 现已是兼容保留字段，不再影响行为。
 
 ## Slash Commands
 

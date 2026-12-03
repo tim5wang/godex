@@ -11,7 +11,8 @@ import (
 
 type fakeMCPReader struct{}
 
-func (fakeMCPReader) ListResources() ([]mcp.Resource, error) {
+func (fakeMCPReader) ListResources(ctx context.Context) ([]mcp.Resource, error) {
+	_ = ctx
 	return []mcp.Resource{{
 		Server:   "docs",
 		URI:      "guide.md",
@@ -20,7 +21,8 @@ func (fakeMCPReader) ListResources() ([]mcp.Resource, error) {
 	}}, nil
 }
 
-func (fakeMCPReader) ReadResource(serverName, uri string) (*mcp.ReadResult, error) {
+func (fakeMCPReader) ReadResource(ctx context.Context, serverName, uri string) (*mcp.ReadResult, error) {
+	_ = ctx
 	return &mcp.ReadResult{
 		Server:   serverName,
 		URI:      uri,

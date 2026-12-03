@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -18,7 +16,7 @@ import (
 	"time"
 )
 
-// Resource describes one discoverable MCP resource.
+// Resource describes one discoverable MCP resource or resource template.
 type Resource struct {
 	Server      string `json:"server"`
 	URI         string `json:"uri"`
@@ -27,6 +25,9 @@ type Resource struct {
 	Description string `json:"description,omitempty"`
 	Size        int64  `json:"size,omitempty"`
 	Binary      bool   `json:"binary,omitempty"`
+	// Template marks a resource template (a parameterized URI pattern) rather
+	// than a concrete resource. Callers can read one by filling in the URI.
+	Template bool `json:"template,omitempty"`
 }
 
 // ReadResult is the outcome of reading one resource.
@@ -36,25 +37,50 @@ type ReadResult struct {
 	MIMEType string `json:"mime_type,omitempty"`
 	Binary   bool   `json:"binary,omitempty"`
 	Text     string `json:"text,omitempty"`
+	// Blob is the base64 payload of a binary resource. Path is set when the
+	// payload was also materialized to a file the caller can open.
+	Blob     string `json:"blob,omitempty"`
+	BlobMIME string `json:"blob_mime,omitempty"`
 	Path     string `json:"path,omitempty"`
 	Summary  string `json:"summary,omitempty"`
 }
 
-// Tool is one tool exposed by a stdio MCP server.
+// Tool is one tool exposed by an MCP server.
+//
+// Title and the annotation flags come straight from the server's declaration so
+// a host can decide whether a call needs confirmation instead of treating every
+// remote tool as equally safe.
 type Tool struct {
 	Server      string          `json:"server"`
 	Name        string          `json:"name"`
+	Title       string          `json:"title,omitempty"`
 	Description string          `json:"description,omitempty"`
 	InputSchema json.RawMessage `json:"input_schema,omitempty"`
+	// OutputSchema is the JSON Schema of the tool's structured result, when the
+	// server declares one.
+	OutputSchema json.RawMessage `json:"output_schema,omitempty"`
+	// ReadOnly reports that the tool only reads state. Idempotent reports that a
+	// repeat call with the same arguments has no additional effect.
+	ReadOnly   bool `json:"read_only,omitempty"`
+	Idempotent bool `json:"idempotent,omitempty"`
+	// Destructive reports that the tool may perform destructive updates, and
+	// OpenWorld that it interacts with an external system. Both are pointers so
+	// an unset hint stays distinguishable from an explicit false.
+	Destructive *bool `json:"destructive,omitempty"`
+	OpenWorld   *bool `json:"open_world,omitempty"`
 }
 
-// CallResult is the outcome of calling one stdio MCP tool.
+// CallResult is the outcome of calling one MCP tool.
 type CallResult struct {
 	Server  string `json:"server"`
 	Tool    string `json:"tool"`
 	Text    string `json:"text,omitempty"`
 	IsError bool   `json:"is_error,omitempty"`
 	Raw     string `json:"raw,omitempty"`
+	// Structured is the JSON encoding of the server's structuredContent, when it
+	// returned one. It is kept separate from Text so a model can be given the
+	// machine-readable result without re-parsing prose.
+	Structured string `json:"structured,omitempty"`
 	// Images are the image content blocks returned by the tool. They are kept
 	// separate from Text so callers can persist them as artifacts instead of
 	// forcing base64 into the model-visible transcript.
@@ -67,10 +93,11 @@ type ImageContent struct {
 	Data     string `json:"data"` // standard base64
 }
 
-// Prompt is one prompt template exposed by a stdio MCP server.
+// Prompt is one prompt template exposed by an MCP server.
 type Prompt struct {
 	Server      string          `json:"server"`
 	Name        string          `json:"name"`
+	Title       string          `json:"title,omitempty"`
 	Description string          `json:"description,omitempty"`
 	Arguments   json.RawMessage `json:"arguments,omitempty"`
 }
@@ -143,6 +170,9 @@ type Manager struct {
 	// an integration such as ACP. They are deliberately never written to the
 	// user's MCP config file.
 	transientServers map[string]ServerConfig
+	// elicitationHandler answers server-initiated user-input requests. A nil
+	// handler still answers (with "decline") so a modern server never hangs.
+	elicitationHandler ElicitationHandler
 }
 
 // UpsertTransientServer registers a process-local MCP server. The server is
@@ -292,7 +322,7 @@ func (m *Manager) acquireClient(ctx context.Context, server ServerConfig) (*clie
 
 	// Slow path: create outside the manager lock (a cold stdio start can take
 	// seconds and must not block other Manager operations).
-	client, err := clientFor(ctx, server)
+	client, err := m.clientFor(ctx, server)
 	if err != nil {
 		return nil, err
 	}
@@ -430,25 +460,33 @@ func (m *Manager) HasConfiguredServers() bool {
 	return err == nil && len(cfg.Servers) > 0
 }
 
-// ListResources lists resources from all configured MCP servers.
-func (m *Manager) ListResources() ([]Resource, error) {
+// ListResources lists resources from every configured MCP server: local
+// filesystem providers as well as remote servers that publish concrete
+// resources or resource templates.
+func (m *Manager) ListResources(ctx context.Context) ([]Resource, error) {
 	cfg, err := LoadConfig(m.configPath)
 	if err != nil {
 		return nil, err
 	}
 
-	resources := make([]Resource, 0)
+	var resources []Resource
+	var firstErr error
 	for _, server := range cfg.Servers {
-		switch server.Type {
-		case "", ServerTypeFilesystem:
-			items, err := m.listFilesystemResources(server)
-			if err != nil {
-				return nil, err
+		items, err := withClient(m, ctx, server, func(c rpcClient) ([]Resource, error) {
+			return c.listResources(ctx)
+		})
+		if err != nil {
+			// One unreachable server must not hide the rest, mirroring how
+			// Statuses reports offline servers individually.
+			if firstErr == nil {
+				firstErr = err
 			}
-			resources = append(resources, items...)
-		default:
-			return nil, fmt.Errorf("unsupported MCP server type %q", server.Type)
+			continue
 		}
+		resources = append(resources, items...)
+	}
+	if len(resources) == 0 && firstErr != nil {
+		return nil, firstErr
 	}
 
 	sort.Slice(resources, func(i, j int) bool {
@@ -460,25 +498,22 @@ func (m *Manager) ListResources() ([]Resource, error) {
 	return resources, nil
 }
 
-// ReadResource reads one configured resource by server and URI.
-func (m *Manager) ReadResource(serverName, uri string) (*ReadResult, error) {
-	cfg, err := LoadConfig(m.configPath)
+// ReadResource reads one resource by server name and URI.
+func (m *Manager) ReadResource(ctx context.Context, serverName, uri string) (*ReadResult, error) {
+	server, ok, err := m.serverByName(serverName)
 	if err != nil {
 		return nil, err
 	}
-
-	for _, server := range cfg.Servers {
-		if server.Name != serverName {
-			continue
-		}
-		switch server.Type {
-		case "", ServerTypeFilesystem:
-			return m.readFilesystemResource(server, uri)
-		default:
-			return nil, fmt.Errorf("unsupported MCP server type %q", server.Type)
-		}
+	if !ok {
+		return nil, fmt.Errorf("mcp server not found: %s", serverName)
 	}
-	return nil, fmt.Errorf("mcp server not found: %s", serverName)
+	result, err := withClient(m, ctx, server, func(c rpcClient) (*ReadResult, error) {
+		return c.readResource(ctx, uri)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return m.materializeBinary(server.Name, result)
 }
 
 // ListTools lists tools exposed by all configured MCP servers (stdio or
@@ -545,28 +580,37 @@ func (m *Manager) ListStdioServers() []string {
 	return names
 }
 
-// rpcClient is the common JSON-RPC surface shared by both MCP transports
-// (stdio process and remote Streamable HTTP). Manager dispatches to the right
-// transport via clientFor.
+// rpcClient is the per-server MCP session surface. The wire protocol lives in
+// the official SDK (see sdk_client.go); this interface is the seam the manager
+// pools, gates and invalidates, and it keeps the manager testable without a
+// real server.
 type rpcClient interface {
 	initialize(ctx context.Context) (string, error)
-	listTools(ctx context.Context) ([]mcpTool, error)
-	callTool(ctx context.Context, name string, args map[string]any) (mcpCallResult, error)
-	listPrompts(ctx context.Context) ([]mcpPrompt, error)
-	getPrompt(ctx context.Context, name string, arguments map[string]any) ([]mcpPromptMessage, error)
+	listTools(ctx context.Context) ([]Tool, error)
+	callTool(ctx context.Context, name string, args map[string]any) (*CallResult, error)
+	listPrompts(ctx context.Context) ([]Prompt, error)
+	getPrompt(ctx context.Context, name string, arguments map[string]any) (*GetPromptResult, error)
+	listResources(ctx context.Context) ([]Resource, error)
+	readResource(ctx context.Context, uri string) (*ReadResult, error)
 	close() error
 }
 
-// clientFor returns the rpcClient for the given server config.
-func clientFor(ctx context.Context, server ServerConfig) (rpcClient, error) {
-	switch server.Type {
-	case ServerTypeStdio:
-		return startStdioClient(ctx, server)
-	case ServerTypeHTTP:
-		return startHTTPClient(server)
-	default:
-		return nil, fmt.Errorf("unsupported MCP server type %q", server.Type)
+// clientFor opens one MCP session for the given server config. Every transport —
+// stdio, streamable-http and the local filesystem provider — is presented to the
+// manager as an ordinary MCP session, so version negotiation, framing and
+// pagination are never decided here.
+func (m *Manager) clientFor(ctx context.Context, server ServerConfig) (rpcClient, error) {
+	if server.Type == "" || server.Type == ServerTypeFilesystem {
+		return startFilesystemClient(ctx, server, m.workspaceDir)
 	}
+	return startSDKClient(ctx, server, m.elicitation())
+}
+
+// elicitation returns the currently installed elicitation handler.
+func (m *Manager) elicitation() ElicitationHandler {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.elicitationHandler
 }
 
 // ListServerTools lists the tools of one MCP server by name (stdio or
@@ -593,37 +637,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, toolName string, arg
 	}
 	if ok {
 		return withClient(m, ctx, server, func(c rpcClient) (*CallResult, error) {
-			result, err := c.callTool(ctx, toolName, args)
-			if err != nil {
-				return nil, err
-			}
-			text := ""
-			images := make([]ImageContent, 0)
-			for _, content := range result.Content {
-				switch content.Type {
-				case "text":
-					if text != "" {
-						text += "\n"
-					}
-					text += content.Text
-				case "image":
-					if content.Data != "" {
-						images = append(images, ImageContent{
-							MimeType: content.MimeType,
-							Data:     content.Data,
-						})
-					}
-				}
-			}
-			raw, _ := json.Marshal(result)
-			return &CallResult{
-				Server:  serverName,
-				Tool:    toolName,
-				Text:    text,
-				IsError: result.IsError,
-				Raw:     string(raw),
-				Images:  images,
-			}, nil
+			return c.callTool(ctx, toolName, args)
 		})
 	}
 	return nil, fmt.Errorf("mcp server not found: %s", serverName)
@@ -658,25 +672,10 @@ func (m *Manager) listServerTools(ctx context.Context, server ServerConfig) ([]T
 
 func (m *Manager) fetchServerTools(ctx context.Context, server ServerConfig) ([]Tool, error) {
 	return withClient(m, ctx, server, func(c rpcClient) ([]Tool, error) {
-		if server.Type == ServerTypeHTTP {
-			if _, err := c.initialize(ctx); err != nil {
-				return nil, err
-			}
-		}
-		raw, err := c.listTools(ctx)
-		if err != nil {
+		if _, err := c.initialize(ctx); err != nil {
 			return nil, err
 		}
-		out := make([]Tool, 0, len(raw))
-		for _, item := range raw {
-			out = append(out, Tool{
-				Server:      server.Name,
-				Name:        item.Name,
-				Description: item.Description,
-				InputSchema: append(json.RawMessage(nil), item.InputSchema...),
-			})
-		}
-		return out, nil
+		return c.listTools(ctx)
 	})
 }
 
@@ -722,144 +721,17 @@ func (m *Manager) GetPrompt(ctx context.Context, serverName, promptName string, 
 			return nil, fmt.Errorf("mcp server %s is not a stdio server", serverName)
 		}
 		return withClient(m, ctx, server, func(c rpcClient) (*GetPromptResult, error) {
-			messages, err := c.getPrompt(ctx, promptName, arguments)
-			if err != nil {
-				return nil, err
-			}
-			rendered := make([]PromptMessage, 0, len(messages))
-			for _, msg := range messages {
-				content := ""
-				var text struct {
-					Text string `json:"text"`
-				}
-				if err := json.Unmarshal(msg.Content, &text); err == nil {
-					content = text.Text
-				}
-				rendered = append(rendered, PromptMessage{Role: msg.Role, Content: content})
-			}
-			raw, _ := json.Marshal(messages)
-			return &GetPromptResult{
-				Server:   serverName,
-				Prompt:   promptName,
-				Messages: rendered,
-				Raw:      string(raw),
-			}, nil
+			return c.getPrompt(ctx, promptName, arguments)
 		})
 	}
 	return nil, fmt.Errorf("mcp server not found: %s", serverName)
 }
 
-// listServerPrompts lists the prompts of one stdio server.
+// listServerPrompts lists the prompts of one MCP server.
 func (m *Manager) listServerPrompts(ctx context.Context, server ServerConfig) ([]Prompt, error) {
 	return withClient(m, ctx, server, func(c rpcClient) ([]Prompt, error) {
-		items, err := c.listPrompts(ctx)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]Prompt, 0, len(items))
-		for _, item := range items {
-			out = append(out, Prompt{
-				Server:      server.Name,
-				Name:        item.Name,
-				Description: item.Description,
-				Arguments:   item.Arguments,
-			})
-		}
-		return out, nil
+		return c.listPrompts(ctx)
 	})
-}
-
-func (m *Manager) listFilesystemResources(server ServerConfig) ([]Resource, error) {
-	root, err := resolveServerRoot(server.Root, m.workspaceDir)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]Resource, 0, 32)
-	if err := filepath.WalkDir(root, func(filePath string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if entry.IsDir() {
-			if filePath != root && strings.HasPrefix(entry.Name(), ".godex") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, err := filepath.Rel(root, filePath)
-		if err != nil {
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return nil
-		}
-		mimeType := detectMIMEType(filePath)
-		items = append(items, Resource{
-			Server:      server.Name,
-			URI:         filepath.ToSlash(rel),
-			Name:        entry.Name(),
-			MIMEType:    mimeType,
-			Description: fmt.Sprintf("%s resource from %s", mimeType, server.Name),
-			Size:        info.Size(),
-			Binary:      isBinaryMIME(mimeType),
-		})
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-func (m *Manager) readFilesystemResource(server ServerConfig, uri string) (*ReadResult, error) {
-	root, err := resolveServerRoot(server.Root, m.workspaceDir)
-	if err != nil {
-		return nil, err
-	}
-	fullPath, err := resolveFilesystemResourcePath(root, uri)
-	if err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(fullPath)
-	if err != nil {
-		return nil, err
-	}
-	if info.IsDir() {
-		return nil, fmt.Errorf("resource %q is a directory", uri)
-	}
-
-	data, err := os.ReadFile(fullPath)
-	if err != nil {
-		return nil, err
-	}
-
-	mimeType := detectMIMEType(fullPath)
-	if isBinaryBytes(data, mimeType) {
-		targetDir := filepath.Join(m.tempDir, "mcp", server.Name)
-		if err := os.MkdirAll(targetDir, 0755); err != nil {
-			return nil, err
-		}
-		targetPath := filepath.Join(targetDir, filepath.Base(fullPath))
-		if err := os.WriteFile(targetPath, data, 0644); err != nil {
-			return nil, err
-		}
-		return &ReadResult{
-			Server:   server.Name,
-			URI:      uri,
-			MIMEType: mimeType,
-			Binary:   true,
-			Path:     targetPath,
-			Summary:  fmt.Sprintf("Binary resource copied to %s", targetPath),
-		}, nil
-	}
-
-	return &ReadResult{
-		Server:   server.Name,
-		URI:      uri,
-		MIMEType: mimeType,
-		Binary:   false,
-		Text:     string(data),
-		Summary:  fmt.Sprintf("Loaded text resource %s from %s", uri, server.Name),
-	}, nil
 }
 
 func resolveServerRoot(root, workspaceDir string) (string, error) {

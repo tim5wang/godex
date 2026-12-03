@@ -273,13 +273,21 @@ func (c *Controller) Start(ctx context.Context, opts InstallOptions) (Status, er
 func (c *Controller) start(ctx context.Context, opts InstallOptions) (Status, error) {
 	switch runtime.GOOS {
 	case "darwin":
+		// bootstrap honours RunAtLoad, so it already launches the process. The
+		// unconditional `kickstart -k` right after it therefore killed that fresh
+		// process and started a second one — every `service start` after a bootout
+		// ran the daemon twice. Only kickstart when the job was already loaded.
+		bootstrapped := false
 		if _, err := c.runner.Run(ctx, "launchctl", "print", launchdServiceTarget(opts)); err != nil {
 			if _, err := c.runner.Run(ctx, "launchctl", "bootstrap", launchdDomain(opts), mustServiceFile(opts)); err != nil {
 				return Status{}, err
 			}
+			bootstrapped = true
 		}
-		if _, err := c.runner.Run(ctx, "launchctl", "kickstart", "-k", launchdServiceTarget(opts)); err != nil {
-			return Status{}, err
+		if !bootstrapped {
+			if _, err := c.runner.Run(ctx, "launchctl", "kickstart", "-k", launchdServiceTarget(opts)); err != nil {
+				return Status{}, err
+			}
 		}
 	case "linux":
 		if err := c.systemctl(ctx, opts, "start", systemdUnitName(opts)); err != nil {

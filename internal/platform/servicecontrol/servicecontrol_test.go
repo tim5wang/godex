@@ -3,6 +3,7 @@ package servicecontrol
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -286,5 +287,74 @@ func testInstallOptions(t *testing.T) InstallOptions {
 		HomeDir:    filepath.Join(root, "home"),
 		ProjectDir: filepath.Join(root, "workspace"),
 		LogPath:    filepath.Join(root, "home", "log", "godex.service.log"),
+	}
+}
+
+// recordingCommandRunner captures every launchctl invocation so a test can
+// assert on the start sequence.
+type recordingCommandRunner struct {
+	calls [][]string
+	// printFails simulates the state right after a bootout: the job is no
+	// longer loaded, so `launchctl print` fails.
+	printFails bool
+}
+
+func (r *recordingCommandRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	r.calls = append(r.calls, append([]string{name}, args...))
+	if r.printFails && len(args) > 0 && args[0] == "print" {
+		return nil, errors.New("service not loaded")
+	}
+	return nil, nil
+}
+
+func (r *recordingCommandRunner) Start(context.Context, string, ...string) error { return nil }
+
+func (r *recordingCommandRunner) has(sub string) bool {
+	for _, call := range r.calls {
+		for _, arg := range call {
+			if arg == sub {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// bootstrap honours RunAtLoad and already starts the process, so a following
+// `kickstart -k` killed that fresh process and started a second one. This is
+// what made `make restart-service` appear to restart the service twice.
+func TestDarwinStartDoesNotKickstartAfterBootstrap(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launchd path is darwin-only")
+	}
+	runner := &recordingCommandRunner{printFails: true}
+	controller := &Controller{runner: runner}
+	if _, err := controller.start(context.Background(), testInstallOptions(t)); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if !runner.has("bootstrap") {
+		t.Fatal("bootout state must bootstrap the job")
+	}
+	if runner.has("-k") {
+		t.Fatal("bootstrap already launched the process; kickstart -k must not run and restart it")
+	}
+}
+
+// An already-loaded job still needs kickstart -k: that is the only way to point
+// it at a freshly built binary.
+func TestDarwinStartKickstartsWhenAlreadyLoaded(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launchd path is darwin-only")
+	}
+	runner := &recordingCommandRunner{}
+	controller := &Controller{runner: runner}
+	if _, err := controller.start(context.Background(), testInstallOptions(t)); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if runner.has("bootstrap") {
+		t.Fatal("loaded job must not be bootstrapped again")
+	}
+	if !runner.has("-k") {
+		t.Fatal("loaded job must be kickstarted to pick up the new binary")
 	}
 }

@@ -541,7 +541,62 @@ Skill 的 `SKILL.md` frontmatter 支持：`name`、`description`、`summary`、`
 | `external_agents` | `acp_agent`（调用配置的 ACP agent） | bundle |
 | `mcp` | `list_mcp_resources`、`read_mcp_resource`（只读文件系统资源）；`list_mcp_tools`、`call_mcp_tool`、`list_mcp_prompts`、`get_mcp_prompt`（stdio / Streamable HTTP MCP client，tools/prompts 面） | bundle（默认关闭） |
 | `packages` | `list_packages`、`install_package`、`remove_package`、`list_prompts`、`list_package_commands`、`list_package_roles` | bundle |
+| `nodes` | `node_list`、`node_get`（只读）、`node_exec`（远程执行，需审批） | bundle（默认关闭） |
+| `remote_workspace` | `remote_workspace_list`（读取已配置的远程工作区导出） | bundle（需配置 `control.tool_node_id`） |
 | — | `memory`、`skill`、`compress`、`history_search`、`manage_session`、`tool_exchange`、`cron`、`heartbeat` | always active |
+
+### nodes bundle（节点观测与远程执行）
+
+前提：本机必须配置 `control.center_url`（`~/.godex/godex.yaml`），且当前 turn 持有中心下发的 relay 授权（`placement.AuthorizeRelay`）。未配置 center 时工具**不会消失**，而是返回一句可读的原因——`nodes` 的所有工具都**无条件注册**，只是默认未激活。
+
+激活（`nodes` 下三个工具都不是 default active，必须先启用）：
+
+```
+tool_exchange  enable_bundles: ["nodes"]
+```
+
+自然语言也能命中：节点 / 机器 / 远程机器 / 主机 / 设备 / node / host / machine / registered node。
+
+| 工具 | 能力 | 边界 |
+|------|------|------|
+| `node_list` | 列出中心已登记节点的脱敏摘要 | 只读 |
+| `node_get` | 按 id 读单个节点的脱敏摘要 | 只读 |
+| `node_exec` | 在指定节点上跑**一条** shell 命令，返回 `exit_code`、合并输出、截断标记 | 远端执行，需审批 |
+
+**脱敏**：输出只含 id / name / status / relay status / kind / trust level / version / capabilities / source / last_seen / registered_at。`credential_hash`、`proxy_token_hash` **永不出现**（工具解码进白名单 DTO，而非先解成完整 `NodeView` 再清洗）；`endpoint`、`workspace_dir`、`godex_home`、`metadata`、`tenant_id`、`owner_user_id` 也刻意不输出，因为它们描述拓扑与归属，而调用方通常只关心“是否存在、是否在线”。
+
+**`node_exec` 的三个限制**：
+
+1. 输出经 `OutputCapture` 限幅（64KiB preview + 64KiB tail + spill 文件），超限时 `truncated=true` 并把 spill 路径作为 artifact 返回。
+2. `stdout` 与 `stderr` **无法分开**——节点端 `/v1/exec` 把两股流写入同一累积区并流式发快照，因此结果里带 `streams_merged: true` 显式声明这一限制。
+3. 超时默认 120 秒、上限 900 秒。
+
+命令以**单个字符串**透传给远端，本地不做 shell 拼接、不展开变量；`id` 走与 `node_get` 相同的校验，`../`、含 `%` 或路径分隔符的 id 一律拒绝。
+
+#### 审批在哪里
+
+`node_exec` 复用既有的 interactive approval 机制（与 `bash`、`background` 同一条通道），没有独立审批入口。审批出现在**对话界面内的卡片**（`ui/web/src/features/chat/panels/ApprovalPanels.tsx`），每个待批请求给三个动作：`Allow once` / `Allow session` / `Deny`。
+
+对 `node_exec` 而言，`Allow session` 会被后端降级为**一次**：`requiresPerCallApproval` 会在 `setSessionDecisionLocked`、`ApprovePending`、`RestoreSession` 三处把 session / task / pattern / count / timebox 全部压成 `once`，所以第二次相同命令仍需重新批准。
+
+> **已知限制（当前版本）**：`interactive_approval_mode: yolo` 会**绕过**上述每次审批——权限规则在 `internal/toolruntime/permissions.go` 里先判 YOLO 再判 per-call，因此 yolo 模式下 `node_exec` 会被自动放行，不弹卡片。需要每次人工确认时，请把该模式设为 `manual`（默认值）。工具描述里“every call requires interactive approval”这句话只在 manual / review 模式下成立。
+
+#### 租户隔离
+
+节点访问与节点读取面复用同一套 `identity.Policy`，不是两套判定：
+
+- proxy 路径在 `cmd/godex/main.go` 挂 `proxy.AuthorizeNode`，其实现调用 `policy.Authorize(principal, node.NodeRef())`，拒绝即 403，且在 dispatch 之前短路（`internal/services/relay/proxy.go`）。
+- 租户不等即拒绝（`ReasonCrossTenant`）。平台管理员跨入某个租户**只有**在该租户显式授予 `DelegatedRead` 时才允许，且每次读都会审计。
+- 同租户内还需目标节点已共享，或调用者就是该节点的 owner。
+- 无 principal 时名单返回空数组而非全量，fail-closed。
+
+覆盖测试：`internal/runtime/httpapi/node_access_test.go`（`TestNodeListMasksOtherTenants`、`TestNodeGetForbidsCrossTenant`、`TestNodeOverviewForbidsCrossTenant`、`TestNodeListEmptyWithoutPrincipal`、`TestNodeListSingleTenantStillWorks`）与 `internal/core/identity` 的 `TestAuthorizeNodeAccess`。
+
+> **待验证的一处**：`newNodeAccessAuthorizer` 在 `registry.Get` 失败（节点 id 不存在或注册表不可读）时返回 `AllowedDecision` 放行，注释理由是“让传输层回答”。正常不会因此拿到数据（hub 会报节点离线），但这条分支**没有测试覆盖**，`proxy_nodeaccess_test.go` 只测了 deny / allow。
+
+#### 尚未实现
+
+`node_forward`（TCP 隧道，等价 `ssh -L`）、`node_join`（入网）、`rotate-proxy-token`（凭据轮换）都**没有**做成 agent 工具，有测试断言这些名字仍未注册。远程执行已属高危，隧道与凭据类操作需要单独的权限模型（隧道还要绑定会话生命周期）。目前这些能力仍只能通过 CLI：`godex node forward/exec/join/rotate-proxy-token`。
 
 Browser tool 适合：
 

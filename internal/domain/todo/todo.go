@@ -152,6 +152,125 @@ func (m *Manager) Replace(items []Item) ([]Item, error) {
 	return cloneItems(replaced), nil
 }
 
+// MaxItems bounds the list size. The tool layer enforces the same ceiling;
+// ApplyOps needs it too because appends can push a list past the limit
+// without the caller resending every entry.
+const MaxItems = 20
+
+// Op is one incremental mutation applied on top of the current list by
+// ApplyOps. A nil pointer means "leave this field alone", which is what lets
+// one op change only the status of an entry instead of restating its text.
+type Op struct {
+	// Index is the 1-based position in the current list. 0 appends a new item
+	// at the end instead of patching an existing one.
+	Index      int
+	Content    *string
+	Status     *Status
+	ActiveForm *string
+}
+
+// ApplyOps applies ops atomically: either every op lands or none does, so a
+// bad index in the middle of a batch never leaves a half-mutated list. The
+// result keeps ID == 1-based position, matching Replace, because the tool
+// exposes positions to the model as the handle for the next call.
+func (m *Manager) ApplyOps(ops []Op) ([]Item, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if len(ops) == 0 {
+		return nil, fmt.Errorf("no todo operations given")
+	}
+
+	work := cloneItems(m.items)
+	now := time.Now()
+	for i, op := range ops {
+		if op.Index == 0 {
+			if op.Content == nil {
+				return nil, fmt.Errorf("op %d: append needs content", i)
+			}
+			content := strings.TrimSpace(*op.Content)
+			if content == "" {
+				return nil, fmt.Errorf("op %d: content required", i)
+			}
+			status := StatusPending
+			if op.Status != nil {
+				status = *op.Status
+			}
+			activeText := content
+			if op.ActiveForm != nil && strings.TrimSpace(*op.ActiveForm) != "" {
+				activeText = strings.TrimSpace(*op.ActiveForm)
+			}
+			work = append(work, Item{
+				Content:    content,
+				Status:     status,
+				ActiveForm: activeText,
+				CreatedAt:  now,
+				UpdatedAt:  now,
+			})
+			continue
+		}
+
+		if op.Index < 0 || op.Index > len(work) {
+			return nil, fmt.Errorf("op %d: index %d out of range 1..%d", i, op.Index, len(work))
+		}
+		target := &work[op.Index-1]
+		if op.Content != nil {
+			content := strings.TrimSpace(*op.Content)
+			if content == "" {
+				return nil, fmt.Errorf("op %d: content required", i)
+			}
+			target.Content = content
+		}
+		if op.ActiveForm != nil {
+			target.ActiveForm = strings.TrimSpace(*op.ActiveForm)
+			if target.ActiveForm == "" {
+				target.ActiveForm = target.Content
+			}
+		}
+		if op.Status != nil {
+			target.Status = *op.Status
+		}
+		target.UpdatedAt = now
+	}
+
+	// Drop tombstones, then renumber so ID stays equal to the position the
+	// model was told about, and so a later full Replace produces the same
+	// numbering.
+	kept := make([]Item, 0, len(work))
+	inProgress := 0
+	for _, item := range work {
+		switch item.Status {
+		case StatusDeleted:
+			continue
+		case StatusInProgress:
+			inProgress++
+		case StatusPending, StatusCompleted:
+		default:
+			return nil, fmt.Errorf("invalid status '%s'", item.Status)
+		}
+		if strings.TrimSpace(item.Content) == "" {
+			return nil, fmt.Errorf("content required")
+		}
+		kept = append(kept, item)
+	}
+	if inProgress > 1 {
+		return nil, fmt.Errorf("only one in_progress allowed")
+	}
+	if len(kept) > MaxItems {
+		return nil, fmt.Errorf("max %d todos allowed", MaxItems)
+	}
+	for i := range kept {
+		kept[i].ID = i + 1
+	}
+
+	if err := m.persist(kept); err != nil {
+		return nil, err
+	}
+	m.items = kept
+	m.nextID = len(kept) + 1
+	return cloneItems(kept), nil
+}
+
 // Reset empties the in-memory todo list, rewinds the next-id counter, and
 // persists the empty state to disk so subsequent Add() calls start from id 1.
 // Returns any error encountered while writing the empty file so the caller
@@ -223,7 +342,7 @@ func renderItems(items []Item) string {
 
 	lines := make([]string, 0, len(items)+1)
 	done := 0
-	for _, item := range items {
+	for i, item := range items {
 		status := "[?]"
 		switch item.Status {
 		case StatusCompleted:
@@ -238,7 +357,10 @@ func renderItems(items []Item) string {
 		if item.Status == StatusInProgress {
 			suffix = " <- " + item.ActiveForm
 		}
-		lines = append(lines, fmt.Sprintf("%s %s%s", status, item.Content, suffix))
+
+		// 1-based position prefix: it is the index the model passes back to
+		// todo_write ops, so the handle must be visible where the list is.
+		lines = append(lines, fmt.Sprintf("%d. %s %s%s", i+1, status, item.Content, suffix))
 	}
 	lines = append(lines, fmt.Sprintf("\n(%d/%d completed)", done, len(items)))
 	return strings.Join(lines, "\n")

@@ -38,6 +38,34 @@ func ExecutionTrouble(execution taskboard.Execution, now time.Time, threshold ti
 	}
 }
 
+// ReviewReady reports whether a card is waiting on a human accept and the run
+// that produced it finished recently enough to be worth waking the lead.
+//
+// The window is the whole reason this is not just a status check: the sweep
+// walks every open delegation, so without a recency bound the first sweep after
+// an upgrade would wake the lead once per historical in_review card.
+func ReviewReady(card taskboard.Card, now time.Time, window time.Duration) (detail string, ok bool) {
+	if card.Status != taskboard.StatusInReview {
+		return "", false
+	}
+	execution, found := LatestExecution(card)
+	if !found || execution.Status != taskboard.ExecutionCompleted {
+		return "", false
+	}
+	ended := execution.EndedAt
+	if ended.IsZero() {
+		ended = execution.UpdatedAt
+	}
+	if ended.IsZero() || now.Sub(ended) > window {
+		return "", false
+	}
+	detail = "执行已完成，等待验收"
+	if !execution.StartedAt.IsZero() && ended.After(execution.StartedAt) {
+		detail = fmt.Sprintf("执行已完成（用时 %s），等待验收", ended.Sub(execution.StartedAt).Round(time.Minute))
+	}
+	return detail, true
+}
+
 // FirstNonBlank returns the first trimmed non-empty value.
 func FirstNonBlank(values ...string) string {
 	for _, value := range values {
@@ -55,6 +83,8 @@ func TroubleLabel(reason string) string {
 		return "执行失败"
 	case "no_turn":
 		return "未产生执行"
+	case "review_ready":
+		return "已完成待验收"
 	default:
 		return "长时间无进展"
 	}
@@ -62,6 +92,20 @@ func TroubleLabel(reason string) string {
 
 // WakePrompt builds the short, decision-shaped lead message.
 func WakePrompt(card taskboard.Card, reason, detail string) string {
+	// A completed run needs a much smaller message than a broken one: there is
+	// nothing to diagnose, only a result to read and report. Keeping the failure
+	// copy out of this path is most of the noise reduction.
+	if reason == "review_ready" {
+		var done strings.Builder
+		done.WriteString("[工作桌面] 委派卡已完成，等待人工验收。\n")
+		done.WriteString("卡片: " + card.ID + " · " + card.Title + "\n")
+		if detail != "" {
+			done.WriteString("状态: " + detail + "\n")
+		}
+		done.WriteString("\n下一步: 读卡片结论与评论，向用户汇报做了什么、改动、自验结果与剩余风险。\n")
+		done.WriteString("需要重跑用 action=retry，需要补指令用 action=comment_add 后再 dispatch。验收(done)只能由人完成。\n")
+		return done.String()
+	}
 	var builder strings.Builder
 	builder.WriteString("[工作桌面] 你委派的任务需要你的注意。\n")
 	builder.WriteString("卡片: " + card.ID + " · " + card.Title + "\n")

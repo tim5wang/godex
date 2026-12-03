@@ -24,6 +24,17 @@ func wakePrompt(card taskboard.Card, reason, detail string) string {
 	return taskboardtelemetry.WakePrompt(card, reason, detail)
 }
 
+func reviewReady(card taskboard.Card, now time.Time, window time.Duration) (string, bool) {
+	return taskboardtelemetry.ReviewReady(card, now, window)
+}
+
+// leadWakeReviewWindow bounds how late a completed run may be and still wake the
+// lead. The attention sweep walks every open delegation, so without this bound
+// the first sweep after an upgrade would fire one wake per historical in_review
+// card. It also means a card that has been sitting in review for longer than the
+// window is assumed to be already known and stays in the passive inbox only.
+const leadWakeReviewWindow = 30 * time.Minute
+
 func latestExecution(card taskboard.Card) (taskboard.Execution, bool) {
 	return taskboardtelemetry.LatestExecution(card)
 }
@@ -57,6 +68,15 @@ func (s *Service) wakeLeadOnExecutionTrouble(
 		return
 	}
 	reason, detail := executionTrouble(execution, now, reconcileStallThreshold)
+	if reason == "" {
+		// A successful run is not a "trouble" state, but it does need the lead:
+		// nobody else is going to read the result and report it. Without this the
+		// loop only closes on failure, which is backwards — completed work is the
+		// case that actually needs a next step.
+		if reviewDetail, ok := reviewReady(card, now, leadWakeReviewWindow); ok {
+			reason, detail = "review_ready", reviewDetail
+		}
+	}
 	if reason == "" {
 		return
 	}

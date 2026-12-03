@@ -266,6 +266,10 @@ func DefaultPermissionPolicy() PermissionPolicy {
 				"heartbeat",
 				"browser",
 				"desktop",
+				// node_exec runs shell on a remote node through the relay. It is
+				// also forced through this rule by requiresPerCallApproval, so
+				// omitting it from a custom tools list cannot silence the gate.
+				"node_exec",
 			},
 			TrustedPathPrefixes:    []string{},
 			TrustedCommandPrefixes: append([]string{}, defaultTrustedCommandPrefixes...),
@@ -564,6 +568,11 @@ func (m *PermissionManager) RestoreSession(sessionID string, state PermissionSes
 		if strings.TrimSpace(req.SessionID) != sessionID {
 			continue
 		}
+		if requiresPerCallApproval(req) && storedPermissionGrantScope(item) != PermissionGrantOnce {
+			// A wider grant persisted by an older build must not resurrect a
+			// bypass for a per-call tool.
+			continue
+		}
 		m.decisions[permissionOverrideKey(req, storedPermissionGrantScope(item))] = permissionOverride{
 			request:   req,
 			result:    item.Result,
@@ -622,6 +631,11 @@ func (m *PermissionManager) ApprovePending(sessionID, requestID string, scope Pe
 	pending, ok := m.pending[requestID]
 	if !ok || !sameSession(pending.Request.SessionID, sessionID) {
 		return PermissionResolution{}, fmt.Errorf("permission request not found")
+	}
+	if requiresPerCallApproval(pending.Request) {
+		// Report and record the scope actually granted: a client asking for a
+		// session grant on a per-call tool must not be told (or given) one.
+		scope = PermissionGrantOnce
 	}
 	if m.pendingExpiredLocked(pending) {
 		delete(m.pending, requestID)
@@ -744,6 +758,13 @@ func (m *PermissionManager) setSessionDecisionLocked(req PermissionRequest, resu
 	parsed, err := parsePermissionGrantScope(scope)
 	if err != nil {
 		parsed = parsedPermissionGrant{kind: PermissionGrantSession}
+	}
+	if requiresPerCallApproval(req) {
+		// Downgrade any wider grant (task / session / pattern / count /
+		// timebox) to a single-use allow bound to this exact fingerprint, so a
+		// second identical call has to re-enter pending approval.
+		parsed = parsedPermissionGrant{kind: PermissionGrantOnce}
+		scope = PermissionGrantOnce
 	}
 	override := permissionOverride{request: clonePermissionRequest(req), result: result, remaining: -1}
 	switch parsed.kind {
@@ -1078,7 +1099,7 @@ func newInteractiveApprovalRule(policy InteractiveApprovalPolicy) PermissionRule
 		if _, ok := allowedSources[strings.ToLower(strings.TrimSpace(req.Source))]; !ok {
 			return PermissionResult{}, false
 		}
-		if _, ok := allowedTools[strings.ToLower(strings.TrimSpace(req.ToolName))]; !ok {
+		if _, ok := allowedTools[strings.ToLower(strings.TrimSpace(req.ToolName))]; !ok && !requiresPerCallApproval(req) {
 			return PermissionResult{}, false
 		}
 		if !requiresInteractiveApproval(req) {
@@ -1499,6 +1520,8 @@ func inferPermissionAction(toolName string, input map[string]interface{}) string
 		return "read"
 	case "bash":
 		return "exec"
+	case "node_exec":
+		return "exec"
 	case "manage_session":
 		return strings.ToLower(strings.TrimSpace(asString(input["action"])))
 	default:
@@ -1509,6 +1532,7 @@ func inferPermissionAction(toolName string, input map[string]interface{}) string
 func inferPermissionMutation(toolName string, input map[string]interface{}) bool {
 	switch toolName {
 	case "bash", "background", "write_file", "edit_file", "attach_file", "tool_exchange", "skill", "memory", "task", "subagent",
+		"node_exec",
 		"install_package", "remove_package",
 		"send_message", "broadcast", "shutdown_request", "plan_approval", "todo_write":
 		if toolName == "tool_exchange" {
@@ -1594,6 +1618,8 @@ func approvalReason(req PermissionRequest) string {
 	switch req.ToolName {
 	case "bash", "background":
 		return "shell execution requires approval in remote sessions"
+	case "node_exec":
+		return "running a shell command on a remote node requires approval on every call"
 	case "attach_file":
 		return "sending local files requires approval in remote sessions"
 	case "write_file", "edit_file":
@@ -1623,6 +1649,19 @@ func PermissionIntentSummary(pending PendingPermission) string {
 			return "Agent wants to run shell command: " + command
 		}
 		return "Agent wants to run a shell command"
+	case "node_exec":
+		node := strings.TrimSpace(asString(req.Input["id"]))
+		command := strings.TrimSpace(req.Command)
+		switch {
+		case node != "" && command != "":
+			return "Agent wants to run a command on remote node " + node + ": " + command
+		case node != "":
+			return "Agent wants to run a command on remote node " + node
+		case command != "":
+			return "Agent wants to run a remote command: " + command
+		default:
+			return "Agent wants to run a command on a remote node"
+		}
 	case "write_file":
 		if len(req.Paths) > 0 {
 			return "Agent wants to write file: " + strings.TrimSpace(req.Paths[0])
@@ -1681,6 +1720,10 @@ func PermissionRiskSummary(req PermissionRequest) string {
 			return "high risk: " + risk.Reason
 		}
 		return "medium risk: shell execution can read, write, or run local programs"
+	case "node_exec":
+		// Remote execution on someone else's machine: it is never a workspace
+		// read, and it bypasses every workspace sandbox this session has.
+		return "high risk: shell execution on a remote node, outside this workspace"
 	case "write_file", "edit_file":
 		return "medium risk: workspace file mutation"
 	case "attach_file":
@@ -1714,9 +1757,25 @@ func PermissionExpirySummary(pending PendingPermission, now time.Time) string {
 	return fmt.Sprintf("expires in %ds", int(remaining/time.Second))
 }
 
+// requiresPerCallApproval marks tools whose approval must be re-earned on every
+// single call. Recording a task/session/pattern/count/timebox grant for these
+// would let one approval silently cover later invocations with the same
+// fingerprint, which is exactly the bypass this predicate exists to prevent.
+func requiresPerCallApproval(req PermissionRequest) bool {
+	switch strings.ToLower(strings.TrimSpace(req.ToolName)) {
+	case "node_exec":
+		return true
+	default:
+		return false
+	}
+}
+
 func requiresInteractiveApproval(req PermissionRequest) bool {
 	switch req.ToolName {
 	case "bash", "background", "write_file", "edit_file", "attach_file", "skill", "install_package", "remove_package":
+		return true
+	case "node_exec":
+		// Always gated, and always per call: see requiresPerCallApproval.
 		return true
 	case "tool_exchange", "cron", "heartbeat":
 		return req.Mutation

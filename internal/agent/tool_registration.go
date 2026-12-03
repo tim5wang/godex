@@ -40,6 +40,16 @@ const (
 
 const bundleRemoteWorkspace = "remote_workspace"
 
+// bundleNodes groups the node tools: read-only observation (node_list /
+// node_get) plus remote execution (node_exec). None of them are DefaultActive:
+// node data is center-scoped, so a session opts in through tool_exchange or a
+// template rather than every turn carrying a control-plane tool. node_exec in
+// particular must stay opt-in because it runs shell commands on a remote
+// machine. The bundle is deliberately separate from remote_workspace, whose
+// tool reads one exported directory on the configured tool node instead of
+// listing registry entries.
+const bundleNodes = "nodes"
+
 // builtinPluginOwner* identify the owning dynamic component of builtin tools
 // that are registered through the pluginrt ownership model. UnregisterOwner
 // with one of these ids cleanly removes the whole builtin group.
@@ -274,6 +284,26 @@ func (a *Agent) registerToolsWith(handler *tools.ToolHandler) {
 			Summary: "read the configured remote workspace export and replay receipts",
 		})
 	}
+	// Node observation is registered even without a center: the tool then answers
+	// "未配置 center" as ordinary output, which is more useful to the model than
+	// the capability being invisible. Registration is unconditional so the bundle
+	// stays discoverable through tool_exchange.
+	a.registerToolTo(handler, tools.NewNodeListTool(a.cfg.Control.CenterURL), tools.ToolMeta{
+		Bundle:  bundleNodes,
+		Summary: "read-only: list control-center registered nodes as redacted summaries",
+	})
+	a.registerToolTo(handler, tools.NewNodeGetTool(a.cfg.Control.CenterURL), tools.ToolMeta{
+		Bundle:  bundleNodes,
+		Summary: "read-only: read one control-center registered node as a redacted summary",
+	})
+	// node_exec runs shell on a remote machine, so it is opt-in (no
+	// DefaultActive) and additionally gated by the interactive approval rule on
+	// every single call. Registration is unconditional so the capability stays
+	// discoverable and degrades to guidance when no center is configured.
+	a.registerToolTo(handler, tools.NewNodeExecTool(a.cfg.Control.CenterURL), tools.ToolMeta{
+		Bundle:  bundleNodes,
+		Summary: "run one shell command on a remote node through the center relay (requires approval on every call)",
+	})
 
 	a.registerToolTo(handler, tools.NewTaskTool(a.taskMgr), tools.ToolMeta{
 		Bundle:  bundleTaskBoard,

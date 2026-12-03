@@ -296,6 +296,9 @@ func defaultConfigFile() ConfigFile {
 					"heartbeat",
 					"browser",
 					"desktop",
+					// node_exec runs shell on a remote node; it is opt-in through the
+					// nodes bundle and gated on every call.
+					"node_exec",
 				},
 				TrustedPathPrefixes:    []string{},
 				TrustedCommandPrefixes: append([]string{}, defaultTrustedCommandPrefixes...),

@@ -284,6 +284,16 @@ func bundleAliases(name string) []string {
 		return []string{"package", "prompt", "command", "包", "提示词", "命令"}
 	case "planning":
 		return []string{"todo", "计划", "步骤", "planning"}
+	case "nodes":
+		return []string{
+			"节点", "机器", "远程机器", "主机", "远程主机", "节点列表", "在线节点", "设备",
+			"node", "nodes", "host", "hosts", "machine", "machines", "remote host", "registered node",
+		}
+	case "remote_workspace":
+		return []string{
+			"远程工作区", "远程目录", "远程文件", "共享目录", "导出目录", "回执",
+			"remote workspace", "remote directory", "remote files", "exported directory", "receipt",
+		}
 	case "core_code":
 		return []string{"代码", "文件", "shell", "bash", "读文件", "写文件", "终端", "命令行", "ssh", "部署", "运维日志", "搜索", "查找", "目录", "code", "file", "terminal", "command line", "deploy", "ops log", "grep", "search", "find", "ls", "list"}
 	default:

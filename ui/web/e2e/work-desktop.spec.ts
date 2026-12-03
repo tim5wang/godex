@@ -2712,7 +2712,18 @@ test("desktop leadership can be reassigned without promoting execution Agents", 
   const member = boards(page).locator(".wd-session-row").filter({ hasText: "新的协调对话" });
   await expect(member.getByRole("button", { name: "设为主对话", exact: true })).toBeVisible();
   const worker = boards(page).locator(".wd-session-row").filter({ hasText: "执行排查" });
-  await expect(worker.getByText("执行 Agent", { exact: true })).toBeVisible();
+  // The role is an ICON now, with the words in a tooltip: the row must not spend width on
+  // "执行 Agent". Asserting the icon (and that the bare text is gone) is what keeps the
+  // compact form from silently regressing back into a Tag.
+  const workerRole = worker.getByTestId("wd-role-worker");
+  await expect(workerRole).toBeVisible();
+  await expect(worker.getByText("执行 Agent", { exact: true })).toHaveCount(0);
+  // The icon carries meaning, so it is NOT aria-hidden: its accessible name still says what
+  // it is, for keyboard and screen-reader users who never hover.
+  await expect(workerRole).toHaveAttribute("aria-label", "执行 Agent");
+  // And hovering reveals the words, which is the discoverability the icon trades away.
+  await workerRole.hover();
+  await expect(page.locator(".ant-tooltip").filter({ hasText: "执行 Agent" }).first()).toBeVisible();
   await expect(worker.getByRole("button", { name: "设为主对话", exact: true })).toHaveCount(0);
   await member.getByRole("button", { name: "设为主对话", exact: true }).click();
   await expect(member.getByText("主对话", { exact: true })).toBeVisible();

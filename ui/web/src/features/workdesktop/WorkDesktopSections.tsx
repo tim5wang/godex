@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Button, Empty, Input, Select, Space, Spin, Tag, Timeline, Typography } from "antd";
+import { Button, Empty, Input, Select, Space, Spin, Tag, Timeline, Tooltip, Typography } from "antd";
 import {
   ArrowRightOutlined,
   ClockCircleOutlined,
@@ -8,6 +8,7 @@ import {
   LinkOutlined,
   ProfileOutlined,
   PlusOutlined,
+  RobotOutlined,
   SearchOutlined,
 } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
@@ -372,7 +373,14 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
         {sessions.length ? <div className="wd-topic-records">{sessions.map((link) => (
           <div className="wd-session-row" key={link.id}>
             <InlineEdit className="wd-title-edit" ariaLabel={tr("topicName")} editIconLabel={tr("editTopic")} value={link.topic} disabled={readOnly} required render={(value) => <span>{value || tr("topicName")}</span>} onSave={(next) => data.topicMutation.mutateAsync({ sessionId: link.session_id, topic: next })} />
-            <Space>{link.role === "lead" && <Tag color="blue">{tr("mainConversation")}</Tag>}{link.role === "worker" && <Tag>{tr("workerConversation")}</Tag>}</Space>
+            {/* Same rule as the rail's sub-row: the execution-Agent role is an icon whose
+                meaning lives in a tooltip, so the row does not spend width on a word. The
+                icon carries meaning, so it gets an accessible name instead of aria-hidden. */}
+            <Space>{link.role === "lead" && <Tag color="blue">{tr("mainConversation")}</Tag>}{link.role === "worker" && (
+              <Tooltip title={tr("workerConversation")}>
+                <RobotOutlined className="wd-role-icon" aria-label={tr("workerConversation")} data-testid="wd-role-worker" />
+              </Tooltip>
+            )}</Space>
             <div className="wd-muted wd-wrap">{link.session_id}</div>
             <Space size={4} wrap>
               <Button size="small" icon={<CommentOutlined aria-hidden="true" />} onClick={() => void openConversation(link.session_id)}>{tr("openConversation")}</Button>

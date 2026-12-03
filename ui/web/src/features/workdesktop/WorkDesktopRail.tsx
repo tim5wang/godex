@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { App as AntApp, Badge, Button, Empty, Input, Popconfirm, Skeleton, Space, Tag, Tooltip, Typography } from "antd";
-import { CommentOutlined, DeleteOutlined, InboxOutlined, LinkOutlined, PlusOutlined, ReloadOutlined, RollbackOutlined, SearchOutlined, StarFilled, StarOutlined, VerticalRightOutlined } from "@ant-design/icons";
+import { CommentOutlined, DeleteOutlined, InboxOutlined, LinkOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, RollbackOutlined, SearchOutlined, StarFilled, StarOutlined, VerticalRightOutlined } from "@ant-design/icons";
 import { useWorkDesktopStore } from "./workDesktopStore";
 import { useConversationLayoutStore } from "../chat/layout/layoutStore";
 import { WorkDesktopEditorModal } from "./WorkDesktopEditorModal";
@@ -351,7 +351,17 @@ export function WorkDesktopRail(props: { collapsed: boolean; viewSwitcher: React
                               {link.role === "lead" ? <StarFilled aria-hidden="true" /> : <CommentOutlined aria-hidden="true" />}
                               <span className="wd-rail-linked-label">{link.topic || tr("topicName")}</span>
                               {link.role === "lead" && <Tag color="blue">{tr("mainConversation")}</Tag>}
-                              {link.role === "worker" && <Tag>{tr("workerConversation")}</Tag>}
+                              {/* The role rides as an ICON, with the words in a tooltip: in a
+                                  dense sub-row the topic must keep its width, and "执行 Agent"
+                                  spelled out cost more room than the fact is worth. Unlike the
+                                  decorative icons elsewhere in this rail, this one CARRIES
+                                  meaning, so it must NOT be aria-hidden — the tooltip text is
+                                  also its accessible name. */}
+                              {link.role === "worker" && (
+                                <Tooltip title={tr("workerConversation")}>
+                                  <RobotOutlined className="wd-role-icon" aria-label={tr("workerConversation")} data-testid="wd-role-worker" />
+                                </Tooltip>
+                              )}
                               {/* State rides at the END of the row so the topic keeps the width:
                                   a spinner or a dot says the same thing in 8px that a word would
                                   spend the title on. Idle prints nothing. */}

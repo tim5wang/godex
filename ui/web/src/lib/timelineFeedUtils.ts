@@ -138,6 +138,49 @@ export function alignAssistantTextTurnIds(historyItems: FeedItem[], timelineItem
   });
 }
 
+/**
+ * Drop timeline-rebuilt tool rows that a snapshot already renders.
+ *
+ * Snapshot tools are keyed `tool:<block.id>` (see toolSnapshotId/snapshotToItems) and
+ * timeline tools `tool:<payload.id>` (see collectToolCalls). The backend emits the same
+ * id on both paths — ToolCallPayload.ID is the protocol block id — so the keys are equal
+ * and one call renders TWICE: once from the snapshot's tool_use block, once from the
+ * rebuilt timeline log. The live overlay and the transcript archives were already
+ * deduped against their sources; the snapshot was the missing link.
+ */
+export function dropSnapshotDuplicateTools(historyItems: FeedItem[], timelineTools: FeedItem[]): FeedItem[] {
+  const snapshotIds = new Set<string>();
+  for (const item of historyItems) {
+    if (item.kind === "tool" && item.id) {
+      snapshotIds.add(item.id);
+    }
+  }
+  if (snapshotIds.size === 0) {
+    return timelineTools;
+  }
+  return timelineTools.filter((item) => !snapshotIds.has(item.id));
+}
+
+/**
+ * Drop snapshot tool rows that the live overlay is already drawing.
+ *
+ * A session snapshot taken mid-turn contains the in-flight tool's `tool_use` block, which
+ * snapshotToItems renders as `tool:<block.id>` with status "running" and a startedAt —
+ * i.e. with a live elapsed timer. The overlay independently holds `tool:<payload.id>` for
+ * the same call, also "running" with a startedAt and the same ticking timer.
+ *
+ * The view model already used the overlay to filter TIMELINE rows but never the snapshot,
+ * so a running call rendered as two identical cards counting the same seconds — the
+ * reported duplicate. The overlay is the fresher of the two (it also carries output,
+ * error and duration_ms once the call finishes), so it wins.
+ */
+export function dropOverlayDuplicateTools<T extends FeedItem>(historyItems: T[], overlayById: Map<string, FeedItem>): T[] {
+  if (overlayById.size === 0) {
+    return historyItems;
+  }
+  return historyItems.filter((item) => !(item.kind === "tool" && item.id && overlayById.has(item.id)));
+}
+
 export function collectToolCalls(items: SessionTimelineEntry[]): FeedItem[] {
   const tools = new Map<string, FeedItem>();
   for (const event of items) {

@@ -7,7 +7,7 @@ import { isLongTaskRefluxMessage } from "./LongTaskRefluxBubble";
 import { buildTaskOutcomes } from "./taskCenterOutcome";
 import { locatorMatchesRoute } from "../../lib/chatRoutes";
 import { writeClipboardText } from "../../lib/clipboard";
-import { mergeChronologicalFeedItems, pendingSendToFeedItem, pendingSendsForFeed, mergeSubagentItems, subagentJobToFeedItem, collectSubagentJobs, collectToolCalls, collectThinkingDeltas, collectTextDeltas, buildContextStatusSummary, alignAssistantTextTurnIds } from "../../lib/timelineUtils";
+import { mergeChronologicalFeedItems, pendingSendToFeedItem, pendingSendsForFeed, mergeSubagentItems, subagentJobToFeedItem, collectSubagentJobs, collectToolCalls, collectThinkingDeltas, collectTextDeltas, buildContextStatusSummary, alignAssistantTextTurnIds, dropSnapshotDuplicateTools, dropOverlayDuplicateTools } from "../../lib/timelineUtils";
 import { compactWorkspaceName } from "./panels/NoteContextBanner";
 import type { useChatLayoutState } from "./useChatLayoutState";
 import type { useChatSessionState } from "./useChatSessionState";
@@ -161,10 +161,17 @@ const activeHistorySessionID = openQuery.data?.session_id ?? "";
         overlayById.set(item.id, item);
       }
     }
-    const timelineTools = collectToolCalls(timelineItems).filter((item) => {
-      if (overlayById.has(item.id)) return false;
-      return !(item.id.startsWith("tool:") && archivedToolCallIDs.has(item.id.slice("tool:".length)));
-    });
+    // The snapshot is the third source: a tool_use block yields `tool:<block.id>`
+    // and the rebuilt timeline yields `tool:<payload.id>` for the SAME call (the
+    // backend sends the protocol block id on both paths). Without dropping the
+    // overlap, one call renders as two identical cards.
+    const timelineTools = dropSnapshotDuplicateTools(
+      historyItems,
+      collectToolCalls(timelineItems).filter((item) => {
+        if (overlayById.has(item.id)) return false;
+        return !(item.id.startsWith("tool:") && archivedToolCallIDs.has(item.id.slice("tool:".length)));
+      }),
+    );
     // Rebuild reasoning ("Thinking…") segments from the persisted timeline the
     // same way tools are rebuilt: the ACP harness streams assistant_thinking_delta
     // events between tool calls, live shows them as overlay bubbles, and they
@@ -219,8 +226,11 @@ const activeHistorySessionID = openQuery.data?.session_id ?? "";
         textDeltaTurns.add(event.turn_id);
       }
     }
-    const deDupedHistory = alignedHistory.map((item) =>
-      item.kind === "assistant" && item.turnId && textDeltaTurns.has(item.turnId) ? { ...item, body: "" } : item,
+    const deDupedHistory = dropOverlayDuplicateTools(
+      alignedHistory.map((item) =>
+        item.kind === "assistant" && item.turnId && textDeltaTurns.has(item.turnId) ? { ...item, body: "" } : item,
+      ),
+      overlayById,
     );
     return [...alignedArchiveItems, ...mergeChronologicalFeedItems(deDupedHistory, mergedOverlay)];
   }, [archivedHistoryItems, archivedHistoryMessages, duplicateSnapshotMessageIndexes, historyItems, overlayItems, timelineItems]);

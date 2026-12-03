@@ -154,10 +154,12 @@ export function createChatStore() {
           // position of the first delta and the feed looks out of order until
           // the final snapshot rebuilds it.
           const lastItem = overlayItems[overlayItems.length - 1];
+          // Same strict rule as the thinking branch: an empty turn id on either side
+          // must not merge this turn's text into a stream that belongs to another turn.
           const sameStream =
             !!lastItem &&
             ((background && lastItem.kind === "background") || (!background && lastItem.kind === "assistant")) &&
-            (!lastItem.turnId || !turnId || lastItem.turnId === turnId);
+            (lastItem.turnId ?? "") === turnId;
           if (sameStream) {
             lastItem.body += payload.text || "";
             lastItem.summary = firstSummaryLine(lastItem.body);
@@ -185,11 +187,17 @@ export function createChatStore() {
           const payload = event.payload as { text?: string };
           const turnId = event.turn_id || "";
           const lastItem = overlayItems[overlayItems.length - 1];
+          // Merge only into a bubble of the SAME turn. The old condition also merged
+          // when either side's turn id was missing, so a new turn's reasoning was
+          // appended to whatever "Thinking…" bubble happened to be last — in practice
+          // a historical one, which is why the latest thinking surfaced inside an old
+          // bubble. Empty only matches empty: two id-less deltas still merge, but an
+          // id-less delta never bleeds into a tagged bubble (or vice versa).
           const sameStream =
             !!lastItem &&
             lastItem.kind === "background" &&
             lastItem.title === "Thinking…" &&
-            (!lastItem.turnId || !turnId || lastItem.turnId === turnId);
+            (lastItem.turnId ?? "") === turnId;
           if (sameStream) {
             lastItem.body += payload.text || "";
             lastItem.summary = firstSummaryLine(lastItem.body);
@@ -582,8 +590,26 @@ export function snapshotToItems(
 
     blocks.forEach((block, blockIndex) => {
       if (block.type === "tool_use") {
+        const snapshotId = toolSnapshotId(messageIndex, blockIndex, block, idPrefix);
+        // Defensive: one tool_use block should appear once per snapshot, but a
+        // runtime that persists both the model message and a display copy would
+        // yield the same `tool:<block.id>` twice — two React keys with one value.
+        // Refresh the row instead of pushing a second one. (The user-visible
+        // duplicate in practice comes from snapshot + rebuilt timeline both
+        // rendering the same call; that is deduped in the view model.)
+        const duplicateIndex = block.id ? toolIndices.get(block.id) : undefined;
+        if (duplicateIndex !== undefined) {
+          const current = items[duplicateIndex]!;
+          const input = block.input ?? current.input;
+          items[duplicateIndex] = {
+            ...current,
+            input,
+            summary: summarizeTool(input, current.output ?? "", current.error ?? "", current.status === "running"),
+          };
+          return;
+        }
         const item: FeedItem = {
-          id: toolSnapshotId(messageIndex, blockIndex, block, idPrefix),
+          id: snapshotId,
           kind: "tool",
           title: block.name || "tool",
           body: "",
@@ -592,7 +618,7 @@ export function snapshotToItems(
           input: block.input,
           status: "running",
           startedAt: msg.metadata?.timestamp,
-          expanded: expanded[toolSnapshotId(messageIndex, blockIndex, block, idPrefix)] ?? false,
+          expanded: expanded[snapshotId] ?? false,
           turnId: syntheticTurnId,
           archiveOnly: options.archiveOnly || undefined,
         };

@@ -39,6 +39,16 @@ function toolFinished(turnId: string, id: string, name: string, timestamp: strin
   } as RuntimeEvent;
 }
 
+function thinking(turnId: string | undefined, text: string, timestamp: string): RuntimeEvent {
+  return {
+    session_id: "s1",
+    turn_id: turnId,
+    type: "assistant_thinking_delta",
+    timestamp,
+    payload: { text },
+  } as RuntimeEvent;
+}
+
 describe("chat store live interleaving", () => {
   beforeEach(() => {
     useChatStore.getState().reset();
@@ -296,5 +306,76 @@ describe("chat store null snapshot safety", () => {
     const tool = useChatStore.getState().historyItems.find((item) => item.kind === "tool");
     expect(tool?.status).toBe("failed");
     expect(tool?.error).toContain("exit status 1");
+  });
+});
+
+describe("thinking bubbles stay with their own turn", () => {
+  beforeEach(() => {
+    useChatStore.getState().reset();
+  });
+
+  const thinkingBubbles = () =>
+    useChatStore.getState().overlayItems.filter((item) => item.kind === "background" && item.title === "Thinking…");
+
+  it("appends an id-less delta to the id-less bubble, not to a tagged one", () => {
+    const store = useChatStore.getState();
+    store.setSession("s1", "k1");
+    store.setRunningTurn("turn-1");
+
+    store.handleEvent(thinking("turn-1", "first thought", "2026-08-07T01:00:01Z"));
+    // The provider omitted turn_id on this delta. It must NOT be appended to
+    // turn-1's bubble: that is the "latest reasoning shows up inside an old
+    // thinking block" report.
+    store.handleEvent(thinking(undefined, " second thought", "2026-08-07T01:00:02Z"));
+
+    const bubbles = thinkingBubbles();
+    expect(bubbles).toHaveLength(2);
+    expect(bubbles[0].body).toBe("first thought");
+    expect(bubbles[1].body).toBe(" second thought");
+  });
+
+  it("starts a new bubble for a different turn id", () => {
+    const store = useChatStore.getState();
+    store.setSession("s1", "k1");
+
+    store.handleEvent(thinking("turn-1", "turn one", "2026-08-07T01:00:01Z"));
+    store.handleEvent(thinking("turn-2", "turn two", "2026-08-07T01:00:02Z"));
+
+    const bubbles = thinkingBubbles();
+    expect(bubbles).toHaveLength(2);
+    expect(bubbles.map((b) => b.turnId)).toEqual(["turn-1", "turn-2"]);
+  });
+
+  it("still merges consecutive deltas of the same turn", () => {
+    const store = useChatStore.getState();
+    store.setSession("s1", "k1");
+    store.setRunningTurn("turn-1");
+
+    store.handleEvent(thinking("turn-1", "part one", "2026-08-07T01:00:01Z"));
+    store.handleEvent(thinking("turn-1", " and two", "2026-08-07T01:00:02Z"));
+
+    const bubbles = thinkingBubbles();
+    expect(bubbles).toHaveLength(1);
+    expect(bubbles[0].body).toBe("part one and two");
+  });
+});
+
+describe("one tool call renders one card", () => {
+  beforeEach(() => {
+    useChatStore.getState().reset();
+  });
+
+  it("snapshotToItems does not emit the same tool_use twice", () => {
+    // A runtime that persists both the model message and a display copy puts
+    // the same block id in two messages. Two rows would also mean two React
+    // keys with the same value.
+    const items = snapshotToItems(
+      [
+        { role: "assistant", content: [{ type: "tool_use", id: "call-1", name: "bash", input: { command: "ls" } }] },
+        { role: "assistant", content: [{ type: "tool_use", id: "call-1", name: "bash", input: { command: "ls" } }] },
+      ],
+      {},
+    );
+    expect(items.filter((item) => item.kind === "tool")).toHaveLength(1);
   });
 });

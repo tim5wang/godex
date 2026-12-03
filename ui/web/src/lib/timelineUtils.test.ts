@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionTimelineEntry } from "./types";
-import { groupTimelineTurns, flattenTimelineEvents, timelineEventLane, pendingSendsForFeed, collectToolCalls, mergeChronologicalFeedItems, alignAssistantTextTurnIds, collectThinkingDeltas, collectTextDeltas, appendTimelineEvent, buildContextStatusSummary } from "./timelineUtils";
+import { groupTimelineTurns, flattenTimelineEvents, timelineEventLane, pendingSendsForFeed, collectToolCalls, mergeChronologicalFeedItems, alignAssistantTextTurnIds, collectThinkingDeltas, collectTextDeltas, appendTimelineEvent, buildContextStatusSummary, dropSnapshotDuplicateTools, dropOverlayDuplicateTools } from "./timelineUtils";
 import type { PendingSend } from "../store/chat";
 
 /**
@@ -239,6 +239,69 @@ describe("collectToolCalls", () => {
     expect(tools[0].input).toEqual({ command: "npm run build" });
     expect(tools[1].id).toBe("tool:tool-2");
     expect(tools[1].status).toBe("finished");
+  });
+});
+
+describe("dropSnapshotDuplicateTools", () => {
+  const toolItem = (id: string, name = "bash") => ({
+    id,
+    kind: "tool" as const,
+    title: name,
+    body: "",
+    summary: "",
+    input: {},
+    status: "running" as const,
+    expanded: false,
+  });
+
+  it("drops a rebuilt tool row that the snapshot already renders", () => {
+    // Snapshot keys are `tool:<block.id>`, rebuilt ones `tool:<payload.id>`; the
+    // backend sends the same protocol block id on both paths, so one call would
+    // render as two identical cards.
+    const snapshot = [toolItem("tool:call-1")];
+    const rebuilt = [toolItem("tool:call-1"), toolItem("tool:call-2")];
+    const out = dropSnapshotDuplicateTools(snapshot, rebuilt);
+    expect(out.map((item) => item.id)).toEqual(["tool:call-2"]);
+  });
+
+  it("keeps every rebuilt row when the snapshot has no tools", () => {
+    const rebuilt = [toolItem("tool:call-1"), toolItem("tool:call-2")];
+    expect(dropSnapshotDuplicateTools([], rebuilt)).toHaveLength(2);
+  });
+});
+
+describe("dropOverlayDuplicateTools", () => {
+  const toolItem = (id: string, status: "running" | "finished" = "running") => ({
+    id,
+    kind: "tool" as const,
+    title: "bash",
+    body: "",
+    summary: "",
+    input: {},
+    status,
+    startedAt: "2026-08-07T01:00:00Z",
+    expanded: false,
+  });
+
+  it("drops the snapshot's copy of a tool the live overlay is drawing", () => {
+    // This is the reported duplicate: a mid-turn snapshot carries the in-flight
+    // tool_use block (status running + startedAt => live elapsed timer) and the
+    // overlay holds the same call (same timer), so the call rendered twice.
+    const snapshot = [toolItem("tool:call-1"), toolItem("tool:call-2")];
+    const overlay = new Map([["tool:call-1", toolItem("tool:call-1", "finished")]]);
+    const out = dropOverlayDuplicateTools(snapshot, overlay);
+    expect(out.map((item) => item.id)).toEqual(["tool:call-2"]);
+  });
+
+  it("leaves the snapshot untouched when nothing is streaming", () => {
+    const snapshot = [toolItem("tool:call-1")];
+    expect(dropOverlayDuplicateTools(snapshot, new Map())).toHaveLength(1);
+  });
+
+  it("never drops non-tool items that share an id with an overlay tool", () => {
+    const assistant = { id: "tool:call-1", kind: "assistant" as const, title: "GoDex", body: "answer" };
+    const out = dropOverlayDuplicateTools([assistant], new Map([["tool:call-1", toolItem("tool:call-1")]]));
+    expect(out).toHaveLength(1);
   });
 });
 

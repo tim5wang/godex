@@ -27,12 +27,15 @@ import (
 const markerPrefix = "godex-feature:"
 
 type feature struct {
-	id       string
-	title    string
-	desc     []string
-	entries  []string
-	docs     []string
-	location string
+	id      string
+	title   string
+	desc    []string
+	entries []string
+	docs    []string
+	// locations holds every file:line that declared this id. A feature can
+	// legitimately span files (a package's surface plus its primitives), so this
+	// is a list rather than a single point.
+	locations []string
 }
 
 func main() {
@@ -91,7 +94,7 @@ func scanTree(root string) ([]feature, error) {
 
 	fset := token.NewFileSet()
 	var out []feature
-	seen := map[string]string{} // id -> location for dup detection
+	index := map[string]int{} // id -> position in out, for merging multi-file features
 	for _, path := range files {
 		f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if err != nil {
@@ -108,11 +111,26 @@ func scanTree(root string) ([]feature, error) {
 			if relErr == nil {
 				locPath = filepath.ToSlash(rel)
 			}
-			fc.location = fmt.Sprintf("%s:%d", locPath, pos.Line)
-			if prev, dup := seen[fc.id]; dup {
-				return nil, fmt.Errorf("duplicate godex-feature id %q at %s (first at %s)", fc.id, fc.location, prev)
+			loc := fmt.Sprintf("%s:%d", locPath, pos.Line)
+			if at, dup := index[fc.id]; dup {
+				// Merge a repeat id instead of failing. The marker is meant to sit next
+				// to the code it describes, and one capability often has several such
+				// places: browser's driver, its primitive operations and its REPL are
+				// one feature, not four. Aborting forced either split ids that each
+				// describe half a feature, or keeping only the first file's half.
+				merged := out[at]
+				merged.desc = append(merged.desc, fc.desc...)
+				merged.entries = append(merged.entries, fc.entries...)
+				merged.docs = append(merged.docs, fc.docs...)
+				merged.locations = append(merged.locations, loc)
+				if merged.title == "" {
+					merged.title = fc.title
+				}
+				out[at] = merged
+				continue
 			}
-			seen[fc.id] = fc.location
+			fc.locations = []string{loc}
+			index[fc.id] = len(out)
 			out = append(out, fc)
 		}
 	}
@@ -187,7 +205,7 @@ func writeGen(out string, features []feature) error {
 	b.WriteString("var generatedFeatures = []Feature{\n")
 	for _, f := range features {
 		fmt.Fprintf(&b, "\t{ID: %q, Title: %q, Description: %q, EntryPoints: %#v, Docs: %#v, Location: %q},\n",
-			f.id, f.title, strings.Join(f.desc, "\n"), f.entries, f.docs, f.location)
+			f.id, f.title, strings.Join(f.desc, "\n"), f.entries, f.docs, strings.Join(f.locations, ", "))
 	}
 	b.WriteString("}\n")
 

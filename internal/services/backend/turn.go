@@ -284,10 +284,16 @@ func (s *Service) startQueuedTurns(session *sessionState) {
 	}
 }
 
-// steeringFrame wraps a mid-turn steering message so the model treats it as
-// an interruption of the running task instead of a deferred follow-up.
+// steeringFrame marks a mid-turn message as something the model must consider
+// now rather than defer to a follow-up turn.
+//
+// It deliberately does NOT order a pause. Most steering messages are
+// supplementary — extra context, a refinement, an environment note — and the
+// old "stop what you are doing and explain the impact" frame made the model
+// abandon work it should have continued. The frame keeps only the
+// non-deferral signal and leaves the judgement to the model.
 func steeringFrame(body string) string {
-	return "【用户打断 · Steer】请暂停当前进行中的工作，优先处理这条新指令，并简要说明对原任务的影响：\n\n" + body
+	return "【用户在任务进行中发来】先判断这条消息的性质：是补充信息就并入当前任务继续做；是新的要求就先处理它，并说明对原任务的影响。\n\n" + body
 }
 
 func normalizeQueueMode(mode QueueMode) QueueMode {

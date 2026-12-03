@@ -3997,7 +3997,7 @@ func TestSteeringMessageInjectedIntoRunningTurn(t *testing.T) {
 				text += b.Text + " "
 			}
 		}
-		if strings.Contains(text, "Steer") && strings.Contains(text, "task B") {
+		if strings.Contains(text, "用户在任务进行中发来") && strings.Contains(text, "task B") {
 			framed = true
 		}
 	}
@@ -4343,7 +4343,7 @@ func TestSteerQueuedTurnInjectsIntoRunningTurn(t *testing.T) {
 		if strings.Contains(text, "task B") {
 			found = true
 		}
-		if strings.Contains(text, "Steer") && strings.Contains(text, "task B") {
+		if strings.Contains(text, "用户在任务进行中发来") && strings.Contains(text, "task B") {
 			framed = true
 		}
 	}

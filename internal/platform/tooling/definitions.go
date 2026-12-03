@@ -31,7 +31,7 @@ func (d Definition) ToolSchema() protocol.ToolSchema {
 func BashDefinition() Definition {
 	return Definition{
 		Name:        "bash",
-		Description: "Run a shell command from the workspace root. Sandbox limits: no command substitution $() or backticks (precompute values instead); heredocs are supported but avoid embedding unbalanced quotes inside them; file-tool writes and workspace-sensitive shell operations stay in the execution workspace. Use " + AgentScratchDir + " within that workspace for scratch scripts; the host output directory is not an extra write root. Prefer one compound command (cmd1 && cmd2) over several sequential calls when the steps are dependent.",
+		Description: "Run a shell command from the workspace root. Sandbox limits: no command substitution $() or backticks (precompute values instead); file-tool writes and workspace-sensitive shell operations stay in the execution workspace. Use " + AgentScratchDir + " within that workspace for scratch scripts; the host output directory is not an extra write root. Prefer one compound command (cmd1 && cmd2) over several sequential calls when the steps are dependent. Heredocs work, but quote the delimiter (<<'EOF') whenever the body must be literal: an unquoted <<EOF is subject to shell expansion, so a trailing backslash silently joins lines and $VAR/`cmd` get substituted — that is POSIX behaviour, not a sandbox restriction, and quoting the delimiter is what prevents it. Keep the body balanced (no unterminated quotes) either way.",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{

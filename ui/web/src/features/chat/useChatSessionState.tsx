@@ -612,6 +612,40 @@ export function useChatSessionState(layout: ChatLayoutState) {
               }
               return;
             }
+            if (event.type === "browser.step") {
+              // Action-log events are panel-only: they never enter the timeline.
+              // A long script emits hundreds of steps and appendTimelineEvent keeps
+              // a 1000-entry window, so letting them in would evict real
+              // conversation events (tool calls, replies) instead of showing
+              // progress. Same early-return shape as turn_capabilities_changed.
+              const payload = (event.payload ?? {}) as {
+                index?: number;
+                op?: string;
+                target?: string;
+                ok?: boolean;
+                ms?: number;
+                error?: string;
+              };
+              useBrowserViewStore.getState().addStep({
+                index: payload.index ?? 0,
+                op: payload.op ?? "step",
+                target: payload.target,
+                ok: payload.ok !== false,
+                ms: payload.ms ?? 0,
+                error: payload.error,
+              });
+              return;
+            }
+            if (event.type === "tool_call_finished") {
+              // The tool result is the authoritative end of a run; without this
+              // the panel would keep claiming "Running" after the script
+              // returned (steps arrive asynchronously and the last one is not a
+              // terminator).
+              const payload = (event.payload ?? {}) as { name?: string };
+              if (payload.name === "browser") {
+                useBrowserViewStore.getState().setRunning(false);
+              }
+            }
             handleEvent(event);
             setTimelineItems((current) => appendTimelineEvent(current, event));
             // Browser use 联动（后端 P1 事件）：Agent 操作 browser 工具时记录

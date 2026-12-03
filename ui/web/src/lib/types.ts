@@ -28,7 +28,8 @@ export type EventType =
   | "snapshot_ready"
   | "turn_capabilities_changed"
   | "turn_completed"
-  | "browser.view";
+  | "browser.view"
+  | "browser.step";
 
 export interface RuntimeEvent {
   session_id?: string;

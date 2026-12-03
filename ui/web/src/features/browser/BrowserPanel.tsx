@@ -7,9 +7,12 @@ import {
   ExportOutlined,
   ReloadOutlined,
   ChromeOutlined,
+  DownOutlined,
+  UpOutlined,
 } from "@ant-design/icons";
 import { apiURL } from "../../lib/apiClient";
 import { useBrowserViewStore } from "./browserViewStore";
+import { BrowserActionLog } from "./BrowserActionLog";
 
 /**
  * Browser use dock panel (PRD docs/prd-browser-use-inside.md, 方案 A).
@@ -44,9 +47,20 @@ function mockEnabled(): boolean {
   return new URLSearchParams(window.location.search).get("browserMock") === "1";
 }
 
-function dataURLFromJpeg(jpeg: unknown): string | null {
-  if (typeof jpeg !== "string" || !jpeg) return null;
-  return jpeg.startsWith("data:") ? jpeg : `data:image/jpeg;base64,${jpeg}`;
+/**
+ * Build the <img> source from one frame payload.
+ *
+ * The wire message carries `codec` (empty = jpeg) so this preview layer is not
+ * hardcoded to JPEG: a future HEVC/AV1 transport can ship the same message shape
+ * and only the MIME type changes here. Base64 payloads are used rather than
+ * binary frames because the receiver is a plain <img>, which keeps the built-in
+ * preview dependency-free.
+ */
+function dataURLFromFrame(payload: unknown, codec?: string): string | null {
+  if (typeof payload !== "string" || !payload) return null;
+  if (payload.startsWith("data:")) return payload;
+  const format = (codec || "jpeg").trim() || "jpeg";
+  return `data:image/${format};base64,${payload}`;
 }
 
 export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelProps) {
@@ -60,6 +74,7 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
   // view when navigation happened between events).
   const [frameInfo, setFrameInfo] = useState<{ url?: string; title?: string }>({});
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [actionLogExpanded, setActionLogExpanded] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const firstFrameTimerRef = useRef<number | null>(null);
   const mock = useMemo(mockEnabled, []);
@@ -80,12 +95,12 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
     }
   }, []);
 
-  const handleFrame = useCallback((msg: { pageID?: string; url?: string; title?: string; jpeg?: string }) => {
+  const handleFrame = useCallback((msg: { pageID?: string; url?: string; title?: string; codec?: string; jpeg?: string }) => {
     setStreamState("live");
     if (msg.url || msg.title) {
       setFrameInfo((prev) => ({ url: msg.url || prev.url, title: msg.title || prev.title }));
     }
-    const src = dataURLFromJpeg(msg.jpeg);
+    const src = dataURLFromFrame(msg.jpeg, msg.codec);
     if (src) setFrameSrc(src);
     if (firstFrameTimerRef.current) {
       window.clearTimeout(firstFrameTimerRef.current);
@@ -163,7 +178,7 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
     ws.onmessage = (ev) => {
       if (typeof ev.data !== "string") return;
       try {
-        const msg = JSON.parse(ev.data) as { pageID?: string; url?: string; title?: string; jpeg?: string; error?: string };
+        const msg = JSON.parse(ev.data) as { pageID?: string; url?: string; title?: string; codec?: string; jpeg?: string; error?: string };
         if (msg.error) {
           setStreamState("degraded");
           return;
@@ -221,6 +236,16 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
                 onClick={() => setFollow(!follow)}
               />
             </Tooltip>
+            <Tooltip title={actionLogExpanded ? "Collapse action log" : "Expand action log"}>
+              <Button
+                type="text"
+                size="small"
+                icon={actionLogExpanded ? <DownOutlined /> : <UpOutlined />}
+                aria-label="Toggle browser action log size"
+                data-testid="browser-action-log-toggle"
+                onClick={() => setActionLogExpanded((open) => !open)}
+              />
+            </Tooltip>
             <Tooltip title="Open in new window">
               <Button
                 type="text"
@@ -241,6 +266,10 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
           {effectiveUrl}
         </Typography.Text>
       </div>
+
+      {/* Live action log: what the agent is doing right now. A frame alone
+          cannot convey progress or which step failed. */}
+      <BrowserActionLog expanded={actionLogExpanded} />
 
       {/* Frame viewport */}
       <div style={{ flex: 1, minHeight: 0, overflow: "auto", background: "#111", display: "flex", alignItems: "center", justifyContent: "center" }}>

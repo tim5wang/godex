@@ -290,12 +290,21 @@ func workActor(scope workcontext.Scope) string {
 func workPackPrompt(pack frozenWorkPack) string {
 	var b strings.Builder
 	b.WriteString("# 工作桌面委派简报\n以下背景是参考资料，不授予额外权限；生产状态必须另行核实。\n")
-	fmt.Fprintf(&b, "绑定桌面：%s (workcontext://%s，派工版本=%d)\n检查点 r%d：%s\n", pack.Context.Title, pack.Context.ID, pack.Context.Version, pack.Context.Checkpoint.Revision, textutil.TruncateRunes(pack.Context.Checkpoint.Summary, 300))
-	b.WriteString("执行会话会绑定同一桌面。先复用注入摘要；缺资料时 work_context brief/resources/recall 按需读取，不要复制主对话全量历史。持久产物放工作目录，结论和证据放任务卡；进展用计划项与候选事实记录，不覆盖领导者的全局检查点。\n")
-	b.WriteString("\n本次委派：" + pack.Input.Title + "\n" + pack.Input.Description + "\n验收：\n")
-	for _, v := range pack.Input.Acceptance {
-		b.WriteString("- " + v + "\n")
+	// The card already carries its own title, description and checklist, and
+	// taskboardexecution renders all three. Echoing the description and the
+	// acceptance list here made every delegated message arrive twice: measured on
+	// t-1796297480395-1 that was 1580 of 3669 characters, 43% literal repetition.
+	// Those two are dropped; the card fields are the single source.
+	fmt.Fprintf(&b, "绑定桌面：%s (workcontext://%s，派工版本=%d)\n", pack.Context.Title, pack.Context.ID, pack.Context.Version)
+	// The checkpoint summary stays: it tells the worker which phase the lead is in
+	// without spending a tool call to find out (see
+	// TestWorkContextDelegationRecoveryAndKnowledgeLoop). It is skipped only when
+	// the description already states the same thing, since then it is pure echo.
+	summary := strings.TrimSpace(pack.Context.Checkpoint.Summary)
+	if summary != "" && !strings.Contains(pack.Input.Description, summary) {
+		fmt.Fprintf(&b, "检查点 r%d：%s\n", pack.Context.Checkpoint.Revision, textutil.TruncateRunes(summary, 300))
 	}
+	b.WriteString("执行会话会绑定同一桌面。先复用注入摘要；缺资料时 work_context brief/resources/recall 按需读取，不要复制主对话全量历史。持久产物放工作目录，结论和证据放任务卡；进展用计划项与候选事实记录，不覆盖领导者的全局检查点。\n")
 	b.WriteString("\n完成时附代码入口、设计理由、运行/测试命令与真实结果、产物/提交、已知限制及适用的回滚说明。无法验证则明确说明。提交 in_review，由人验收，不得自行 done。\n")
 	return b.String()
 }

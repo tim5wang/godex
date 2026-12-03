@@ -104,7 +104,7 @@ func NewReadFileToolWithExecutor(executor *tooling.WorkspaceExecutor) Tool {
 		}
 
 		return ToolResult{
-			Text: result.Content,
+			Text: readFileText(result),
 			Structured: map[string]interface{}{
 				"type":        "text",
 				"path":        result.Path,
@@ -116,6 +116,21 @@ func NewReadFileToolWithExecutor(executor *tooling.WorkspaceExecutor) Tool {
 			},
 		}, nil
 	})
+}
+
+// readFileText renders the model-visible body of a read_file result.
+//
+// The leading path/line-range header is not cosmetic. Structured metadata is
+// dropped by ToolResult.OutputString (it returns Text and nothing else), so
+// without this header the model receives several unlabeled file bodies and
+// cannot tell which is which — which is exactly the case that happens when
+// independent reads are issued together in one round.
+func readFileText(result tooling.ReadFileLinesResult) string {
+	if result.TotalLines > 0 {
+		return fmt.Sprintf("%s (lines %d-%d of %d):\n%s",
+			result.Path, result.StartLine, result.EndLine, result.TotalLines, result.Content)
+	}
+	return fmt.Sprintf("%s:\n%s", result.Path, result.Content)
 }
 
 // NewWriteFileTool creates a new write file tool.

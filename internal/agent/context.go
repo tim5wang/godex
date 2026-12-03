@@ -445,7 +445,7 @@ const conciseDefaultResponsePrompt = `Default response style: lead with what the
 - Do not restate stable context, raw tool output, or lengthy process notes unless they directly change the answer.
 - When a stage produces a verified finding or changes your decision, put a brief conclusion and any remaining verification in assistant text so the user and later calls can reuse it.
 - Do not expose private reasoning or narrate routine tool calls. Reuse established evidence; only investigate unresolved questions that can change the result.
-- Batch independent read-only queries in one tool round; keep dependent steps ordered. Follow Tool Availability for symbol versus text navigation; prefer the corresponding native tools over equivalent shell pipelines.`
+- Batch independent reads: put every independent read_file/grep/find/ls call in ONE round instead of one per round; keep dependent steps ordered. Those four are the only tools that can run concurrently — bash, taskboard and edits are serialized, so a round containing one of them gains nothing from batching. When exploring several known paths, prefer these read tools over chained shell commands: each shell call costs a full roundtrip and its output is not labelled with the file it came from.`
 
 // collectRuntimeMessages gathers per-turn runtime notifications. When gateTodo
 // is true (the active request path), the todo status is only injected when its

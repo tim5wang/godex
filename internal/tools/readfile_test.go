@@ -47,6 +47,33 @@ func TestReadFileStructuredMetadata(t *testing.T) {
 	}
 }
 
+func TestReadFileOutputCarriesPathHeader(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "data.txt"), []byte("line1\nline2\nline3"), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	handler := NewToolHandler()
+	handler.RegisterWithMeta(NewReadFileTool(workspace), ToolMeta{AlwaysActive: true})
+
+	result, err := handler.HandleResult(context.Background(), "read_file", map[string]interface{}{
+		"path": "data.txt",
+	})
+	if err != nil {
+		t.Fatalf("handle result: %v", err)
+	}
+
+	// Structured metadata never reaches the model (OutputString returns Text
+	// only), so the header is the model's only way to tell two concurrently
+	// read files apart.
+	if !strings.HasPrefix(result.Text, "data.txt (lines 1-3 of 3):") {
+		t.Fatalf("expected path/line header, got %q", result.Text)
+	}
+	if !strings.Contains(result.Text, "line2") {
+		t.Fatalf("expected body after header, got %q", result.Text)
+	}
+}
+
 func TestReadFileSourceCodeNoTruncation(t *testing.T) {
 	workspace := t.TempDir()
 	// Create a .go file with more than 2000 lines but less than 256KB.

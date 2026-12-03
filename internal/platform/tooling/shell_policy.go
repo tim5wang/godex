@@ -614,6 +614,11 @@ func splitShellCommand(command string) ([]string, error) {
 	inSingle := false
 	inDouble := false
 	escaped := false
+	// pendingHeredocs holds delimiters whose bodies have not been consumed yet.
+	// A heredoc body is literal data: operators inside it are not shell syntax, so
+	// scanning it produces false positives — a Go or C expression such as `c&0xE0`
+	// inside a heredoc was read as a background job and rejected the whole command.
+	var pendingHeredocs []heredocTerm
 
 	appendSegment := func() {
 		segment := strings.TrimSpace(string(current))
@@ -682,7 +687,10 @@ func splitShellCommand(command string) ([]string, error) {
 				current = append(current, ch)
 				continue
 			}
-			return nil, fmt.Errorf("background execution is not allowed")
+			// The old message was just "background execution is not allowed", which
+			// reads as a dead end: the caller learns the syntax is banned but not
+			// that a supported tool does exactly this. Point at it directly.
+			return nil, fmt.Errorf("background execution is not allowed in bash; use the `background` tool for long-running commands: action=run command=\"...\" (add idle_timeout for services that stay up), then action=check for status and output. Enable the background bundle with tool_exchange first if it is not active")
 		case '|':
 			appendSegment()
 			if i+1 < len(command) && command[i+1] == '|' {
@@ -690,6 +698,21 @@ func splitShellCommand(command string) ([]string, error) {
 			}
 		case ';', '\n':
 			appendSegment()
+			if ch == '\n' && len(pendingHeredocs) > 0 {
+				i = skipHeredocBodies(command, i+1, pendingHeredocs) - 1
+				pendingHeredocs = nil
+			}
+		case '<':
+			current = append(current, ch)
+			// `<<` (but not `<<<`) starts a heredoc. Record its delimiter and let the
+			// newline branch skip the body once the current line is complete.
+			if i+1 < len(command) && command[i+1] == '<' && (i+2 >= len(command) || command[i+2] != '<') {
+				if term, next, ok := heredocTermAt(command, i+2); ok {
+					pendingHeredocs = append(pendingHeredocs, term)
+					current = append(current, command[i+1:next]...)
+					i = next - 1
+				}
+			}
 		default:
 			current = append(current, ch)
 		}
@@ -704,6 +727,84 @@ func splitShellCommand(command string) ([]string, error) {
 
 	appendSegment()
 	return segments, nil
+}
+
+// heredocTerm describes how one heredoc body ends.
+type heredocTerm struct {
+	delim     string
+	stripTabs bool // `<<-` allows leading tabs before the delimiter
+}
+
+// heredocTermAt parses the word after `<<` and returns it with the index just
+// past it. Quoted delimiters ('EOF', "EOF") are unquoted for comparison, which
+// matches shell semantics.
+func heredocTermAt(command string, start int) (heredocTerm, int, bool) {
+	i := start
+	term := heredocTerm{}
+	if i < len(command) && command[i] == '-' {
+		term.stripTabs = true
+		i++
+	}
+	for i < len(command) && (command[i] == ' ' || command[i] == '\t') {
+		i++
+	}
+	if i >= len(command) {
+		return heredocTerm{}, start, false
+	}
+	quote := byte(0)
+	if command[i] == '\'' || command[i] == '"' {
+		quote = command[i]
+		i++
+	}
+	begin := i
+	for i < len(command) {
+		ch := command[i]
+		if quote != 0 {
+			if ch == quote {
+				term.delim = command[begin:i]
+				return term, i + 1, true
+			}
+		} else if ch == ' ' || ch == '\t' || ch == '\n' || ch == ';' || ch == '&' || ch == '|' {
+			break
+		}
+		i++
+	}
+	if i == begin {
+		return heredocTerm{}, start, false
+	}
+	term.delim = command[begin:i]
+	return term, i, true
+}
+
+// skipHeredocBodies returns the index of the first byte after the last heredoc
+// body, so the scanner resumes on real shell syntax.
+func skipHeredocBodies(command string, start int, terms []heredocTerm) int {
+	i := start
+	for _, term := range terms {
+		for i <= len(command) {
+			end := strings.IndexByte(command[i:], '\n')
+			line := command[i:]
+			if end >= 0 {
+				line = command[i : i+end]
+			}
+			candidate := line
+			if term.stripTabs {
+				candidate = strings.TrimLeft(candidate, "\t")
+			}
+			if candidate == term.delim {
+				if end < 0 {
+					return len(command)
+				}
+				i = i + end + 1
+				break
+			}
+			if end < 0 {
+				return len(command)
+			}
+			i = i + end + 1
+		}
+	}
+	return i
 }
 
 // validateCommandSubstitutions enforces the command-substitution policy for a

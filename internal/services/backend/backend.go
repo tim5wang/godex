@@ -595,6 +595,12 @@ func NewService(cfg *config.Config, shared *agent.SharedDependencies, commandSer
 	// by a crashed process to "interrupted" so they can be resumed via
 	// --resume-run-id. Idempotent (guarded by sync.Once inside shared).
 	shared.ResumeLongTasksAfterRestart()
+	// Route finished background tasks back into the conversation that started
+	// them. Without this a task that outlives its turn only surfaces on the next
+	// unrelated turn, so an idle session parked the result until the user typed.
+	if bgMgr := shared.BackgroundManager(); bgMgr != nil {
+		bgMgr.SetCompletionHandler(service.handleBackgroundCompletion)
+	}
 	return service
 }
 

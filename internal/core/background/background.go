@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -62,10 +63,17 @@ type Task struct {
 }
 
 // Manager handles background tasks
+//
+// A single Manager is shared by every conversation in the process, so anything
+// that reads tasks on behalf of one session must filter by SessionID.
 type Manager struct {
 	mu       sync.RWMutex
 	tasks    map[string]*Task
 	storeDir string
+	// onComplete is called once per task after its terminal status is persisted.
+	// It is what lets a finished task reach owner that has already ended its
+	// turn; without it a completion only surfaces on the next unrelated turn.
+	onComplete func(Notification)
 }
 
 // OutputOptions controls retained output for a background task.
@@ -549,19 +557,47 @@ func errorsIsEOF(err error) bool {
 // Notification represents a background task notification
 type Notification struct {
 	TaskID string `json:"task_id"`
-	Status string `json:"status"`
-	Result string `json:"result"`
-	Error  string `json:"error,omitempty"`
+	// SessionID is the owning conversation. PeekNotificationsForSession needs
+	// it: without the owner a shared Manager cannot tell whose output it holds.
+	SessionID string `json:"session_id,omitempty"`
+	Status    string `json:"status"`
+	Result    string `json:"result"`
+	Error     string `json:"error,omitempty"`
+}
+
+// SetCompletionHandler installs the completion callback. It is called once per
+// finished task, from a goroutine so a slow handler cannot stall the waiter.
+func (m *Manager) SetCompletionHandler(handler func(Notification)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onComplete = handler
+	m.mu.Unlock()
 }
 
 // PeekNotifications previews completed task notifications without acknowledging them.
 func (m *Manager) PeekNotifications() []Notification {
+	return m.PeekNotificationsForSession("")
+}
+
+// PeekNotificationsForSession previews notifications owed to one conversation.
+// An empty sessionID returns every owner's notifications.
+//
+// The filter is not cosmetic. One Manager is shared by all conversations, so an
+// unfiltered peek hands a session another session's task output — the model then
+// reasons about work it never started.
+func (m *Manager) PeekNotificationsForSession(sessionID string) []Notification {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	sessionID = strings.TrimSpace(sessionID)
 	var notifs []Notification
 	for id, task := range m.tasks {
 		if task.Status == StatusRunning || task.Notified {
+			continue
+		}
+		if sessionID != "" && strings.TrimSpace(task.SessionID) != sessionID {
 			continue
 		}
 
@@ -573,12 +609,15 @@ func (m *Manager) PeekNotifications() []Notification {
 			result = fmt.Sprintf("%s\n[full output: %s]", result, task.OutputPath)
 		}
 		notifs = append(notifs, Notification{
-			TaskID: id,
-			Status: string(task.Status),
-			Result: result,
-			Error:  errorString(task.Error),
+			TaskID:    id,
+			SessionID: task.SessionID,
+			Status:    string(task.Status),
+			Result:    result,
+			Error:     errorString(task.Error),
 		})
 	}
+	// Map iteration is random; a stable order keeps transcripts comparable.
+	sort.Slice(notifs, func(i, j int) bool { return notifs[i].TaskID < notifs[j].TaskID })
 	return notifs
 }
 
@@ -712,10 +751,28 @@ func (m *Manager) waitForTask(task *Task, output *tooling.OutputCapture) {
 		task.Status = StatusCompleted
 	}
 	_ = m.saveTaskSummaryLocked(task)
+	handler := m.onComplete
+	finished := Notification{
+		TaskID:    task.ID,
+		SessionID: task.SessionID,
+		Status:    string(task.Status),
+		Result:    task.Output,
+		Error:     errorString(task.Error),
+	}
+	if len(finished.Result) > 500 {
+		finished.Result = finished.Result[:500]
+	}
 	m.mu.Unlock()
 
 	close(task.Done)
 	task.Cancel()
+
+	// Announce after the terminal state is durable and the lock is released, so
+	// a handler that reads the manager cannot deadlock and never sees a task
+	// that is still "running".
+	if handler != nil {
+		go handler(finished)
+	}
 }
 
 func errorString(err error) string {

@@ -456,7 +456,7 @@ func (a *Agent) collectRuntimeMessages(gateTodo bool) ([]protocol.Message, func(
 	var inboxPreview []message.Message
 	var backgroundPreview []background.Notification
 
-	if notifs := a.bgMgr.PeekNotifications(); len(notifs) > 0 {
+	if notifs := a.bgMgr.PeekNotificationsForSession(a.sessionID); len(notifs) > 0 {
 		backgroundPreview = notifs
 		messages = append(messages, protocol.NewEphemeralTextMessage(protocol.KindBackground, formatBackgroundNotifications(notifs, a.now())))
 	}

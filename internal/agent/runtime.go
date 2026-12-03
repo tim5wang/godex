@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tim5wang/godex/internal/contracts/protocol"
+	"github.com/tim5wang/godex/internal/core/background"
 	"github.com/tim5wang/godex/internal/core/compress"
 	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/core/conversation"
@@ -127,6 +128,19 @@ func (s *SharedDependencies) TaskboardLedger() *taskboard.Ledger {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.deps.taskboard
+}
+
+// BackgroundManager returns the process-wide background task manager, or nil.
+//
+// One manager serves every conversation, so callers reading it on behalf of one
+// session must filter by session id (PeekNotificationsForSession).
+func (s *SharedDependencies) BackgroundManager() *background.Manager {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.deps.bgMgr
 }
 
 // SetTaskboardExecutor installs the taskboard card executor (backend

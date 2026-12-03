@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { Alert, App as AntApp, Button, Card, Empty, Form, Input, Popconfirm, Select, Segmented, Space, Switch, Tag, Typography } from "antd";
-import { CheckOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, FileTextOutlined, MessageOutlined, PlusOutlined, ReloadOutlined, SaveOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, CheckOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, FileTextOutlined, MessageOutlined, PlusOutlined, ReloadOutlined, SaveOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { MarkdownContent } from "../../components/MarkdownContent";
 import { MindMapView } from "./MindMapView";
+import { resolveNotesPanes, useNotesNarrow, type NotesPane } from "./notesLayout";
 import { useI18n } from "../../i18n";
 import { deleteNote, getMeta, getNoteRelatedMemories, listNotes, saveNote } from "../../lib/api";
 import { buildChatRoute } from "../../lib/chatRoutes";
@@ -34,6 +35,12 @@ export function NotesPage() {
   const [query, setQuery] = useState("");
   const [selectedTag, setSelectedTag] = useState<string | undefined>();
   const [selectedID, setSelectedID] = useState<string | null>(null);
+  // Narrow screens show one pane at a time (list -> detail drill-down), driven by
+  // CSS at the same 1180px breakpoint the grid collapses at. Both cards stay
+  // mounted so the note form never loses its draft while switching panes.
+  const [pane, setPane] = useState<NotesPane>("list");
+  const narrowLayout = useNotesNarrow();
+  const panes = resolveNotesPanes(narrowLayout, pane);
   const [showSummary, setShowSummary] = useState(false);
   const [editingMeta, setEditingMeta] = useState(false);
   const [contentView, setContentView] = useState<ContentView>("edit");
@@ -119,6 +126,8 @@ export function NotesPage() {
     onSuccess: async (note) => {
       if (selectedID === note.id) {
         setSelectedID(null);
+        // The detail pane now has nothing to show; send the user back to the list.
+        setPane("list");
       }
       void message.success(`Deleted ${note.title}.`);
       await queryClient.invalidateQueries({ queryKey: ["notes", token] });
@@ -134,6 +143,7 @@ export function NotesPage() {
 
   const createNew = () => {
     setSelectedID(null);
+    setPane("detail");
     setEditingMeta(true);
     setContentView("edit");
     form.setFieldsValue({
@@ -171,11 +181,16 @@ export function NotesPage() {
   }
 
   const updatedTime = selected ? formatNoteTime(selected.updated_at) : "";
+  const layoutClass = [
+    "notes-layout",
+    panes.showList && panes.showDetail ? "notes-layout-both" : panes.showDetail ? "notes-layout-detail" : "notes-layout-list",
+  ].join(" ");
 
   return (
     <main className="page-shell notes-page">
-      <div className="notes-layout">
+      <div className={layoutClass}>
         <Card
+          className="notes-pane notes-pane-list"
           title={t("notes.listTitle")}
           extra={
             <Button icon={<ReloadOutlined />} aria-label={t("notes.refresh")} onClick={() => void queryClient.invalidateQueries({ queryKey: ["notes", token] })}>
@@ -216,6 +231,7 @@ export function NotesPage() {
                     onClick={() => {
                       setSelectedID(note.id);
                       setEditingMeta(false);
+                      setPane("detail");
                     }}
                   >
                     <div className="notes-list-item-title">
@@ -247,7 +263,20 @@ export function NotesPage() {
         </Card>
 
         <Card
-          title={selected ? titleValue || selected.title || t("notes.untitled") : t("notes.newNote")}
+          className="notes-pane notes-pane-detail"
+          title={
+            <Space size={6}>
+              {narrowLayout && pane === "detail" ? (
+                <Button
+                  size="small"
+                  icon={<ArrowLeftOutlined />}
+                  aria-label={t("notes.backToList")}
+                  onClick={() => setPane("list")}
+                />
+              ) : null}
+              <span>{selected ? titleValue || selected.title || t("notes.untitled") : t("notes.newNote")}</span>
+            </Space>
+          }
           extra={
             <Space wrap>
               <Button type="primary" icon={<SaveOutlined />} htmlType="submit" form="note-form" aria-label={t("notes.save")} loading={saveMutation.isPending}>

@@ -558,6 +558,7 @@ export const zhCoreMessages = {
       updatedAt: "更新于 {time}",
       editMeta: "编辑标题、摘要和标签",
       doneEditMeta: "完成编辑",
+      backToList: "返回笔记列表",
     },
     workflows: {
       pageTitle: "工作流",

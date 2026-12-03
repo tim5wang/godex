@@ -558,6 +558,7 @@ export const enCoreMessages = {
       updatedAt: "Updated {time}",
       editMeta: "Edit title, summary and tags",
       doneEditMeta: "Done editing",
+      backToList: "Back to note list",
     },
     workflows: {
       pageTitle: "Workflows",

@@ -284,6 +284,16 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* Below this width the two note panes stack, so the detail card ends up after
+     an arbitrarily long list and a phone user cannot reach it. Show one pane at
+     a time instead: selecting a note opens the detail pane, and it carries a
+     back button. The breakpoint MUST match NOTES_NARROW_VIEWPORT_QUERY in
+     features/notes/notesLayout.ts, which drives the same decision in JS. */
+  .notes-layout-list .notes-pane-detail,
+  .notes-layout-detail .notes-pane-list {
+    display: none;
+  }
+
   .memory-flow-steps {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -400,5 +410,67 @@
 
   .chat-session-actions .ant-tag {
     margin-inline-end: 0;
+  }
+
+  /* Notes on a phone: the two panes are already split by the 1180px rule above,
+     so here only fit the content inside 375px. */
+  .notes-pane .ant-card-body {
+    padding: 12px;
+  }
+
+  .notes-toolbar-row {
+    flex-wrap: wrap;
+    align-items: stretch;
+  }
+
+  .notes-toolbar-row .ant-select {
+    flex: 1 1 160px;
+  }
+
+  .notes-summary-toggle {
+    flex: 0 0 auto;
+  }
+
+  /* Title and timestamp share one flex row; at 375px the timestamp would squeeze
+     the title to a few characters, so it drops to its own line. */
+  .notes-list-item-title {
+    flex-wrap: wrap;
+  }
+
+  .notes-list-item-title .ant-typography {
+    flex: 1 1 auto;
+  }
+
+  .notes-list-item-time {
+    flex: 0 0 auto;
+    margin-inline-start: 18px;
+  }
+
+  .notes-list-item-tags .ant-tag {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .notes-meta {
+    padding: 8px 10px;
+  }
+
+  .notes-content-toolbar {
+    justify-content: flex-start;
+  }
+
+  .notes-content-toolbar .ant-segmented {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .notes-preview {
+    min-height: 200px;
+    padding: 10px;
+  }
+
+  .notes-page .ant-empty-description {
+    text-align: center;
   }
 }

@@ -317,4 +317,84 @@ func registerControlNodeRoutes(mux *http.ServeMux, controlRegistry controlNodeRe
 		}
 		writeJSON(w, http.StatusOK, updated)
 	})))
+
+	// POST /control/nodes/{id}/exec-approval — the OWNER sets this node's remote
+	// execution policy: approve (every call asks), trusted (this node runs
+	// unaided), or review (the reviewer subagent decides first).
+	//
+	// Shaped after the visibility route, with ONE deliberate difference: there is
+	// no platform-admin exemption. Exposure is an administrative question about a
+	// whole estate; "commands may run on my machine without asking me" is a risk
+	// the owner accepts for their own hardware, so maySetNodeExecApproval is
+	// owner-only rather than owner-or-operator.
+	//
+	// The handler lives in registerNodeExecApprovalRoute below, not inline here: this
+	// function is already at its declared complexity budget, and the budget is meant
+	// to force a split rather than be raised.
+	registerNodeExecApprovalRoute(mux, controlRegistry, protected)
+}
+
+// registerNodeExecApprovalRoute mounts POST /control/nodes/{id}/exec-approval.
+//
+// This endpoint only stores the policy. The enforcement lives in toolruntime's
+// node_exec rule, which reads the stored value through the injected NodeExecPolicy
+// callback — this route cannot widen it, and a value written here still loses to a
+// tightened security profile (sandboxed / strict / dev-repair ignore "trusted").
+func registerNodeExecApprovalRoute(mux *http.ServeMux, controlRegistry controlNodeRegistry, protected func(http.Handler) http.Handler) {
+	mux.Handle("POST /control/nodes/{id}/exec-approval", protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if controlRegistry == nil {
+			writeError(w, http.StatusNotFound, fmt.Errorf("control node registry is unavailable"))
+			return
+		}
+		setter, ok := controlRegistry.(nodeExecApprovalSetter)
+		if !ok {
+			writeError(w, http.StatusNotImplemented, fmt.Errorf("node registry does not support exec approval changes"))
+			return
+		}
+		node, err := controlRegistry.Get(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		if !maySetNodeExecApproval(r, node) {
+			writeError(w, http.StatusForbidden, fmt.Errorf("only the node owner may change its exec approval policy"))
+			return
+		}
+		execApproval, err := decodeNodeExecApproval(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		updated, err := setter.SetExecApproval(r.Context(), node.ID, execApproval)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, updated)
+	})))
+}
+
+// decodeNodeExecApproval reads and validates the requested policy.
+//
+// An unrecognised value is REFUSED rather than silently stored as approve: a
+// caller that asked for "trusted" and misspelled it must be told the request did
+// nothing, rather than left believing the node is now trusted. An empty value is
+// not an error — it means "back to the default" — and resolves to approve, so
+// omitting the body can never mean anything but the safe policy.
+func decodeNodeExecApproval(r *http.Request) (string, error) {
+	var req struct {
+		ExecApproval string `json:"exec_approval"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		return "", err
+	}
+	switch execApproval := strings.ToLower(strings.TrimSpace(req.ExecApproval)); execApproval {
+	case "":
+		return noderegistry.ExecApprovalApprove, nil
+	case noderegistry.ExecApprovalApprove, noderegistry.ExecApprovalTrusted, noderegistry.ExecApprovalReview:
+		return execApproval, nil
+	default:
+		return "", fmt.Errorf("exec_approval must be %q, %q or %q",
+			noderegistry.ExecApprovalApprove, noderegistry.ExecApprovalTrusted, noderegistry.ExecApprovalReview)
+	}
 }

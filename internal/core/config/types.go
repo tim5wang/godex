@@ -272,6 +272,12 @@ type ControlNodeSection struct {
 	GodexHome    string   `yaml:"godex_home" json:"godex_home,omitempty"`
 	Version      string   `yaml:"version" json:"version,omitempty"`
 	Capabilities []string `yaml:"capabilities" json:"capabilities,omitempty"`
+	// ExecApproval is this node's remote-execution policy (approve | trusted |
+	// review). It is deliberately NOT part of NodeInput: the register/heartbeat
+	// DTO is decoded straight from the wire, so a field there would let a node
+	// declare itself trusted. Only config seeding and the owner-only HTTP route
+	// write it. Empty / unknown normalises to approve.
+	ExecApproval string `yaml:"exec_approval" json:"exec_approval,omitempty"`
 }
 
 // ForwardSection is one persistent TCP forward tunnel managed by the center

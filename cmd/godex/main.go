@@ -339,6 +339,19 @@ func main() {
 			relayHub := nodeRelay.Hub
 			eventStore := nodeRelay.EventStore
 
+			// node_exec's per-node gate reads the registry through this callback, so
+			// toolruntime keeps its no-dependency posture (it cannot import
+			// internal/services). Every failure direction is "approve": an unknown
+			// node, a lookup error and an empty id all fall through to the human
+			// gate rather than to an automatic allow.
+			shared.SetNodeExecPolicy(func(id string) string {
+				node, err := controlRegistry.Get(context.Background(), id)
+				if err != nil {
+					return noderegistry.ExecApprovalApprove
+				}
+				return noderegistry.NormalizeExecApproval(node.ExecApproval)
+			})
+
 			// Distributed browser runtime: when the center's browser tool is
 			// configured with cdp_relay_node, drive the Chromium CDP endpoint
 			// exposed on that node over the relay channel.

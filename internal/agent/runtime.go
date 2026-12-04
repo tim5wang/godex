@@ -155,6 +155,25 @@ func (s *SharedDependencies) SetTaskboardExecutor(exec taskboard.Executor) {
 	s.mu.Unlock()
 }
 
+// SetNodeExecPolicy installs the per-node remote-execution resolver for
+// node_exec (approve | trusted | review).
+//
+// Installed after startup, not in buildDependencies, because the node registry is
+// created when the HTTP server comes up while the permission manager is built
+// with the agent's dependencies. The manager keeps the resolver across config
+// reloads (ApplyPolicy), so installing it once is enough.
+func (s *SharedDependencies) SetNodeExecPolicy(resolver func(nodeID string) string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	permissions := s.deps.permissions
+	s.mu.Unlock()
+	if permissions != nil {
+		permissions.SetNodeExecPolicy(resolver)
+	}
+}
+
 // ApplyConfig refreshes shared workspace-scoped services for subsequent turns.
 func (s *SharedDependencies) ApplyConfig(cfg *config.Config) {
 	if s == nil || cfg == nil {

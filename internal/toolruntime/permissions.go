@@ -52,6 +52,23 @@ const (
 	InteractiveApprovalModeYOLO   = "yolo"
 )
 
+// Per-node remote-execution policies for node_exec.
+//
+// These mirror noderegistry's constants. toolruntime deliberately keeps no
+// dependency on internal/services, so the two sets cannot be shared by import;
+// noderegistry's exec_approval_test.go asserts they agree, which is what keeps
+// them from drifting apart.
+const (
+	// NodeExecApprovalApprove requires an interactive approval on every call.
+	// This is the DEFAULT: a nil resolver, an unknown node, an empty field and an
+	// unrecognised value all land here.
+	NodeExecApprovalApprove = "approve"
+	// NodeExecApprovalTrusted lets ONE node's node_exec calls run unaided.
+	NodeExecApprovalTrusted = "trusted"
+	// NodeExecApprovalReview routes the call through the review subagent first.
+	NodeExecApprovalReview = "review"
+)
+
 const (
 	SecurityProfileTrustedLocal   = "trusted-local"
 	SecurityProfileGuardedLocal   = "guarded-local"
@@ -91,6 +108,20 @@ type PermissionPolicy struct {
 	BlockAutomationMutations bool                      `json:"block_automation_mutations"`
 	InteractiveApproval      InteractiveApprovalPolicy `json:"interactive_approval"`
 	SecurityProfile          string                    `json:"security_profile,omitempty"`
+	// NodeExecPolicy resolves ONE node's remote-execution policy
+	// (approve | trusted | review) for node_exec. It is a callback rather than a
+	// map so this package keeps its no-dependency posture: the node registry
+	// lives in internal/services, which cannot be imported here.
+	//
+	// nil is not "no policy", it is "approve": a missing wiring must make the
+	// gate louder, never quieter. An unknown node id or an unrecognised return
+	// value is treated the same way for the same reason.
+	NodeExecPolicy func(nodeID string) string `json:"-"`
+	// NodeExecTrustedDisabled forfeits per-node "trusted" for this policy. The
+	// tightened security profiles set it, because those profiles have no
+	// execution isolation behind them — their whole model is manual approval, so
+	// an automatic per-node allow would remove the only layer in place.
+	NodeExecTrustedDisabled bool `json:"-"`
 }
 
 // InteractiveApprovalPolicy configures which remote tool calls require approval.
@@ -206,6 +237,14 @@ type PermissionManager struct {
 	pendingKey map[string]string
 	pendingTTL time.Duration
 	now        func() time.Time
+	// policy is the last applied policy, kept so a resolver installed AFTER the
+	// policy (the node registry only exists once the server starts) can rebuild
+	// the rules without waiting for the next ApplyPolicy.
+	policy PermissionPolicy
+	// nodeExecPolicy outlives ApplyPolicy on purpose: config reloads rebuild the
+	// policy from the config file, which knows nothing about the registry. Without
+	// this field a reload would silently un-wire the per-node gate.
+	nodeExecPolicy func(nodeID string) string
 }
 
 // NewPermissionManager creates a permission manager with the provided rules.
@@ -303,10 +342,19 @@ func PermissionPolicyForSecurityProfile(profile, approvalMode string) Permission
 		policy.InteractiveApproval.Mode = InteractiveApprovalModeManual
 		policy.InteractiveApproval.TrustedCommandPrefixes = nil
 		policy.InteractiveApproval.TrustedPathPrefixes = nil
+		// Trusted commands and trusted paths are cleared above for the same
+		// reason a per-node trusted policy is refused here: this profile does
+		// NOT isolate execution (LocalSandbox holds only directories, and an
+		// empty execution mode normalises to direct local execution). The
+		// entire security model is "a human approves", so no automatic allow
+		// may survive — including one attached to a single node.
+		policy.NodeExecTrustedDisabled = true
 	case SecurityProfileStrict:
 		policy.InteractiveApproval.Mode = InteractiveApprovalModeManual
 		policy.InteractiveApproval.TrustedCommandPrefixes = nil
 		policy.InteractiveApproval.TrustedPathPrefixes = nil
+		// See SecurityProfileSandboxed: no isolation, so no automatic allow.
+		policy.NodeExecTrustedDisabled = true
 	case SecurityProfileHostPrivileged:
 		if policy.InteractiveApproval.Mode == InteractiveApprovalModeYOLO {
 			policy.InteractiveApproval.Mode = InteractiveApprovalModeManual
@@ -315,6 +363,8 @@ func PermissionPolicyForSecurityProfile(profile, approvalMode string) Permission
 		policy.InteractiveApproval.Mode = InteractiveApprovalModeManual
 		policy.InteractiveApproval.TrustedCommandPrefixes = nil
 		policy.InteractiveApproval.TrustedPathPrefixes = nil
+		// See SecurityProfileSandboxed: no isolation, so no automatic allow.
+		policy.NodeExecTrustedDisabled = true
 	}
 	return policy
 }
@@ -326,7 +376,42 @@ func (m *PermissionManager) ApplyPolicy(policy PermissionPolicy) {
 		return
 	}
 	policy = normalizePermissionPolicy(policy)
+	// Reuse the already-installed resolver unless the caller supplies a new one:
+	// in production the policy comes from the config file, which cannot know the
+	// node registry, so dropping it here would mean the first config reload
+	// silently turned every trusted node back into a manual approval.
+	m.mu.Lock()
+	if policy.NodeExecPolicy == nil {
+		policy.NodeExecPolicy = m.nodeExecPolicy
+	} else {
+		m.nodeExecPolicy = policy.NodeExecPolicy
+	}
+	m.policy = policy
+	m.mu.Unlock()
 	m.setPendingTTL(policy.InteractiveApproval.PendingTTLSeconds)
+	m.ReplaceRules(permissionRulesForPolicy(policy)...)
+}
+
+// SetNodeExecPolicy installs the callback that resolves ONE node's remote
+// execution policy (approve | trusted | review) for node_exec.
+//
+// Separate from ApplyPolicy because the resolver arrives later than the policy:
+// the node registry is created when the HTTP server starts, while the permission
+// manager is built with the agent's dependencies. Installing it here also makes
+// it survive later ApplyPolicy calls (config reloads).
+//
+// nil is accepted and means "no resolver", which the node_exec rule reads as
+// approve for every node — the loud direction, never a silent allow.
+func (m *PermissionManager) SetNodeExecPolicy(resolver func(nodeID string) string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.nodeExecPolicy = resolver
+	policy := m.policy
+	policy.NodeExecPolicy = resolver
+	m.policy = policy
+	m.mu.Unlock()
 	m.ReplaceRules(permissionRulesForPolicy(policy)...)
 }
 
@@ -1068,6 +1153,78 @@ func newAutomationMutationRule(enabled bool) PermissionRule {
 	})
 }
 
+// newNodeExecApprovalRule builds the node_exec gate.
+//
+// This rule exists SEPARATELY from newInteractiveApprovalRule because node_exec
+// must not inherit any of that rule's global escapes:
+//
+//   - it does not read InteractiveApproval.Enabled, so `interactive_approval_enabled:
+//     false` (which makes the general rule return nil) cannot silence it;
+//   - it does not read InteractiveApproval.Sources, so a cron / heartbeat turn
+//     that no whitelist mentions is still gated;
+//   - it does not read InteractiveApproval.Mode, so yolo cannot auto-approve a
+//     remote command and review mode cannot speak for an `approve` node. The
+//     per-node setting is the only thing that decides, which is the whole point
+//     of moving this policy out of the global switch.
+//
+// The failure mode is always the same: when the answer is not an explicit
+// `trusted`, the call goes to a human. A nil resolver, an unknown node id, an
+// empty id, and an unrecognised value are all "approve".
+func newNodeExecApprovalRule(policy PermissionPolicy) PermissionRule {
+	return PermissionRuleFunc(func(req PermissionRequest) (PermissionResult, bool) {
+		if strings.ToLower(strings.TrimSpace(req.ToolName)) != "node_exec" {
+			return PermissionResult{}, false
+		}
+		nodeID := strings.TrimSpace(asString(req.Input["id"]))
+		execApproval := resolveNodeExecApproval(policy, nodeID)
+		if execApproval == NodeExecApprovalTrusted && !policy.NodeExecTrustedDisabled {
+			return PermissionResult{
+				Decision: PermissionAllow,
+				Reason:   "remote execution is trusted for node " + nodeID,
+				Scope:    "policy",
+			}, true
+		}
+		if execApproval == NodeExecApprovalReview && !policy.NodeExecTrustedDisabled {
+			// Tag the pending as "review" so the interceptor runs the reviewer
+			// subagent first; resolveReviewedPermission falls back to manual
+			// approval when no reviewer is wired. Tightened profiles skip this
+			// too — review is an escalation path, and declining to run an
+			// automatic reviewer where no automatic allow is permitted keeps
+			// those profiles uniform (everything is a human decision).
+			return PermissionResult{
+				Decision: PermissionPending,
+				Reason:   approvalReason(req),
+				Scope:    "review",
+			}, true
+		}
+		return PermissionResult{
+			Decision: PermissionPending,
+			Reason:   approvalReason(req),
+			Scope:    "approval",
+		}, true
+	})
+}
+
+// resolveNodeExecApproval turns (callback, node id) into one of the three
+// policies, defaulting to approve for every incomplete or unrecognised answer.
+//
+// Only an id the callback positively resolves can ever be trusted: an empty id
+// is refused before the callback is consulted, so a malformed call cannot be
+// matched against whatever an empty-key lookup might return.
+func resolveNodeExecApproval(policy PermissionPolicy, nodeID string) string {
+	if nodeID == "" || policy.NodeExecPolicy == nil {
+		return NodeExecApprovalApprove
+	}
+	switch strings.ToLower(strings.TrimSpace(policy.NodeExecPolicy(nodeID))) {
+	case NodeExecApprovalTrusted:
+		return NodeExecApprovalTrusted
+	case NodeExecApprovalReview:
+		return NodeExecApprovalReview
+	default:
+		return NodeExecApprovalApprove
+	}
+}
+
 // NewInteractiveApprovalRule marks high-risk remote tool actions as pending,
 // review-gated, or auto-approved depending on configured mode.
 func NewInteractiveApprovalRule() PermissionRule {
@@ -1226,7 +1383,11 @@ func NewSecurityProfileRuleWithApprovalMode(profile, approvalMode string) Permis
 
 func permissionRulesForPolicy(policy PermissionPolicy) []PermissionRule {
 	policy = normalizePermissionPolicy(policy)
-	rules := make([]PermissionRule, 0, 4)
+	rules := make([]PermissionRule, 0, 5)
+	// node_exec goes FIRST and unconditionally: it is governed by the per-node
+	// exec policy alone, so no global switch (enabled / mode / sources) may
+	// decide, short-circuit, or skip it. See newNodeExecApprovalRule.
+	rules = append(rules, newNodeExecApprovalRule(policy))
 	if policy.BlockAutomationMutations {
 		rules = append(rules, newAutomationMutationRule(true))
 	}

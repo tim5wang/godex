@@ -178,6 +178,7 @@ export interface AdminNode {
   tenant_id?: string;
   owner_user_id?: string;
   visibility?: string;
+  exec_approval?: string;
 }
 
 /** claimNode points an existing node at a tenant/owner (design §4.4). This is
@@ -214,6 +215,30 @@ export function setNodeVisibility(
   return request<AdminNode>(
     `/control/nodes/${encodeURIComponent(nodeID)}/visibility`,
     { method: "POST", body: JSON.stringify({ visibility }) },
+    token,
+  );
+}
+
+/** NodeExecApproval is one node's remote-execution policy.
+ *
+ *  "approve" asks on every node_exec call, "trusted" lets this node run unaided,
+ *  "review" sends the call through the reviewer subagent first. */
+export type NodeExecApproval = "approve" | "trusted" | "review";
+
+/** setNodeExecApproval changes ONE node's remote-execution policy.
+ *
+ *  Owner-only on the server with NO platform-admin exemption: unlike visibility,
+ *  "commands may run on my machine without asking me" is a risk the owner accepts
+ *  for their own hardware. A tightened security profile (sandboxed / strict /
+ *  dev-repair) ignores "trusted" regardless of what is stored here. */
+export function setNodeExecApproval(
+  token: string | null,
+  nodeID: string,
+  execApproval: NodeExecApproval,
+): Promise<AdminNode> {
+  return request<AdminNode>(
+    `/control/nodes/${encodeURIComponent(nodeID)}/exec-approval`,
+    { method: "POST", body: JSON.stringify({ exec_approval: execApproval }) },
     token,
   );
 }

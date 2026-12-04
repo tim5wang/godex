@@ -33,6 +33,13 @@ func NewNodeRelay(ctx context.Context, cfg *config.Config, addr string) (NodeRel
 	if err := registry.SeedConfigured(ctx, noderegistry.ConfiguredNodes(cfg.Control.Nodes)); err != nil {
 		return NodeRelay{}, err
 	}
+	// Per-node exec policies declared in config. Applied AFTER the nodes exist,
+	// and only for nodes that actually DECLARE a value: an absent key means the
+	// config says nothing about a node, so a policy the owner chose in the Nodes
+	// panel survives a restart.
+	if err := registry.SeedConfiguredExecApprovals(ctx, noderegistry.ConfiguredExecApprovals(cfg.Control.Nodes)); err != nil {
+		return NodeRelay{}, err
+	}
 	selfNode, err := noderegistry.SelfNodeWithVersion(cfg, noderegistry.EndpointForAddr(addr), version.Current().Version)
 	if err != nil {
 		return NodeRelay{}, err

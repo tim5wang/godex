@@ -131,6 +131,25 @@ func maySetNodeVisibility(r *http.Request, node noderegistry.NodeView) bool {
 	return owner != "" && owner == principal.UserID
 }
 
+// maySetNodeExecApproval reports whether the caller may change one node's
+// remote-execution policy (approve | trusted | review).
+//
+// Owner-only, and deliberately STRICTER than maySetNodeVisibility: unlike
+// visibility, a platform administrator is not exempt. Exposure is administration
+// (an operator may need to reason about a whole estate), while "this machine may
+// run agent commands without asking me" is a statement about risk the OWNER
+// accepts for their own hardware. Reachability is irrelevant here for the same
+// reason as visibility: a tenant peer that can reach a shared node must not be
+// able to make it trusted.
+func maySetNodeExecApproval(r *http.Request, node noderegistry.NodeView) bool {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok {
+		return false
+	}
+	owner := strings.TrimSpace(node.OwnerUserID)
+	return owner != "" && owner == principal.UserID
+}
+
 // RecordDelegatedRead writes the §3.6 audit row for a decision made OUTSIDE the
 // HTTP read routes.
 //

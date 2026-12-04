@@ -439,6 +439,11 @@ export interface ControlNode {
   owner_user_id?: string;
   // visibility is "private" (default) or "tenant" (design §4.2).
   visibility?: string;
+  // exec_approval is this node's remote-execution policy: "approve" (default,
+  // every node_exec call asks), "trusted" (this node runs unaided) or "review"
+  // (the reviewer subagent decides first). Owner-only, and ignored by a
+  // tightened security profile.
+  exec_approval?: string;
 }
 
 export interface NodeSessionInfo {

@@ -428,6 +428,10 @@ type ControlNodeConfig struct {
 	GodexHome    string   `json:"godex_home" yaml:"godex_home"`
 	Version      string   `json:"version" yaml:"version"`
 	Capabilities []string `json:"capabilities" yaml:"capabilities"`
+	// ExecApproval is the declared remote-execution policy for this node
+	// (approve | trusted | review). Empty means "not declared", which the
+	// registry reads as approve.
+	ExecApproval string `json:"exec_approval" yaml:"exec_approval"`
 }
 
 // ForwardConfig is the resolved form of a persistent forward tunnel.

@@ -9,6 +9,7 @@ import { useSettingsStore } from "../../store/settings";
 import { useNodeContextStore } from "../../store/nodeContext";
 import { useConversationLayoutStore } from "../chat/layout/layoutStore";
 import { ForwardTunnelsCard } from "./ForwardTunnelsCard";
+import { NodeExecApprovalCard } from "./NodeExecApprovalCard";
 import { NodeVisibilityCard } from "./NodeVisibilityCard";
 
 export function NodeDetailPage() {
@@ -201,6 +202,10 @@ export function NodeDetailPage() {
                       beside the forward tunnels because both answer "what have I opened
                       up on this machine", one for ports and one for peers. */}
                   <NodeVisibilityCard node={node} token={token} />
+                  {/* Remote-execution policy: the owner's own risk decision for THIS
+                      machine, and the reason node_exec is no longer governed by the
+                      global approval mode. */}
+                  <NodeExecApprovalCard node={node} token={token} />
                   <ForwardTunnelsCard nodeID={id} token={token} />
                 </Space>
               ),

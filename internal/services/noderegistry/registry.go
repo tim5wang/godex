@@ -70,6 +70,39 @@ func NormalizeKind(kind string) string {
 	}
 }
 
+// Exec-approval policies for a node's remote execution (node_exec).
+const (
+	// ExecApprovalApprove requires an interactive approval on every single call.
+	// This is the DEFAULT, and the value every unrecognised input falls back to.
+	ExecApprovalApprove = "approve"
+	// ExecApprovalTrusted lets this node's node_exec calls run without asking.
+	// Scoped to ONE node and ONE tool: it is not a session-wide allow, and the
+	// permission layer refuses it entirely under a tightened security profile.
+	ExecApprovalTrusted = "trusted"
+	// ExecApprovalReview routes the call through the review subagent first and
+	// only then falls back to manual approval.
+	ExecApprovalReview = "review"
+)
+
+// NormalizeExecApproval validates a node's declared remote-execution policy,
+// defaulting to approve.
+//
+// Approve is the default because it is the only failure mode that cannot
+// weaken the gate: a typo, an empty field, or a value written by a future build
+// all mean "still ask the human". A per-node automatic allow is exactly the kind
+// of thing that must never be reachable by accident.
+func NormalizeExecApproval(value string) string {
+	switch normalized := strings.ToLower(strings.TrimSpace(value)); normalized {
+	case ExecApprovalApprove, ExecApprovalTrusted, ExecApprovalReview:
+		return normalized
+	case "":
+		return ExecApprovalApprove
+	default:
+		logger.Warnf("noderegistry: unknown node exec_approval %q, using %q", value, ExecApprovalApprove)
+		return ExecApprovalApprove
+	}
+}
+
 // NormalizeVisibility validates a node's declared visibility, defaulting to
 // private (design §4.2, decision ⑥).
 //
@@ -135,6 +168,12 @@ type NodeView struct {
 	// Visibility is "private" (default) or "tenant" (design §4.2, decision ⑥).
 	// Normalised on read so a legacy record without it is never empty.
 	Visibility string `json:"visibility,omitempty"`
+	// ExecApproval is this node's remote-execution policy (approve | trusted |
+	// review). Normalised on read, so a record written before the field existed
+	// reads as approve rather than as an empty string a consumer might treat as
+	// "no policy". Set only by SetExecApproval (owner-only route) and config
+	// seeding — never from NodeInput, which is decoded straight from the wire.
+	ExecApproval string `json:"exec_approval,omitempty"`
 }
 
 type Registry struct {
@@ -404,10 +443,11 @@ func (r *Registry) SetRelayStatus(ctx context.Context, id, status string) error 
 	return r.saveLocked()
 }
 
-// Normalized returns the view with visibility defaulted, so callers never see
-// an empty value.
+// Normalized returns the view with visibility and exec-approval defaulted, so
+// callers never see an empty value.
 func (v NodeView) Normalized() NodeView {
 	v.Visibility = NormalizeVisibility(v.Visibility)
+	v.ExecApproval = NormalizeExecApproval(v.ExecApproval)
 	return v
 }
 
@@ -712,6 +752,9 @@ func (r *Registry) viewLocked(node NodeView) NodeView {
 	// Same reasoning as Kind: a record written before ownership existed loads
 	// with an empty visibility, and "private" is the safe reading of that.
 	node.Visibility = NormalizeVisibility(node.Visibility)
+	// Same reasoning again: a node that has never had a policy set must read as
+	// approve, not as "unknown, assume the best".
+	node.ExecApproval = NormalizeExecApproval(node.ExecApproval)
 	node.Capabilities = append([]string{}, node.Capabilities...)
 	node.Metadata = cleanMap(node.Metadata)
 	return node
@@ -869,6 +912,85 @@ func SelfNodeWithVersion(cfg *config.Config, endpoint, godexVersion string) (Nod
 	}, nil
 }
 
+// SetExecApproval stores one node's remote-execution policy (approve | trusted |
+// review).
+//
+// Kept off NodeInput on purpose: NodeInput is decoded straight from a node's own
+// register/heartbeat body, so a field there would let a node declare itself
+// trusted. Only the owner-only control route and config seeding reach this.
+//
+// An unknown value is normalised to approve rather than rejected: the registry
+// must never be left storing something the policy layer would read as "no
+// policy", and approve is the only reading that cannot weaken the gate.
+func (r *Registry) SetExecApproval(ctx context.Context, id, execApproval string) (NodeView, error) {
+	_ = ctx
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return NodeView{}, fmt.Errorf("missing node id")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	node, ok := r.nodes[id]
+	if !ok {
+		return NodeView{}, os.ErrNotExist
+	}
+	node.ExecApproval = NormalizeExecApproval(execApproval)
+	node.UpdatedAt = r.now()
+	r.nodes[id] = node
+	return r.viewLocked(node), r.saveLocked()
+}
+
+// SeedConfiguredExecApprovals applies config-declared exec policies at startup.
+//
+// Only DECLARED (non-empty) values are written: an absent key means "this config
+// says nothing about the node", so a policy the owner chose in the Nodes panel
+// survives a restart. A declared value wins, because the config file is the
+// operator's standing intent for that node.
+func (r *Registry) SeedConfiguredExecApprovals(ctx context.Context, policies map[string]string) error {
+	_ = ctx
+	if len(policies) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	changed := false
+	for id, declared := range policies {
+		id = strings.TrimSpace(id)
+		if id == "" || strings.TrimSpace(declared) == "" {
+			continue
+		}
+		node, ok := r.nodes[id]
+		if !ok {
+			continue
+		}
+		node.ExecApproval = NormalizeExecApproval(declared)
+		r.nodes[id] = node
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return r.saveLocked()
+}
+
+// ConfiguredExecApprovals projects the config-declared per-node exec policies
+// onto the id→policy map SeedConfiguredExecApprovals consumes. Nodes that
+// declare nothing are absent rather than mapped to "approve", so seeding cannot
+// overwrite a panel choice with an unstated default.
+func ConfiguredExecApprovals(items []config.ControlNodeConfig) map[string]string {
+	policies := make(map[string]string, len(items))
+	for _, item := range items {
+		id := strings.TrimSpace(item.ID)
+		declared := strings.TrimSpace(item.ExecApproval)
+		if id == "" || declared == "" {
+			continue
+		}
+		policies[id] = declared
+	}
+	return policies
+}
+
+// ConfiguredNodes projects config-declared nodes onto the register DTO.
 func ConfiguredNodes(items []config.ControlNodeConfig) []NodeInput {
 	nodes := make([]NodeInput, 0, len(items))
 	for _, item := range items {

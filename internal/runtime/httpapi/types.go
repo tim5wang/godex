@@ -566,6 +566,17 @@ type nodeOwnerSetter interface {
 	SetOwnership(ctx context.Context, id, tenantID, ownerUserID, visibility string) (noderegistry.NodeView, error)
 }
 
+// nodeExecApprovalSetter sets one node's remote-execution policy
+// (approve | trusted | review).
+//
+// Optional capability, detected by type assertion for the same reason as
+// nodeOwnerSetter: only the real registry can store it, and adding a method to
+// controlNodeRegistry would force every fake and narrow wrapper to grow one for
+// a feature they do not exercise.
+type nodeExecApprovalSetter interface {
+	SetExecApproval(ctx context.Context, id, execApproval string) (noderegistry.NodeView, error)
+}
+
 // nodeOwnerSetterWithin is the same capability plus the tenant's node allowance
 // (design §7, basic tier), detected alongside nodeOwnerSetter for the same
 // reason: a fake that only cares about ownership should not have to implement a

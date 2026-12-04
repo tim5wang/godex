@@ -251,6 +251,10 @@ func controlNodesFromConfigFile(file ConfigFile) []ControlNodeConfig {
 			GodexHome:    strings.TrimSpace(item.GodexHome),
 			Version:      strings.TrimSpace(item.Version),
 			Capabilities: uniqueNonEmptyStrings(item.Capabilities),
+			// Carried verbatim: the value set is owned by noderegistry (this
+			// package cannot import it without a cycle), which normalises an
+			// unknown value to approve before the policy ever reads it.
+			ExecApproval: strings.TrimSpace(item.ExecApproval),
 		})
 	}
 	return nodes
@@ -538,6 +542,7 @@ func asControlNodeSections(value any) []ControlNodeSection {
 		node.GodexHome = strings.TrimSpace(node.GodexHome)
 		node.Version = strings.TrimSpace(node.Version)
 		node.Capabilities = uniqueNonEmptyStrings(node.Capabilities)
+		node.ExecApproval = strings.TrimSpace(node.ExecApproval)
 		out = append(out, node)
 	}
 	return out

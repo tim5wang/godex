@@ -542,6 +542,7 @@ Skill 的 `SKILL.md` frontmatter 支持：`name`、`description`、`summary`、`
 | `mcp` | `list_mcp_resources`、`read_mcp_resource`（只读文件系统资源）；`list_mcp_tools`、`call_mcp_tool`、`list_mcp_prompts`、`get_mcp_prompt`（stdio / Streamable HTTP MCP client，tools/prompts 面） | bundle（默认关闭） |
 | `packages` | `list_packages`、`install_package`、`remove_package`、`list_prompts`、`list_package_commands`、`list_package_roles` | bundle |
 | `nodes` | `node_list`、`node_get`（只读）、`node_exec`（远程执行，需审批） | bundle（默认关闭） |
+| `ptc` | `ptc`（程序化工具调用：一段 JS 在一次调用里多次调只读工具，见 `docs/ptc-programmatic-tool-calling.md`） | bundle（默认关闭） |
 | `remote_workspace` | `remote_workspace_list`（读取已配置的远程工作区导出） | bundle（需配置 `control.tool_node_id`） |
 | — | `memory`、`skill`、`compress`、`history_search`、`manage_session`、`tool_exchange`、`cron`、`heartbeat` | always active |
 

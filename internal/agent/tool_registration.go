@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/tim5wang/godex/internal/core/config"
+	"github.com/tim5wang/godex/internal/core/ptc"
 	"github.com/tim5wang/godex/internal/platform/tooling"
 	"github.com/tim5wang/godex/internal/platform/workspacefs"
 	"github.com/tim5wang/godex/internal/plugins/taskboard"
@@ -39,6 +40,14 @@ const (
 )
 
 const bundleRemoteWorkspace = "remote_workspace"
+
+// bundlePTC groups the programmatic-tool-calling tool. It is deliberately its
+// own opt-in bundle and is never DefaultActive: PTC adds an interpreter layer
+// between the model and the tools, so a session must opt in explicitly through
+// tool_exchange (or a template that pins the bundle) rather than inheriting it
+// from core_code. See docs/ptc-programmatic-tool-calling.md for the measured
+// benefit boundary that made this opt-in instead of on-by-default.
+const bundlePTC = ptc.Bundle
 
 // bundleNodes groups the node tools: read-only observation (node_list /
 // node_get) plus remote execution (node_exec). None of them are DefaultActive:
@@ -336,6 +345,14 @@ func (a *Agent) registerToolsWith(handler *tools.ToolHandler) {
 	})
 
 	a.registerToolTo(handler, tools.NewMemoryTool(a.memoryToolWriter()), tools.ToolMeta{AlwaysActive: true})
+	// PTC is opt-in: registered unconditionally so the bundle stays discoverable
+	// through tool_exchange, but not active until the session enables it. Nested
+	// script calls go through this same handler, so they inherit the active-tool
+	// check and the permission interceptor chain.
+	a.registerToolTo(handler, ptc.NewTool(handler), tools.ToolMeta{
+		Bundle:  bundlePTC,
+		Summary: "programmatic tool calling: one read-only script folds several tool round-trips into one call",
+	})
 	if a.notesMgr != nil {
 		// Not AlwaysActive and not DefaultActive: the notes bundle is opt-in, so a
 		// session only gains note access through tool_exchange or a template.

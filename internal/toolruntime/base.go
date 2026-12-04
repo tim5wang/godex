@@ -432,10 +432,27 @@ func (h *ToolHandler) PrepareReadOnlyResult(ctx context.Context, name string, ar
 	return h.prepareResult(ctx, name, args, true)
 }
 
+// PrepareProgramReadOnlyResult prepares a call made from inside a
+// programmatic-tool-calling script.
+//
+// It applies the same production chain as a normal call plus two host
+// declarations the script cannot influence: the tool must be declared safe for
+// parallel reads (ParallelReadOnly) AND declared program eligible
+// (CallEligibility). This is the only reuse point for PTC; the sandbox never
+// re-implements a tool and cannot bypass schema validation, the active-tool
+// check, or the permission interceptor chain.
+func (h *ToolHandler) PrepareProgramReadOnlyResult(ctx context.Context, name string, args map[string]interface{}) (func(context.Context) (ToolResult, error), error) {
+	return h.prepareProgramResult(ctx, name, args, true, true)
+}
+
 func (h *ToolHandler) prepareResult(ctx context.Context, name string, args map[string]interface{}, requireReadOnly bool) (func(context.Context) (ToolResult, error), error) {
+	return h.prepareProgramResult(ctx, name, args, requireReadOnly, false)
+}
+
+func (h *ToolHandler) prepareProgramResult(ctx context.Context, name string, args map[string]interface{}, requireReadOnly bool, requireProgram bool) (func(context.Context) (ToolResult, error), error) {
 	if scope := h.taskCapabilities(ctx); scope != nil {
 		if tool := scope.tool(name); tool != nil {
-			return h.prepareTaskResult(ctx, scope, tool, args, requireReadOnly)
+			return h.prepareTaskResult(ctx, scope, tool, args, requireReadOnly, requireProgram)
 		}
 		if scope.registered != nil {
 			return nil, ErrToolNotFound{Name: name}
@@ -461,6 +478,10 @@ func (h *ToolHandler) prepareResult(ctx context.Context, name string, args map[s
 		h.mu.RUnlock()
 		return nil, fmt.Errorf("tool %q is not declared safe for parallel reads", name)
 	}
+	if err := checkCallEligibility(tool.Spec(), requireProgram); err != nil {
+		h.mu.RUnlock()
+		return nil, err
+	}
 	before := append([]BeforeInterceptor{}, h.before...)
 	after := append([]AfterInterceptor{}, h.after...)
 	h.mu.RUnlock()
@@ -477,6 +498,23 @@ func prepareRegisteredTool(ctx context.Context, tool Tool, args map[string]any, 
 		return nil, err
 	}
 	return prepareToolRuntimeResult(ctx, tool, args, before, after)
+}
+
+// checkCallEligibility enforces the host's per-tool call eligibility in both
+// directions: a program-only tool cannot be invoked directly by the model, and
+// a direct-only tool cannot be invoked from a PTC script. Neither direction can
+// be widened by model input.
+func checkCallEligibility(spec ToolSpec, fromProgram bool) error {
+	if fromProgram {
+		if !spec.CallEligibility.AllowsProgram() {
+			return fmt.Errorf("tool %q is not declared callable from a program", spec.Name)
+		}
+		return nil
+	}
+	if !spec.CallEligibility.AllowsDirect() {
+		return fmt.Errorf("tool %q is program-only and cannot be called directly", spec.Name)
+	}
+	return nil
 }
 
 func (h *ToolHandler) TaskCapabilitySchemas(ctx context.Context) []protocol.ToolSchema {
@@ -717,6 +755,33 @@ func (h *ToolHandler) ActiveToolNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// ProgramEligible reports whether the host has declared name as callable from a
+// programmatic-tool-calling script: the tool is registered, declared safe for
+// parallel reads, and declared program-eligible.
+//
+// It deliberately ignores activation state. The `ptc` tool is registered before
+// the session's default tools are activated, so an activation-sensitive answer
+// would make its model-facing description claim "no tools are available" at the
+// moment the description is built. Activation is enforced at call time anyway: an
+// inactive tool is refused with ErrToolInactive, which the script receives as an
+// ordinary {ok:false, error} value.
+//
+// The authoritative check remains PrepareProgramReadOnlyResult under the lookup
+// lock; this is a description/presentation hint, not a permission.
+func (h *ToolHandler) ProgramEligible(name string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	tool, ok := h.tools[name]
+	if !ok {
+		return false
+	}
+	if _, draining := h.draining[name]; draining {
+		return false
+	}
+	spec := tool.Spec()
+	return spec.ParallelReadOnly && spec.CallEligibility.AllowsProgram()
 }
 
 // AddBeforeInterceptors appends ordered before-interceptors to the handler runtime.
@@ -961,7 +1026,14 @@ func (h *ToolHandler) activeNamesLocked() []string {
 func (h *ToolHandler) schemasFromNames(selected []string) []protocol.ToolSchema {
 	schemas := make([]protocol.ToolSchema, 0, len(selected))
 	for _, name := range selected {
-		schemas = append(schemas, h.tools[name].Spec().ToolSchema())
+		spec := h.tools[name].Spec()
+		// Program-only tools are hidden from the model-facing tool list: the
+		// declaration says the model must not call them directly, so
+		// advertising a schema would invite a call that is refused.
+		if !spec.CallEligibility.AllowsDirect() {
+			continue
+		}
+		schemas = append(schemas, spec.ToolSchema())
 	}
 	return schemas
 }

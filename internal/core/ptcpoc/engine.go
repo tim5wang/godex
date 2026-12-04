@@ -1,22 +1,42 @@
-// Package ptcpoc is a measurement-only prototype of programmatic tool calling
-// (PTC) for GoDex: the model writes one short script, the script invokes
-// existing tools N times inside a process-local sandbox, and the host returns
-// one aggregated result instead of N model round-trips.
+// Package ptcpoc is the programmatic tool calling (PTC) engine for GoDex: the
+// model writes one short script, the script invokes existing tools N times
+// inside a process-local sandbox, and the host returns one aggregated result
+// instead of N model round-trips.
 //
-// Design constraints (deliberate, see docs/plans/ptc-poc-2026-12-03.md):
-//   - It reuses the production tool path verbatim: every script call goes
-//     through toolruntime.ToolHandler.Handle, so schema validation, active-tool
-//     gating, permission interceptors and the real tool body all apply. The
-//     prototype never re-implements a tool.
-//   - Only host-declared read-only tools are callable. The allowlist is a second
-//     gate on top of ToolSpec.ParallelReadOnly, so a name mistake here cannot
-//     turn the sandbox into a write path.
+// The directory name is historical: it started as a measurement-only prototype
+// (docs/plans/ptc-poc-2026-12-03.md, commit a4dce831) whose measured conclusion
+// was that general PTC is not worth the cost — read-only chains are only 2.11%
+// of all round-trips. That measurement is preserved unchanged. Production
+// wiring now exists anyway, by explicit user decision, and the honest benefit
+// boundary is documented in docs/ptc-programmatic-tool-calling.md. This package
+// is the engine; internal/core/ptc holds the opt-in `ptc` tool that exposes it.
+//
+// Semantics follow OpenAI's programmatic tool calling guide:
+//   - Every run gets a fresh, isolated interpreter. Nothing survives between
+//     runs: no globals, no module cache, no host state.
+//   - The script has no network, no filesystem, no subprocess, no package
+//     installation, and no Node.js APIs. Its only channel to the outside world
+//     is the tool functions the host exposes plus text(...) for output.
+//   - Only host-declared read-only tools are callable, and only when the host
+//     also declares them program-eligible. Both declarations are host-side, so
+//     nothing the model writes can widen the surface.
 //   - Tool errors are values, not exceptions: a missing file returns
 //     {ok:false, error:...} and the script decides what to do. Only budget and
 //     timeout violations abort the script, because those must be visible.
 //   - All output is bounded: per call, per run, and for the final returned value.
 //
-// Nothing in production registers this package; it is only reachable from tests.
+// Design constraints carried over from the prototype:
+//   - It reuses the production tool path verbatim: every script call goes
+//     through toolruntime.ToolHandler, so schema validation, active-tool
+//     gating, permission interceptors and the real tool body all apply. The
+//     engine never re-implements a tool and never bypasses the interceptor
+//     chain.
+//   - The static allowlist is a second gate on top of the host declarations, so
+//     a name mistake here cannot turn the sandbox into a write path.
+//
+// Difference from OpenAI that the model must know about: the sandbox is
+// synchronous (no top-level await, no event loop). Host tool calls are blocking,
+// so `await` buys nothing; use `return` or text(...) to produce output.
 package ptcpoc
 
 import (
@@ -41,15 +61,32 @@ type Invoker interface {
 // readOnlyPreparer is implemented by *toolruntime.ToolHandler and is the only
 // correct reuse point for the read-only gate: PrepareReadOnlyResult re-checks
 // the host declaration (ToolSpec.ParallelReadOnly) under the lookup lock and
-// rejects anything not declared safe for parallel reads. Using it means the POC
-// does not duplicate, and cannot drift from, the production declaration.
+// rejects anything not declared safe for parallel reads. Using it means the
+// engine does not duplicate, and cannot drift from, the production declaration.
 type readOnlyPreparer interface {
 	PrepareReadOnlyResult(ctx context.Context, name string, args map[string]interface{}) (func(context.Context) (toolruntime.ToolResult, error), error)
 }
 
-// ReadOnlyTools is the POC allowlist. It is intentionally a static set: PTC's
+// programReadOnlyPreparer is the production path: it enforces the read-only
+// declaration AND the per-tool program eligibility declaration in one place.
+// A host that implements it always wins over the plain readOnlyPreparer.
+type programReadOnlyPreparer interface {
+	PrepareProgramReadOnlyResult(ctx context.Context, name string, args map[string]interface{}) (func(context.Context) (toolruntime.ToolResult, error), error)
+}
+
+// ReadOnlyTools is the engine allowlist. It is intentionally a static set: PTC's
 // only measured upside lives in read-only exploration, and a static list cannot
-// be widened by anything the model writes.
+// be widened by anything the model writes. Membership here is necessary but not
+// sufficient — the host must also declare the tool ParallelReadOnly and
+// program-eligible.
+//
+// No write tool may ever be added. A name present here but not declared by the
+// host is exposed as a function that returns an {ok:false, error} value when
+// called, never as an abort: that keeps the prototype's measured behavior
+// (glob is the live example — allowlisted, but with no ParallelReadOnly
+// declaration, so its 3 replayed calls returned refusal values rather than
+// killing the script) and it keeps a mis-declaration visible to the script
+// instead of turning it into an undefined-function TypeError.
 var ReadOnlyTools = map[string]struct{}{
 	"read_file": {},
 	"grep":      {},
@@ -66,6 +103,10 @@ const (
 	DefaultMaxResultBytes = 96 << 10  // 96 KiB for the value handed back to the model
 	DefaultTimeout        = 30 * time.Second
 	DefaultCallTimeout    = 15 * time.Second
+
+	// maxEmits bounds how many times a script may call text(...). A summary
+	// emitter is for conclusions, not for streaming partial state.
+	maxEmits = 32
 )
 
 // RunOptions bounds one script execution. Zero values fall back to defaults.
@@ -111,20 +152,25 @@ type CallLog struct {
 	Error      string `json:"error,omitempty"`
 }
 
-// RunResult is what the model would receive for the whole script, in place of
-// the N tool results it would otherwise receive across N round-trips.
+// RunResult is what the model receives for the whole script, in place of the N
+// tool results it would otherwise receive across N round-trips.
 type RunResult struct {
-	OK              bool      `json:"ok"`
+	OK bool `json:"ok"`
+	// Result is the script's return value, or the joined text(...) output when
+	// the script emitted text.
 	Result          any       `json:"result,omitempty"`
 	ResultBytes     int       `json:"result_bytes"`
 	ResultTruncated bool      `json:"result_truncated,omitempty"`
 	Calls           []CallLog `json:"calls,omitempty"`
 	CallsTotal      int       `json:"calls_total"`
 	CallsFailed     int       `json:"calls_failed"`
-	OutputBytes     int       `json:"output_bytes"`
-	Logs            []string  `json:"logs,omitempty"`
-	DurationMS      int64     `json:"duration_ms"`
-	Error           string    `json:"error,omitempty"`
+	// Emitted is the number of text(...) calls the script made. When it is
+	// non-zero, Result is the emitted summary and the return value is ignored.
+	Emitted     int      `json:"emitted,omitempty"`
+	OutputBytes int      `json:"output_bytes"`
+	Logs        []string `json:"logs,omitempty"`
+	DurationMS  int64    `json:"duration_ms"`
+	Error       string   `json:"error,omitempty"`
 }
 
 // Engine executes PTC scripts against a tool invoker.
@@ -157,6 +203,7 @@ func (e *Engine) Run(ctx context.Context, script string) (RunResult, error) {
 	var (
 		callLog  []CallLog
 		logs     []string
+		emitted  []string
 		totalOut int
 		failures int
 		abortErr error
@@ -181,6 +228,22 @@ func (e *Engine) Run(ctx context.Context, script string) (RunResult, error) {
 		panic(vm.ToValue(msg))
 	}
 
+	// text is the PTC output emitter, matching OpenAI's text(...) emitter: the
+	// program decides how much of its intermediate work the model ever sees.
+	// Each call contributes one line; the joined output replaces the return
+	// value, so a script can explore broadly and hand back only a summary.
+	// Emitting more than maxEmits times is a script bug, not a data condition.
+	_ = vm.Set("text", func(call goja.FunctionCall) goja.Value {
+		if abortErr != nil {
+			return goja.Undefined()
+		}
+		if len(emitted) >= maxEmits {
+			return abort(fmt.Sprintf("emit budget exceeded (max %d text() calls)", maxEmits))
+		}
+		emitted = append(emitted, joinArgs(call.Arguments))
+		return goja.Undefined()
+	})
+
 	invoke := func(tool string, call goja.FunctionCall) goja.Value {
 		if abortErr != nil {
 			return goja.Undefined()
@@ -195,7 +258,7 @@ func (e *Engine) Run(ctx context.Context, script string) (RunResult, error) {
 		entry := CallLog{Index: len(callLog) + 1, Tool: tool}
 		startedCall := time.Now()
 		callCtx, cancelCall := context.WithTimeout(runCtx, e.opts.CallTimeout)
-		text, callErr := e.callTool(callCtx, tool, args)
+		output, callErr := e.callTool(callCtx, tool, args)
 		cancelCall()
 		entry.DurationMS = time.Since(startedCall).Milliseconds()
 
@@ -218,16 +281,16 @@ func (e *Engine) Run(ctx context.Context, script string) (RunResult, error) {
 		if budget < limit {
 			limit = budget
 		}
-		text, truncated := clampString(text, limit)
+		output, truncated := clampString(output, limit)
 		entry.OK = true
-		entry.Bytes = len(text)
+		entry.Bytes = len(output)
 		entry.Truncated = truncated
-		totalOut += len(text)
+		totalOut += len(output)
 		callLog = append(callLog, entry)
 		return vm.ToValue(map[string]any{
 			"ok":        true,
 			"tool":      tool,
-			"output":    text,
+			"output":    output,
 			"bytes":     entry.Bytes,
 			"truncated": truncated,
 		})
@@ -282,6 +345,7 @@ func (e *Engine) Run(ctx context.Context, script string) (RunResult, error) {
 	out.Calls = callLog
 	out.CallsTotal = len(callLog)
 	out.CallsFailed = failures
+	out.Emitted = len(emitted)
 	out.OutputBytes = totalOut
 	out.Logs = logs
 
@@ -289,9 +353,18 @@ func (e *Engine) Run(ctx context.Context, script string) (RunResult, error) {
 		out.Error = scriptErr.Error()
 		return out, nil
 	}
-	if scriptVal != nil && !goja.IsUndefined(scriptVal) && !goja.IsNull(scriptVal) {
-		exported := scriptVal.Export()
-		clamped, size, truncated := clampResult(exported, e.opts.MaxResultBytes)
+
+	// An emitted summary wins over the return value: a script that called
+	// text(...) deliberately chose what the model should see. A script that
+	// only returned a value keeps the return-value behavior.
+	var value any
+	if len(emitted) > 0 {
+		value = strings.Join(emitted, "\n")
+	} else if scriptVal != nil && !goja.IsUndefined(scriptVal) && !goja.IsNull(scriptVal) {
+		value = scriptVal.Export()
+	}
+	if value != nil {
+		clamped, size, truncated := clampResult(value, e.opts.MaxResultBytes)
 		out.Result = clamped
 		out.ResultBytes = size
 		out.ResultTruncated = truncated
@@ -300,9 +373,9 @@ func (e *Engine) Run(ctx context.Context, script string) (RunResult, error) {
 	return out, nil
 }
 
-// checkAllowed enforces the static allowlist. The host declaration is enforced
-// separately, by callTool going through PrepareReadOnlyResult whenever the
-// invoker supports it.
+// checkAllowed enforces the static allowlist. The host declarations (read-only
+// and program eligibility) are enforced separately, by callTool going through
+// PrepareProgramReadOnlyResult whenever the invoker supports it.
 func (e *Engine) checkAllowed(name string) error {
 	if _, ok := ReadOnlyTools[name]; !ok {
 		return fmt.Errorf("tool %q is not allowed in this sandbox (read-only: %s)", name, strings.Join(allowlistNames(), ", "))
@@ -314,9 +387,24 @@ func (e *Engine) checkAllowed(name string) error {
 //
 // With a *toolruntime.ToolHandler this runs the full production chain: active
 // registration check, input schema validation, permission interceptors, the real
-// tool body, plus the host read-only declaration check. The Invoker fallback
-// exists only so tests and future hosts can supply a narrower double.
+// tool body, plus the host read-only and program-eligibility declaration checks.
+// The Invoker fallback exists only so tests and future hosts can supply a
+// narrower double.
 func (e *Engine) callTool(ctx context.Context, name string, args map[string]interface{}) (string, error) {
+	if p, ok := e.inv.(programReadOnlyPreparer); ok {
+		body, err := p.PrepareProgramReadOnlyResult(ctx, name, args)
+		if err != nil {
+			return "", err
+		}
+		if body == nil {
+			return "", fmt.Errorf("tool %q produced no execution body", name)
+		}
+		res, err := body(ctx)
+		if err != nil {
+			return "", err
+		}
+		return res.OutputString()
+	}
 	if p, ok := e.inv.(readOnlyPreparer); ok {
 		body, err := p.PrepareReadOnlyResult(ctx, name, args)
 		if err != nil {

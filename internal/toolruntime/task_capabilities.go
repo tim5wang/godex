@@ -245,7 +245,7 @@ func (h *ToolHandler) RestrictsToTaskCapabilities(ctx context.Context) bool {
 	return scope != nil && scope.registered != nil
 }
 
-func (h *ToolHandler) prepareTaskResult(ctx context.Context, scope *TaskCapabilities, tool Tool, args map[string]any, requireReadOnly bool) (func(context.Context) (ToolResult, error), error) {
+func (h *ToolHandler) prepareTaskResult(ctx context.Context, scope *TaskCapabilities, tool Tool, args map[string]any, requireReadOnly bool, requireProgram bool) (func(context.Context) (ToolResult, error), error) {
 	name := tool.Name()
 	h.mu.RLock()
 	collision := h.tools[name] != nil && scope.registered[name] == 0
@@ -257,6 +257,9 @@ func (h *ToolHandler) prepareTaskResult(ctx context.Context, scope *TaskCapabili
 	}
 	if requireReadOnly && !tool.Spec().ParallelReadOnly {
 		return nil, fmt.Errorf("tool %q is not declared safe for parallel reads", name)
+	}
+	if err := checkCallEligibility(tool.Spec(), requireProgram); err != nil {
+		return nil, err
 	}
 	generation, _, err := scope.acquire(ctx, name, 0, false)
 	if err != nil {

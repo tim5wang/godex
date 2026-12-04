@@ -289,6 +289,11 @@ func bundleAliases(name string) []string {
 			"节点", "机器", "远程机器", "主机", "远程主机", "节点列表", "在线节点", "设备",
 			"node", "nodes", "host", "hosts", "machine", "machines", "remote host", "registered node",
 		}
+	case "ptc":
+		return []string{
+			"程序化工具调用", "脚本调用工具", "一次调用多次查询", "折叠往返", "批量只读",
+			"programmatic tool calling", "ptc", "program", "script tools", "fold round trips",
+		}
 	case "remote_workspace":
 		return []string{
 			"远程工作区", "远程目录", "远程文件", "共享目录", "导出目录", "回执",

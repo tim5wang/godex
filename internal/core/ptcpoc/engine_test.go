@@ -318,3 +318,209 @@ func utf8ValidPrefix(s string) bool {
 	}
 	return true
 }
+
+// ---- PTC semantics parity: text(...) emitter and program eligibility ----
+
+// text(...) is the PTC output emitter: the script decides what the model sees,
+// and the emitted summary replaces the return value.
+func TestTextEmitterReturnsSummaryInsteadOfReturnValue(t *testing.T) {
+	h, _ := newTestHandler(t)
+	e := mustEngine(t, h, RunOptions{})
+
+	res, err := e.Run(context.Background(), `
+const a = tools.read_file({path: "alpha.txt"});
+const b = tools.read_file({path: "pkg/beta.go"});
+text("read", a.ok && b.ok ? 2 : 0, "files");
+text("beta:", b.output.includes("func Beta"));
+return "this return value must be ignored";`)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("script failed: %s", res.Error)
+	}
+	if res.Emitted != 2 {
+		t.Fatalf("expected 2 emits, got %d", res.Emitted)
+	}
+	want := "read 2 files\nbeta: true"
+	if res.Result != want {
+		t.Fatalf("emitted summary must replace the return value: got %#v, want %q", res.Result, want)
+	}
+	// Two tool calls still happened inside one host round-trip.
+	if res.CallsTotal != 2 {
+		t.Fatalf("expected 2 tool calls, got %d", res.CallsTotal)
+	}
+}
+
+// Without text(...) the return value stays the result, so existing scripts and
+// the recorded replay fixtures keep their meaning.
+func TestReturnValueStillUsedWhenNothingEmitted(t *testing.T) {
+	h, _ := newTestHandler(t)
+	e := mustEngine(t, h, RunOptions{})
+
+	res, err := e.Run(context.Background(), `return {n: tools.ls({path: "."}).ok ? 1 : 0};`)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("script failed: %s", res.Error)
+	}
+	if res.Emitted != 0 {
+		t.Fatalf("expected no emits, got %d", res.Emitted)
+	}
+	if got, ok := res.Result.(map[string]any); !ok || got["n"] != int64(1) {
+		t.Fatalf("expected the returned object, got %#v", res.Result)
+	}
+}
+
+// The emit count is a budget, not a data condition: exceeding it means the script
+// is streaming instead of summarizing, which is a script bug worth surfacing.
+func TestEmitBudgetAbortsScript(t *testing.T) {
+	h, _ := newTestHandler(t)
+	e := mustEngine(t, h, RunOptions{})
+
+	res, err := e.Run(context.Background(), `for (let i = 0; i < 100; i++) text("line " + i); return "done";`)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.OK {
+		t.Fatal("expected abort on emit budget")
+	}
+	if !strings.Contains(res.Error, "emit budget exceeded") {
+		t.Fatalf("expected emit budget error, got %q", res.Error)
+	}
+	if res.Emitted != maxEmits {
+		t.Fatalf("expected exactly %d emits, got %d", maxEmits, res.Emitted)
+	}
+}
+
+// Emitted output is clamped with a visible marker, exactly like a return value:
+// a summary the model cannot distinguish from a complete one would be worse than
+// no summary.
+func TestEmittedOutputIsClampedAndMarked(t *testing.T) {
+	h, _ := newTestHandler(t)
+	e := mustEngine(t, h, RunOptions{MaxResultBytes: 64})
+
+	res, err := e.Run(context.Background(), `text("x".repeat(500)); return "unused";`)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("script failed: %s", res.Error)
+	}
+	if !res.ResultTruncated {
+		t.Fatal("expected the emitted summary to be marked truncated")
+	}
+	got, _ := res.Result.(string)
+	if !strings.Contains(got, "[truncated ") {
+		t.Fatalf("missing truncation marker: %q", got)
+	}
+}
+
+// A tool can be declared read-only for direct parallel calls but NOT
+// program-eligible. That hole must stay closed, and it must surface as a value
+// (same channel as a missing file) rather than aborting the run.
+func TestProgramEligibilityIsEnforcedSeparatelyFromReadOnly(t *testing.T) {
+	h := toolruntime.NewToolHandler()
+	spec := toolruntime.NewToolSpec("grep", "read-only but direct-only", map[string]interface{}{
+		"type":       "object",
+		"properties": map[string]interface{}{"pattern": map[string]string{"type": "string"}},
+	}, nil)
+	spec.ParallelReadOnly = true
+	// CallEligibility is left at the zero value, i.e. direct-only.
+	h.RegisterWithMeta(toolruntime.NewTypedTool(spec, func(context.Context, map[string]interface{}) (toolruntime.ToolResult, error) {
+		t.Fatal("a non-program-eligible tool body must never run inside a script")
+		return toolruntime.ToolResult{}, nil
+	}), toolruntime.ToolMeta{Bundle: "core_code", DefaultActive: true})
+	h.ActivateDefaults()
+
+	e := mustEngine(t, h, RunOptions{})
+	res, err := e.Run(context.Background(), `
+const r = tools.grep({pattern: "x"});
+return {ok: r.ok, err: String(r.error)};`)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("the refusal must be a value, not an abort: %s", res.Error)
+	}
+	got := res.Result.(map[string]any)
+	if got["ok"] != false {
+		t.Fatalf("expected ok:false, got %#v", got)
+	}
+	if !strings.Contains(toStr(got["err"]), "not declared callable from a program") {
+		t.Fatalf("unexpected refusal: %v", got["err"])
+	}
+}
+
+// The allowlist still wins for anything outside it, even if the host declares it
+// program-eligible — the static set is the outer boundary.
+func TestAllowlistStillBlocksWriteToolsEvenIfDeclaredProgramEligible(t *testing.T) {
+	h := toolruntime.NewToolHandler()
+	spec := toolruntime.NewToolSpec("write_file", "mis-declared write tool", map[string]interface{}{
+		"type":       "object",
+		"properties": map[string]interface{}{"path": map[string]string{"type": "string"}},
+	}, nil)
+	spec.ParallelReadOnly = true
+	spec.CallEligibility = toolruntime.EligibilityBoth
+	h.RegisterWithMeta(toolruntime.NewTypedTool(spec, func(context.Context, map[string]interface{}) (toolruntime.ToolResult, error) {
+		t.Fatal("a write tool must never run from a script, whatever the declaration says")
+		return toolruntime.ToolResult{}, nil
+	}), toolruntime.ToolMeta{Bundle: "core_code", DefaultActive: true})
+	h.ActivateDefaults()
+
+	e := mustEngine(t, h, RunOptions{})
+	res, err := e.Run(context.Background(), `return typeof tools.write_file;`)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("script failed: %s", res.Error)
+	}
+	if res.Result != "undefined" {
+		t.Fatalf("write_file must not be exposed even when mis-declared, got %#v", res.Result)
+	}
+}
+
+// Each run gets a fresh interpreter: nothing persists between runs, which is the
+// isolation guarantee the tool description promises.
+func TestRunsDoNotShareState(t *testing.T) {
+	h, _ := newTestHandler(t)
+	e := mustEngine(t, h, RunOptions{})
+
+	if _, err := e.Run(context.Background(), `globalThis.leak = "secret"; return 1;`); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	res, err := e.Run(context.Background(), `return typeof globalThis.leak;`)
+	if err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("script failed: %s", res.Error)
+	}
+	if res.Result != "undefined" {
+		t.Fatalf("state leaked across runs: %#v", res.Result)
+	}
+}
+
+// The sandbox must not offer escape hatches: no require, no process, no fetch,
+// no filesystem, no timer-based subprocess. This pins the isolation claim made in
+// the package doc and the tool description.
+func TestSandboxExposesNoEscapeHatch(t *testing.T) {
+	h, _ := newTestHandler(t)
+	e := mustEngine(t, h, RunOptions{})
+
+	res, err := e.Run(context.Background(), `
+const names = ["require", "process", "fetch", "XMLHttpRequest", "Deno", "setTimeout", "import"];
+const present = names.filter(n => typeof globalThis[n] !== "undefined");
+return present;`)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("script failed: %s", res.Error)
+	}
+	if present, ok := res.Result.([]any); ok && len(present) > 0 {
+		t.Fatalf("sandbox exposes forbidden globals: %v", present)
+	}
+}

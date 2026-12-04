@@ -13,7 +13,7 @@ import "sort"
 //   - agent tool registration (core_code, planning, background, task_board,
 //     team, subagent, mcp, web, browser, desktop, delivery, packages,
 //     external_agents, lsp, notes, remote_workspace, nodes, work_context,
-//     work_architecture)
+//     work_architecture, ptc)
 //   - virtual capability bundle expanded by role/subagent policy (writing)
 //   - dynamic components: pluginrt native and WASM packages (plugin, wasm) and
 //     the task board plugin (taskboard)
@@ -36,6 +36,7 @@ var DeclaredBundles = []string{
 	"packages",
 	"planning",
 	"plugin",
+	"ptc",
 	"remote_workspace",
 	"subagent",
 	"task_board",

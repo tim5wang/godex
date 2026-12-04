@@ -12,6 +12,49 @@ import (
 	"github.com/tim5wang/godex/internal/platform/tooling"
 )
 
+// ToolCallEligibility declares who is allowed to invoke a tool: the model
+// directly, a programmatic-tool-calling script, or both.
+//
+// It mirrors the OpenAI programmatic-tool-calling model, where each tool's
+// eligibility is decided by the application, not inferred from the tool name or
+// from anything the model writes. Direct is the default so that adding the
+// program channel can never silently widen a tool's surface.
+//
+type ToolCallEligibility string
+
+const (
+	// EligibilityDirect is the default: the tool is advertised to, and callable
+	// by, the model as a normal tool call.
+	EligibilityDirect ToolCallEligibility = "direct"
+	// EligibilityProgram hides the tool from the direct model-facing schema and
+	// only allows invoking it from inside a PTC script.
+	EligibilityProgram ToolCallEligibility = "program"
+	// EligibilityBoth allows both channels.
+	EligibilityBoth ToolCallEligibility = "both"
+)
+
+// normalized maps the empty value (and any typo) to the safe default.
+func (e ToolCallEligibility) normalized() ToolCallEligibility {
+	switch e {
+	case EligibilityProgram, EligibilityBoth:
+		return e
+	default:
+		return EligibilityDirect
+	}
+}
+
+// AllowsDirect reports whether the model may call the tool as a normal tool.
+func (e ToolCallEligibility) AllowsDirect() bool {
+	n := e.normalized()
+	return n == EligibilityDirect || n == EligibilityBoth
+}
+
+// AllowsProgram reports whether a PTC script may call the tool.
+func (e ToolCallEligibility) AllowsProgram() bool {
+	n := e.normalized()
+	return n == EligibilityProgram || n == EligibilityBoth
+}
+
 // ToolSpec describes one tool's public declaration and normalization rules.
 type ToolSpec struct {
 	Name        string                 `json:"name"`
@@ -21,6 +64,10 @@ type ToolSpec struct {
 	// ParallelReadOnly is a host declaration, never inferred from a tool name
 	// or model input. Unknown/dynamic tools remain sequential by default.
 	ParallelReadOnly bool `json:"-"`
+	// CallEligibility is a host declaration of who may invoke the tool. The zero
+	// value means EligibilityDirect. A program-eligible tool is only reachable
+	// from a PTC script and still has to pass ParallelReadOnly there.
+	CallEligibility ToolCallEligibility `json:"call_eligibility,omitempty"`
 }
 
 // ToolCall is the normalized input envelope passed through the tool runtime.
@@ -78,12 +125,17 @@ func NewTypedTool[T any](spec ToolSpec, run func(context.Context, T) (ToolResult
 
 // SpecFromDefinition converts a tooling definition into a runtime spec.
 func SpecFromDefinition(def tooling.Definition, aliases map[string]string) ToolSpec {
+	eligibility := EligibilityDirect
+	if def.ProgramCallable {
+		eligibility = EligibilityBoth
+	}
 	return ToolSpec{
 		Name:             def.Name,
 		Description:      def.Description,
 		InputSchema:      cloneStringAnyMap(def.InputSchema),
 		Aliases:          cloneStringStringMap(aliases),
 		ParallelReadOnly: def.ParallelReadOnly,
+		CallEligibility:  eligibility,
 	}
 }
 
@@ -128,6 +180,7 @@ func (t *typedTool[T]) Spec() ToolSpec {
 		InputSchema:      cloneStringAnyMap(t.spec.InputSchema),
 		Aliases:          cloneStringStringMap(t.spec.Aliases),
 		ParallelReadOnly: t.spec.ParallelReadOnly,
+		CallEligibility:  t.spec.CallEligibility,
 	}
 }
 
@@ -278,6 +331,7 @@ func normalizeToolSpec(spec ToolSpec) ToolSpec {
 	spec.Description = strings.TrimSpace(spec.Description)
 	spec.InputSchema = cloneStringAnyMap(spec.InputSchema)
 	spec.Aliases = cloneStringStringMap(spec.Aliases)
+	spec.CallEligibility = spec.CallEligibility.normalized()
 	return spec
 }
 

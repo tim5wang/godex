@@ -10,6 +10,11 @@ type Definition struct {
 	Description      string
 	InputSchema      map[string]interface{}
 	ParallelReadOnly bool
+	// ProgramCallable marks a definition that is also reachable from a
+	// programmatic-tool-calling script (OpenAI PTC "both" eligibility). It
+	// never widens the write surface: a program call must still pass the
+	// ParallelReadOnly gate in the tool runtime.
+	ProgramCallable bool
 }
 
 func (d Definition) Schema() map[string]interface{} {
@@ -53,6 +58,7 @@ func BashDefinition() Definition {
 func ReadFileDefinition() Definition {
 	return Definition{
 		ParallelReadOnly: true,
+		ProgramCallable:  true,
 		Name:             "read_file",
 		Description:      "Read UTF-8 text file contents from a workspace-relative path, or from an exact read-only attachment path supplied in the current conversation. Returns content with line numbers. Source code files are returned in full; other files default to 2000 lines. Do not use for binary files such as PDFs, images, media, or archives — use attach_file instead.",
 		InputSchema: map[string]interface{}{
@@ -156,6 +162,7 @@ type FileEdit struct {
 func GrepDefinition() Definition {
 	return Definition{
 		ParallelReadOnly: true,
+		ProgramCallable:  true,
 		Name:             "grep",
 		Description:      "Search file contents using a regex pattern. Scope path to the relevant directory. Use next_offset to page through the same query and read_file offset/limit for matched lines. Broad searches skip generated directories (target, temp, dist, build, coverage); set include_generated or target such a path explicitly when needed.",
 		InputSchema: map[string]interface{}{
@@ -204,6 +211,7 @@ func GrepDefinition() Definition {
 func FindDefinition() Definition {
 	return Definition{
 		ParallelReadOnly: true,
+		ProgramCallable:  true,
 		Name:             "find",
 		Description:      "Find files matching a glob pattern. Searches recursively through directories. Supports patterns like '*.go', '**/*_test.go', 'cmd/**/main.go'.",
 		InputSchema: map[string]interface{}{
@@ -234,6 +242,7 @@ func FindDefinition() Definition {
 func LsDefinition() Definition {
 	return Definition{
 		ParallelReadOnly: true,
+		ProgramCallable:  true,
 		Name:             "ls",
 		Description:      "List the contents of a directory. Returns file names, types (file/directory), and sizes.",
 		InputSchema: map[string]interface{}{

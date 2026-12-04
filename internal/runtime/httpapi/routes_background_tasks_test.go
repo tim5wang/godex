@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,16 @@ func newBackgroundTaskTestServer(t *testing.T, cfgOwner memory.Owner) (*backend.
 	cfg := newTestConfig(t)
 	shared := agent.NewSharedDependencies(cfg)
 	service := backend.NewService(cfg, shared, nil)
+	// The service owns writers that outlive the last assertion: a lazily opened
+	// SQLite store under cfg.StateDir plus per-session goroutines flushing
+	// checkpoints. Leaving either running races t.TempDir's RemoveAll, which fails
+	// as "directory not empty" — naming the directory rather than the cause, and
+	// appearing to blame whichever test finished last. Same drain the rest of the
+	// package uses.
+	t.Cleanup(func() {
+		_ = service.CancelIdleSessions(context.Background())
+		_ = service.CloseWorkContexts()
+	})
 	owner := cfgOwner
 	mux := http.NewServeMux()
 	registerWorkflowRoutes(mux, service, func(next http.Handler) http.Handler {
@@ -242,6 +253,10 @@ func TestBackgroundTasksFailClosedWithoutPrincipal(t *testing.T) {
 	cfg := newTestConfig(t)
 	shared := agent.NewSharedDependencies(cfg)
 	service := backend.NewService(cfg, shared, nil)
+	t.Cleanup(func() {
+		_ = service.CancelIdleSessions(context.Background())
+		_ = service.CloseWorkContexts()
+	})
 	owner := memory.Owner{TenantID: "tenant", UserID: "owner"}
 	opened, err := service.OpenSession(memory.WithOwner(t.Context(), owner), backend.SessionLocator{Channel: "web", Key: "no-principal"})
 	if err != nil {

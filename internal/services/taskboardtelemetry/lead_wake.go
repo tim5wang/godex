@@ -11,12 +11,23 @@ import (
 // ExecutionTrouble classifies why an execution needs lead attention, or ""
 // when it is healthy. Never-started dispatch and started-then-silent work are
 // reported separately because they require different recovery decisions.
-func ExecutionTrouble(execution taskboard.Execution, now time.Time, threshold time.Duration) (reason, detail string) {
+//
+// live reports whether the execution's session still has a turn running. It
+// exists because the card's UpdatedAt is NOT a liveness signal: an agent that
+// is reading, editing and testing for half an hour does not touch the execution
+// record, so judging progress by that field alone reports a busy worker as hung.
+// The caller reads the session's in-memory running flag; when that cannot be
+// determined it must pass false, which keeps the old (conservative) behaviour.
+func ExecutionTrouble(execution taskboard.Execution, now time.Time, threshold time.Duration, live bool) (reason, detail string) {
 	switch strings.TrimSpace(execution.Status) {
 	case taskboard.ExecutionFailed:
 		detail = FirstNonBlank(execution.LastError, execution.ErrorType, "执行失败")
 		return "failed", detail
 	case taskboard.ExecutionRunning:
+		// A live turn makes progress by definition, however stale the card looks.
+		if live {
+			return "", ""
+		}
 		lastActivity := execution.UpdatedAt
 		if lastActivity.IsZero() {
 			lastActivity = execution.StartedAt

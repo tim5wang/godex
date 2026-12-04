@@ -14,8 +14,8 @@ import (
 
 // Status policy and wake-up copy live in taskboardtelemetry. These wrappers
 // preserve the existing backend-local call surface.
-func executionTrouble(ex taskboard.Execution, now time.Time, threshold time.Duration) (reason, detail string) {
-	return taskboardtelemetry.ExecutionTrouble(ex, now, threshold)
+func executionTrouble(ex taskboard.Execution, now time.Time, threshold time.Duration, live bool) (reason, detail string) {
+	return taskboardtelemetry.ExecutionTrouble(ex, now, threshold, live)
 }
 
 func troubleLabel(reason string) string { return taskboardtelemetry.TroubleLabel(reason) }
@@ -67,7 +67,12 @@ func (s *Service) wakeLeadOnExecutionTrouble(
 	if !ok {
 		return
 	}
-	reason, detail := executionTrouble(execution, now, reconcileStallThreshold)
+	// Ask the session whether a turn is still running. The card's UpdatedAt only
+	// moves on coarse bookkeeping, so a worker that has been reading, editing and
+	// running tests without touching it looks identical to a hung one. Liveness is
+	// the one fact that separates those two cases, and only the session knows it.
+	live := s.runningState(executionSessionID(execution))
+	reason, detail := executionTrouble(execution, now, reconcileStallThreshold, live)
 	if reason == "" {
 		// A successful run is not a "trouble" state, but it does need the lead:
 		// nobody else is going to read the result and report it. Without this the

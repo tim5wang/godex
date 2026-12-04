@@ -27,7 +27,7 @@ func TestExecutionTroubleQuietWhileHealthy(t *testing.T) {
 		"staged but fresh": {Status: taskboard.ExecutionRunning, StartedAt: now.Add(-time.Minute), UpdatedAt: now.Add(-time.Minute), Stage: "editing"},
 	}
 	for name, ex := range cases {
-		if reason, detail := executionTrouble(ex, now, 30*time.Minute); reason != "" {
+		if reason, detail := executionTrouble(ex, now, 30*time.Minute, false); reason != "" {
 			t.Errorf("%s: classified as %q/%q, want silence", name, reason, detail)
 		}
 	}
@@ -42,7 +42,7 @@ func TestExecutionTroubleReportsFailure(t *testing.T) {
 		StartedAt: now.Add(-10 * time.Minute),
 		LastError: "exit status 1: go test ./...",
 	}
-	reason, detail := executionTrouble(ex, now, 30*time.Minute)
+	reason, detail := executionTrouble(ex, now, 30*time.Minute, false)
 	if reason != "failed" {
 		t.Fatalf("reason = %q, want failed", reason)
 	}
@@ -57,7 +57,7 @@ func TestExecutionTroubleReportsFailure(t *testing.T) {
 func TestExecutionTroubleFallsBackWhenFailureHasNoMessage(t *testing.T) {
 	now := wakeTestNow()
 	ex := taskboard.Execution{Status: taskboard.ExecutionFailed, StartedAt: now.Add(-time.Minute), ErrorType: "process_exit"}
-	if reason, detail := executionTrouble(ex, now, 30*time.Minute); reason != "failed" || detail == "" {
+	if reason, detail := executionTrouble(ex, now, 30*time.Minute, false); reason != "failed" || detail == "" {
 		t.Fatalf("got %q/%q, want a non-empty detail", reason, detail)
 	}
 }
@@ -71,11 +71,11 @@ func TestExecutionTroubleSeparatesNeverStartedFromHung(t *testing.T) {
 		Status: taskboard.ExecutionRunning, StartedAt: now.Add(-time.Hour),
 		UpdatedAt: now.Add(-45 * time.Minute), Stage: "tool_call", LastTool: "bash",
 	}
-	if reason, _ := executionTrouble(hung, now, 30*time.Minute); reason != "stalled" {
+	if reason, _ := executionTrouble(hung, now, 30*time.Minute, false); reason != "stalled" {
 		t.Fatalf("hung run classified as %q, want stalled", reason)
 	}
 	never := taskboard.Execution{Status: taskboard.ExecutionRunning, StartedAt: now.Add(-time.Hour)}
-	if reason, _ := executionTrouble(never, now, 30*time.Minute); reason != "no_turn" {
+	if reason, _ := executionTrouble(never, now, 30*time.Minute, false); reason != "no_turn" {
 		t.Fatalf("never-started run classified as %q, want no_turn", reason)
 	}
 }
@@ -87,12 +87,48 @@ func TestExecutionTroubleRespectsThreshold(t *testing.T) {
 	now := wakeTestNow()
 	threshold := 30 * time.Minute
 	almost := taskboard.Execution{Status: taskboard.ExecutionRunning, StartedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-threshold + time.Minute)}
-	if reason, _ := executionTrouble(almost, now, threshold); reason != "" {
+	if reason, _ := executionTrouble(almost, now, threshold, false); reason != "" {
 		t.Fatalf("just under the threshold classified as %q, want silence", reason)
 	}
 	past := taskboard.Execution{Status: taskboard.ExecutionRunning, StartedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-threshold - time.Minute)}
-	if reason, _ := executionTrouble(past, now, threshold); reason == "" {
+	if reason, _ := executionTrouble(past, now, threshold, false); reason == "" {
 		t.Fatal("just over the threshold stayed silent")
+	}
+}
+
+// TestExecutionTroubleStaysQuietWhileTheSessionIsLive is the regression guard for
+// the false "stalled" reports: a run whose card has not been touched for an hour
+// but whose session still has a turn running is working, not hung. Before this,
+// every long implementation phase woke the lead once per threshold, and six of
+// those wakes in this project were false alarms.
+func TestExecutionTroubleStaysQuietWhileTheSessionIsLive(t *testing.T) {
+	now := wakeTestNow()
+	stale := taskboard.Execution{
+		Status: taskboard.ExecutionRunning, StartedAt: now.Add(-2 * time.Hour),
+		UpdatedAt: now.Add(-90 * time.Minute), Stage: "tool_call", LastTool: "bash",
+	}
+	if reason, detail := executionTrouble(stale, now, 30*time.Minute, true); reason != "" {
+		t.Fatalf("live session classified as %q/%q, want silence", reason, detail)
+	}
+	// Same record, session gone quiet: now it IS stalled. Liveness is the only
+	// difference, which is exactly what this pair is asserting.
+	if reason, _ := executionTrouble(stale, now, 30*time.Minute, false); reason != "stalled" {
+		t.Fatalf("dead session classified as %q, want stalled", reason)
+	}
+}
+
+// TestExecutionTroubleLivenessDoesNotMaskFailure: a failed run stays failed even if
+// the session happens to be busy with something else. Only RUNNING is excused by
+// liveness; a failure is a recorded fact, not an absence of activity.
+func TestExecutionTroubleLivenessDoesNotMaskFailure(t *testing.T) {
+	now := wakeTestNow()
+	ex := taskboard.Execution{
+		Status:    taskboard.ExecutionFailed,
+		StartedAt: now.Add(-time.Hour),
+		LastError: "exit status 1",
+	}
+	if reason, _ := executionTrouble(ex, now, 30*time.Minute, true); reason != "failed" {
+		t.Fatalf("failed run with a live session classified as %q, want failed", reason)
 	}
 }
 

@@ -410,6 +410,7 @@ export const zhProductMessages = {
       executeFailed: "发起执行失败",
       deleteFailed: "删除失败",
       executionStarted: "已发起独立会话执行",
+      recoverySent: "恢复指令已发送",
       reconcile: "对账",
       reconcileDone: "对账完成（扫描 {{scanned}}，终结 {{finalized}}，停滞 {{stalled}}）",
       reconcileFailed: "对账失败",

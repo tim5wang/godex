@@ -14,6 +14,8 @@ import type { MetaResponse } from "../../lib/types";
 import { getMeta } from "../../lib/api";
 import { useNodeContextStore } from "../../store/nodeContext";
 import { filesViewKey, readFilesView, useRememberFilesView } from "./filesViewState";
+import { NewEntryModal, type NewEntryRequest } from "./NewEntryModal";
+import { isCreatedFile, type NewEntryKind } from "./newEntry";
 
 const MAX_FILE_SIZE = 500 * 1024;
 const DEFAULT_SIDEBAR_WIDTH = 280;
@@ -83,6 +85,12 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
   // so a Git diff is never confused with the unsaved-edits comparison.
   const { t } = useI18n();
   const [sidebarView, setSidebarView] = useState<"files" | "changes">(restored.sidebarView ?? "files");
+  // The shared new-entry dialog (same component the dock panel uses), so the two Files
+  // surfaces cannot drift into two different dialogs again.
+  const [newEntry, setNewEntry] = useState<NewEntryRequest | null>(null);
+  // A created folder has no content to open, so it is revealed (ancestors expanded) instead of
+  // selected; the tree resets on refresh, so without this the folder would appear nowhere.
+  const [revealPath, setRevealPath] = useState<string | null>(null);
   const [editorView, setEditorView] = useState<"editor" | "git">(restored.editorView ?? "editor");
   const [gitBase, setGitBase] = useState<GitDiffBase>(restored.gitBase ?? "head");
   useRememberFilesView(viewKey, {
@@ -163,19 +171,6 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
     },
   });
 
-  const mkdirMutation = useMutation({
-    mutationFn: async (path: string) => {
-      await mkdirFile(token, path, workspaceRoot);
-    },
-    onSuccess: () => {
-      message.success("Directory created");
-      setRefreshKey((k) => k + 1);
-    },
-    onError: (err: Error) => {
-      message.error(`Create directory failed: ${err.message}`);
-    },
-  });
-
   const renameMutation = useMutation({
     mutationFn: async ({ from, to }: { from: string; to: string }) => {
       await renameFile(token, from, to, workspaceRoot);
@@ -239,47 +234,46 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
 
   const handleNewFile = useCallback(
     (parentPath: string) => {
-      let name = "";
-      Modal.confirm({
-        title: "New File",
-        content: (
-          <Input
-            placeholder="filename.txt"
-            onChange={(e) => { name = e.target.value; }}
-          />
-        ),
-        onOk: async () => {
-          if (!name.trim()) return;
-          const fullPath = parentPath === "." ? name.trim() : `${parentPath}/${name.trim()}`;
-          await writeFile(token, fullPath, "", workspaceRoot);
-          message.success("File created");
-          setRefreshKey((k) => k + 1);
-        },
-      });
+      setNewEntry({ kind: "file", parentDir: parentPath });
     },
-    [token, workspaceRoot],
+    [],
   );
 
   const handleNewFolder = useCallback(
     (parentPath: string) => {
-      let name = "";
-      Modal.confirm({
-        title: "New Folder",
-        content: (
-          <Input
-            placeholder="folder-name"
-            onChange={(e) => { name = e.target.value; }}
-          />
-        ),
-        onOk: async () => {
-          if (!name.trim()) return;
-          const fullPath = parentPath === "." ? name.trim() : `${parentPath}/${name.trim()}`;
-          mkdirMutation.mutate(fullPath);
-        },
-      });
+      setNewEntry({ kind: "folder", parentDir: parentPath });
     },
-    [mkdirMutation],
+    [],
   );
+
+  /** Performs the create for the open dialog. A rejection propagates to the modal, which stays
+   *  open and shows the message, so a failed create can never look like a success. */
+  const createEntry = useCallback(
+    async (kind: NewEntryKind, path: string) => {
+      if (kind === "folder") {
+        await mkdirFile(token, path, workspaceRoot);
+        message.success(t("files.folderCreated"));
+        return;
+      }
+      await writeFile(token, path, "", workspaceRoot);
+      message.success(t("files.fileCreated"));
+    },
+    [token, workspaceRoot, t],
+  );
+
+  const handleEntryCreated = useCallback((path: string, kind: NewEntryKind) => {
+    setNewEntry(null);
+    setRefreshKey((k) => k + 1);
+    // Only a file can be opened in the editor; a folder would make the reader request fail.
+    if (isCreatedFile(kind)) {
+      setRevealPath(null);
+      setSelectedFile(path);
+      setEditorView("editor");
+      setIsDirty(false);
+    } else {
+      setRevealPath(path);
+    }
+  }, []);
 
   const handleDelete = useCallback(
     (path: string) => {
@@ -483,6 +477,7 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
                     workspaceRoot={workspaceRoot}
                     selectedPath={selectedFile}
                     focusPath={selectedFile}
+                    revealPath={revealPath}
                     onSelectFile={handleSelectFile}
                     onUnsavedPrompt={handleUnsavedPrompt}
                     onNewFile={handleNewFile}
@@ -541,6 +536,13 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
           )}
         </div>
       </div>
+      <NewEntryModal
+        request={newEntry}
+        create={createEntry}
+        onCreated={handleEntryCreated}
+        onCancel={() => setNewEntry(null)}
+        t={t}
+      />
     </div>
   );
 }

@@ -410,6 +410,7 @@ export const enProductMessages = {
       executeFailed: "Failed to start execution",
       deleteFailed: "Failed to delete card",
       executionStarted: "Execution started in an isolated session",
+      recoverySent: "Recovery message sent",
       reconcile: "Reconcile",
       reconcileDone: "Reconcile done ({{scanned}} scanned, {{finalized}} finalized, {{stalled}} stalled)",
       reconcileFailed: "Failed to reconcile executions",

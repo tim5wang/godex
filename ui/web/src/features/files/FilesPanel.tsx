@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Input, Segmented, Space, Spin, Typography, message, Modal, Select } from "antd";
-import { MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, UploadOutlined, FolderOpenOutlined, SaveOutlined, ReloadOutlined } from "@ant-design/icons";
+import { Alert, Button, Dropdown, Input, Segmented, Space, Spin, Typography, message, Modal, Select } from "antd";
+import { MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, UploadOutlined, FolderOpenOutlined, SaveOutlined, ReloadOutlined, FileAddOutlined, FolderAddOutlined } from "@ant-design/icons";
 import FileTree from "./FileTree";
 import CodeEditor from "./CodeEditor";
 import BinaryPreview, { type BinaryPreviewKind } from "./BinaryPreview";
@@ -16,6 +16,8 @@ import { useLayoutStore } from "../../store/layout";
 import { useSettingsStore } from "../../store/settings";
 import { useI18n } from "../../i18n";
 import { mkdirFile, readFile, writeFile, deleteFile, renameFile, searchFiles, type FileSearchResult } from "../../lib/api";
+import { NewEntryModal, type NewEntryRequest } from "./NewEntryModal";
+import { isCreatedFile, type NewEntryKind } from "./newEntry";
 
 // P2 / T6 (SPEC §4.3): the files panel is now mountable in two
 // surfaces:
@@ -114,6 +116,15 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
   const [saving, setSaving] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [previewReloadKey, setPreviewReloadKey] = useState(0);
+  // The new-entry dialog's request (null = closed) and the directory the tree last selected.
+  // A folder selection has no file to preview, so it is tracked separately from
+  // selectedPath; without it the top "+" button could only ever create beside the last file.
+  const [newEntry, setNewEntry] = useState<NewEntryRequest | null>(null);
+  const [selectedDir, setSelectedDir] = useState<string | null>(null);
+  // A newly created folder has no content to open, so it is revealed (ancestors expanded)
+  // rather than selected. Without this the tree resets on refresh and a folder created deep
+  // in the tree would be invisible — the action would look like it failed.
+  const [revealPath, setRevealPath] = useState<string | null>(null);
   // Sidebar surface: the file tree or the Git change list. Both dock and page
   // expose the same pair so the experience matches in either place.
   const [sidebarView, setSidebarView] = useState<"files" | "changes">(restored.sidebarView ?? "files");
@@ -223,31 +234,46 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
   };
 
   const handleNewFolder = (targetDir: string) => {
-    const name = window.prompt(t("files.newFolderPrompt") || "Folder name:");
-    if (!name) return;
-    void (async () => {
-      try {
-        await mkdirFile(token || null, targetDir + "/" + name, cwd, relayNode);
-        setRefreshKey((k) => k + 1);
-        message.success(t("files.folderCreated") || "Folder created");
-      } catch (e: any) {
-        message.error(e?.message || "Failed to create folder");
-      }
-    })();
+    setNewEntry({ kind: "folder", parentDir: targetDir });
   };
 
   const handleNewFile = (targetDir: string) => {
-    const name = window.prompt(t("files.newFilePrompt") || "File name:");
-    if (!name) return;
-    void (async () => {
-      try {
-        await writeFile(token || null, targetDir + "/" + name, "", cwd, relayNode);
-        setRefreshKey((k) => k + 1);
-        message.success(t("files.fileCreated") || "File created");
-      } catch (e: any) {
-        message.error(e?.message || "Failed to create file");
-      }
-    })();
+    setNewEntry({ kind: "file", parentDir: targetDir });
+  };
+
+  /** Performs the create for the open dialog. A rejection propagates to the modal, which
+   *  keeps itself open and shows the message — so a failure can never look like a success. */
+  const createEntry = async (kind: NewEntryKind, path: string) => {
+    if (kind === "folder") {
+      await mkdirFile(token || null, path, cwd, relayNode);
+      message.success(t("files.folderCreated"));
+      return;
+    }
+    await writeFile(token || null, path, "", cwd, relayNode);
+    message.success(t("files.fileCreated"));
+  };
+
+  const handleEntryCreated = (path: string, kind: NewEntryKind) => {
+    setNewEntry(null);
+    setRefreshKey((k) => k + 1);
+    // A folder has no content to preview, so only a file becomes the selection; selecting a
+    // folder would make the preview pane try to read it as text. Selecting the new file also
+    // drives FileTree's focusPath, which expands its ancestor chain and highlights it.
+    if (isCreatedFile(kind)) {
+      setRevealPath(null);
+      setSelectedPath(path);
+    } else {
+      setRevealPath(path);
+      // The new folder is the most useful target for the next create.
+      setSelectedDir(path);
+    }
+  };
+
+  /** Where a toolbar-created entry goes: the folder the user selected, else the folder of the
+   *  selected file, else the workspace root. */
+  const newEntryTargetDir = (): string => {
+    if (selectedDir) return selectedDir;
+    return selectedPath ? parentDir(selectedPath) : ".";
   };
 
   const handleUploadTo = (targetDir: string) => {
@@ -419,7 +445,27 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
           flexWrap: "wrap",
         }}
       >
-        <Button size="small" type="text" icon={<PlusOutlined />} aria-label={t("files.newFolder") || "New folder"} title={t("files.newFolder") || "New folder"} onClick={() => handleNewFolder(selectedPath ? parentDir(selectedPath) : ".")} />
+        <Dropdown
+          trigger={["click"]}
+          menu={{
+            items: [
+              {
+                key: "new-file",
+                label: t("files.newFile"),
+                icon: <FileAddOutlined />,
+                onClick: () => handleNewFile(newEntryTargetDir()),
+              },
+              {
+                key: "new-folder",
+                label: t("files.newFolder"),
+                icon: <FolderAddOutlined />,
+                onClick: () => handleNewFolder(newEntryTargetDir()),
+              },
+            ],
+          }}
+        >
+          <Button size="small" type="text" icon={<PlusOutlined />} aria-label={t("files.new")} title={t("files.new")} data-testid="files-panel-new" />
+        </Dropdown>
         <Button size="small" type="text" icon={<UploadOutlined />} aria-label={t("files.upload") || "Upload"} title={t("files.upload") || "Upload"} onClick={handleUpload} />
         <input ref={uploadRef} type="file" style={{ display: "none" }} onChange={handleFileSelected} />
         <Button size="small" type="text" icon={treeCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
@@ -550,6 +596,7 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
                     searchLoading={searchLoading}
                     refreshKey={refreshKey}
                     focusPath={selectedPath ?? null}
+                    revealPath={revealPath}
                     onSelectFile={(path) => {
                       // No prompt here: FileTree already asked through
                       // onUnsavedPrompt just above, and prompting again would
@@ -561,6 +608,7 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
                       if (searchResults) { setSearch(""); setSearchResults(null); }
                     }}
                     onUnsavedPrompt={async () => ((await confirmDiscardIfDirty()) ? ("discard" as const) : ("cancel" as const))}
+                    onSelectDir={setSelectedDir}
                     onNewFile={handleNewFile}
                     onNewFolder={handleNewFolder}
                     onUploadTo={handleUploadTo}
@@ -628,6 +676,13 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
           </div>
         )}
       </div>
+      <NewEntryModal
+        request={newEntry}
+        create={createEntry}
+        onCreated={handleEntryCreated}
+        onCancel={() => setNewEntry(null)}
+        t={t}
+      />
     </div>
   );
 }

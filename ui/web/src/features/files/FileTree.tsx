@@ -6,6 +6,7 @@ import type { DataNode } from "antd/es/tree";
 import { useSettingsStore } from "../../store/settings";
 import { listFiles, type FileEntry, type FileSearchResult } from "../../lib/api";
 import { writeClipboardText } from "../../lib/clipboard";
+import { useI18n } from "../../i18n";
 
 interface FileTreeProps {
   workspaceRoot: string;
@@ -17,6 +18,9 @@ interface FileTreeProps {
   onUnsavedPrompt: (path: string) => Promise<"save" | "discard" | "cancel">;
   onNewFile: (targetDir: string) => void;
   onNewFolder: (targetDir: string) => void;
+  /** Reports a directory selection (or null when a file is picked) so a toolbar action can
+   *  target the folder the user is looking at instead of the folder of the last file. */
+  onSelectDir?: (dir: string | null) => void;
   onUploadTo?: (targetDir: string) => void;
   onDelete: (path: string) => void;
   onRename: (path: string) => void;
@@ -26,6 +30,9 @@ interface FileTreeProps {
   searchLoading?: boolean;
   /** When set, the tree auto-expands the ancestor chain and highlights the file. */
   focusPath?: string | null;
+  /** Like focusPath, but for an entry that must only be REVEALED (its ancestors expanded)
+   *  without being selected — a newly created folder has no content to open. */
+  revealPath?: string | null;
 }
 
 function buildTreeNodes(entries: FileEntry[], parentPath: string): DataNode[] {
@@ -65,6 +72,7 @@ export default function FileTree({
   onUnsavedPrompt,
   onNewFile,
   onNewFolder,
+  onSelectDir,
   onUploadTo,
   onDelete,
   onRename,
@@ -73,8 +81,10 @@ export default function FileTree({
   searchResults,
   searchLoading,
   focusPath,
+  revealPath,
 }: FileTreeProps) {
   const token = useSettingsStore((s) => s.token);
+  const { t } = useI18n();
   const [treeData, setTreeData] = useState<DataNode[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadedDirs, setLoadedDirs] = useState<Set<string>>(new Set());
@@ -110,7 +120,7 @@ export default function FileTree({
           return updateTreeNodes(prev, dir, nodes);
         });
       } catch {
-        if (epoch === loadEpochRef.current) message.error("Failed to load directory");
+        if (epoch === loadEpochRef.current) message.error(t("files.loadDirFailed"));
       } finally {
         inflight.delete(dir);
         pendingLoadsRef.current -= 1;
@@ -120,7 +130,7 @@ export default function FileTree({
         }
       }
     },
-    [token, workspaceRoot, relayNode],
+    [token, workspaceRoot, relayNode, t],
   );
 
   useEffect(() => {
@@ -133,12 +143,14 @@ export default function FileTree({
     loadDir(".");
   }, [workspaceRoot, refreshKey, loadDir]);
 
-  // Auto-expand the ancestor chain when the parent asks us to focus a file.
+  // Auto-expand the ancestor chain when the parent asks us to focus a file, or to reveal a
+  // newly created entry that has no content to open (a folder).
   useEffect(() => {
+    const target = focusPath ?? revealPath;
     // Restored selections may live in a nested folder. Wait for the root before
     // loading ancestors, otherwise a fast child response is lost in an empty tree.
-    if (!focusPath || !loadedDirs.has(".")) return;
-    const ancestors = ancestorDirs(focusPath);
+    if (!target || !loadedDirs.has(".")) return;
+    const ancestors = ancestorDirs(target);
     if (ancestors.length === 0) return;
     let cancelled = false;
     (async () => {
@@ -155,7 +167,7 @@ export default function FileTree({
     return () => {
       cancelled = true;
     };
-  }, [focusPath, loadedDirs, loadDir]);
+  }, [focusPath, revealPath, loadedDirs, loadDir]);
 
   const onLoadData = async (node: DataNode) => {
     const key = node.key as string;
@@ -178,7 +190,12 @@ export default function FileTree({
     const path = keys[0] as string;
     const node = findNode(treeData, path);
     if (node?.isLeaf) {
+      onSelectDir?.(null);
       await selectFileWithPrompt(path);
+    } else {
+      // A folder is not a file: report it as the creation target but leave the open file
+      // (and its unsaved buffer) alone — selecting a folder must not close the preview.
+      onSelectDir?.(path);
     }
   };
 
@@ -200,45 +217,45 @@ export default function FileTree({
   const contextMenuItems: MenuProps["items"] = [
     {
       key: "new-file",
-      label: "New file",
+      label: t("files.newFile"),
       icon: <FileOutlined />,
       onClick: () => { closeContextMenu(); onNewFile(targetDir); },
     },
     {
       key: "new-folder",
-      label: "New folder",
+      label: t("files.newFolder"),
       icon: <FolderOutlined />,
       onClick: () => { closeContextMenu(); onNewFolder(targetDir); },
     },
     ...(onUploadTo ? [{
       key: "upload",
-      label: "Upload file",
+      label: t("files.upload"),
       icon: <UploadOutlined />,
       onClick: () => { closeContextMenu(); onUploadTo(targetDir); },
     }] : []),
     { type: "divider" },
     {
       key: "copy-relative",
-      label: "Copy relative path",
+      label: t("files.copyRelativePath"),
       icon: <CopyOutlined />,
-      onClick: () => { closeContextMenu(); copyToClipboard(contextMenu.path); message.success("Relative path copied"); },
+      onClick: () => { closeContextMenu(); copyToClipboard(contextMenu.path); message.success(t("files.relativePathCopied")); },
     },
     {
       key: "copy-absolute",
-      label: "Copy absolute path",
+      label: t("files.copyAbsolutePath"),
       icon: <CopyOutlined />,
-      onClick: () => { closeContextMenu(); copyToClipboard(workspaceRoot + "/" + contextMenu.path); message.success("Absolute path copied"); },
+      onClick: () => { closeContextMenu(); copyToClipboard(workspaceRoot + "/" + contextMenu.path); message.success(t("files.absolutePathCopied")); },
     },
     { type: "divider" },
     {
       key: "rename",
-      label: "Rename",
+      label: t("files.renameFile"),
       icon: <EditOutlined />,
       onClick: () => { closeContextMenu(); onRename(contextMenu.path); },
     },
     {
       key: "delete",
-      label: "Delete",
+      label: t("files.delete"),
       icon: <DeleteOutlined />,
       danger: true,
       onClick: () => { closeContextMenu(); onDelete(contextMenu.path); },
@@ -254,9 +271,10 @@ export default function FileTree({
           results={searchResults}
           loading={searchLoading ?? false}
           selectedPath={selectedPath}
-          onSelect={(path) => { void selectFileWithPrompt(path); }}
+          onSelect={(path) => { onSelectDir?.(null); void selectFileWithPrompt(path); }}
           workspaceRoot={workspaceRoot}
           onContextMenu={(path, title, isLeaf, x, y) => setContextMenu({ open: true, x, y, path, title, isLeaf })}
+          noResultsLabel={t("files.noResults")}
         />
       ) : (
         <Spin spinning={loading}>
@@ -346,12 +364,13 @@ function SearchResultsView(props: {
   onSelect: (path: string) => void;
   workspaceRoot: string;
   onContextMenu: (path: string, title: string, isLeaf: boolean, x: number, y: number) => void;
+  noResultsLabel: string;
 }) {
   if (props.loading) {
     return <div style={{ padding: 16, textAlign: "center" }}><Spin size="small" /></div>;
   }
   if (props.results.length === 0) {
-    return <div style={{ padding: 16, color: "var(--godex-muted)", fontSize: 13 }}>No results found.</div>;
+    return <div style={{ padding: 16, color: "var(--godex-muted)", fontSize: 13 }}>{props.noResultsLabel}</div>;
   }
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>

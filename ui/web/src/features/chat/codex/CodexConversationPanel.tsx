@@ -160,7 +160,7 @@ function CodexConversation({ threadId: routeId, token, nodeId, boundNode }: Prop
   });
 
   const driver: ChatSessionDriver = {
-    source: "codex", capabilities: { attachments: false, queue: queue.isSuccess, steer: true, interrupt: true, approvals: true },
+    source: "codex", capabilities: { attachments: false, queue: queue.isSuccess, steer: true, interrupt: true, approvals: true, sideQuery: false },
     submit: async (submission: ComposerSubmission) => {
       if (!writable) throw new Error(t("codex.connectFirst"));
       if (submission.files.length) throw new Error(t("codex.textOnly"));

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { PendingPermission, LongTaskView, FeedItem, DurableSubagentJob, PackageRoleEntry, TurnRecord, SessionTimelineEntry, TimelinePage, SessionContextInspector, SkillActivation, CompactionRecord } from "../../../lib/types";
 import { useMutation } from "@tanstack/react-query";
 import { useI18n } from "../../../i18n";
-import { Tabs, Button, Badge, Space } from "antd";
+import { Tabs, Button, Badge, Space, Typography } from "antd";
 import { CompressOutlined } from "@ant-design/icons";
 import type { TimelineFilterState } from "../../../lib/timelineUtils";
 import { ApprovalList } from "./ApprovalPanels";
@@ -10,9 +10,11 @@ import type { ApprovalScope } from "../../../lib/approvalScope";
 import { ContextRecallPanel } from "./ContextPanels";
 import { TurnList, AvailableSubagentRoles, SubagentList, LongTaskList } from "./TurnSubagentPanels";
 import { TimelineList } from "./TimelinePanels";
+import { BackgroundTaskList } from "./BackgroundTaskPanel";
 import { CompactionHistoryPanel } from "./CompactionHistory";
 import { SubagentTimelinePanel } from "./SubagentTimeline";
 import { LlmCapturePanel } from "./LlmCapturePanel";
+import { SideQuestionPanel } from "./SideQuestionPanel";
 
 export function InspectorTabs(props: {
   activeKey: string;
@@ -43,6 +45,8 @@ export function InspectorTabs(props: {
   contextLoading: boolean;
   sessionId: string;
   token: string | null;
+  /** False for a Codex conversation, which has no GoDex agent to ask. */
+  sideQuestionEnabled: boolean;
   activeSkills: SkillActivation[];
   activeSkillsLoading: boolean;
   unloadingSkill: ReturnType<typeof useMutation<SkillActivation, Error, string>>;
@@ -172,16 +176,35 @@ export function InspectorTabs(props: {
               </Badge>
             ),
             children: (
-              <LongTaskList
-                items={props.longTasks}
-                loading={props.longTasksLoading}
-                running={props.runningLongTask}
-                canceling={props.cancelingLongTask}
-                finalizing={props.finalizingLongTask}
-                onRun={props.onRunLongTask}
-                onCancel={props.onCancelLongTask}
-                onFinalize={props.onFinalizeLongTask}
-              />
+              <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                <LongTaskList
+                  items={props.longTasks}
+                  loading={props.longTasksLoading}
+                  running={props.runningLongTask}
+                  canceling={props.cancelingLongTask}
+                  finalizing={props.finalizingLongTask}
+                  onRun={props.onRunLongTask}
+                  onCancel={props.onCancelLongTask}
+                  onFinalize={props.onFinalizeLongTask}
+                />
+                {/* Background processes are a different mechanism from a
+                    workflow LongTask (a spawned command vs. a story DAG), so
+                    they get their own section under the same tab instead of
+                    being merged into one list. */}
+                <div className="background-task-section">
+                  <Typography.Text strong>{t("chat.backgroundTasksTitle", undefined, "Background tasks")}</Typography.Text>
+                  <Typography.Paragraph type="secondary" style={{ marginBottom: 8, fontSize: 12 }}>
+                    {t(
+                      "chat.backgroundTasksSubtitle",
+                      undefined,
+                      "Processes the background tool started in this session that are still running.",
+                    )}
+                  </Typography.Paragraph>
+                  {props.sessionId ? (
+                    <BackgroundTaskList sessionId={props.sessionId} token={props.token} />
+                  ) : null}
+                </div>
+              </Space>
             ),
           },
           {
@@ -199,6 +222,20 @@ export function InspectorTabs(props: {
             key: "subagentTimeline",
             label: t("chat.subagentTimelineTitle"),
             children: <SubagentTimelinePanel items={props.timelineItems} />,
+          },
+          {
+            // A side question is intentionally NOT a timeline tab: the backend
+            // never journals it, so rendering it beside the conversation would
+            // contradict the contract that the model will not remember it.
+            key: "sideQuestions",
+            label: t("chat.sideQuestionTitle", undefined, "侧问"),
+            children: (
+              <SideQuestionPanel
+                sessionId={props.sessionId}
+                token={props.token}
+                enabled={props.sideQuestionEnabled}
+              />
+            ),
           },
           {
             key: "timeline",

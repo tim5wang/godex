@@ -200,6 +200,32 @@ export interface LongTaskView {
   run?: LongTaskRunSummary;
 }
 
+// BackgroundTaskView is one running `background` tool task owned by a session.
+// It mirrors the backend view: command/argv are already bounded there, and env
+// is deliberately absent (the tool accepts an env map, so echoing it would
+// publish secrets into the browser).
+export interface BackgroundTaskView {
+  id: string;
+  command: string;
+  argv?: string[];
+  status: string;
+  started_at: string;
+  running_seconds: number;
+  last_output_at?: string;
+  idle_timeout_seconds: number;
+  idle_warning_pending?: boolean;
+  /** Reaction window between the pre-termination notice and the kill; 0 means a
+   *  silent threshold kill. Reported even before a notice is pending, because
+   *  "how long do I get" is asked before anything is on fire. */
+  idle_grace_seconds?: number;
+  /** When the process will be killed. Only set while a notice is pending, so a
+   *  configured-but-idle grace window never renders as a live countdown. */
+  idle_grace_ends_at?: string;
+  /** Whether the notice is delivered at all: grace with warnings off still
+   *  kills, silently. */
+  idle_warning_enabled?: boolean;
+}
+
 export interface TurnRecord {
   id: string;
   status: string;

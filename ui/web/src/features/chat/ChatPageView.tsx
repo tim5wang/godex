@@ -362,6 +362,7 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
       contextLoading={contextInspectorQuery.isLoading}
       sessionId={openQuery.data?.session_id ?? ""}
       token={token}
+      sideQuestionEnabled={!codex}
       activeSkills={activeSkillsQuery.data ?? []}
       activeSkillsLoading={activeSkillsQuery.isLoading}
       unloadingSkill={unloadSkillMutation}

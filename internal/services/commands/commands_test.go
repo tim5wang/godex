@@ -1229,3 +1229,48 @@ func writeTestSkill(t *testing.T, skillsDir, name, body string) {
 		t.Fatalf("write skill file: %v", err)
 	}
 }
+
+// TestAvailableMetadataRegistersBtw pins the /btw registration and its shape.
+//
+// Two things matter here beyond "the entry exists": the usage hint must name a
+// <question> argument (the command is useless without one), and the result must
+// carry its own side_query_id rather than overloading dispatched_turn_id — a
+// consumer keying on turns would otherwise queue, steer or cancel a side
+// question that has no turn.
+func TestAvailableMetadataRegistersBtw(t *testing.T) {
+	var btw *CommandMetadata
+	for _, item := range AvailableMetadata() {
+		if item.Name == "btw" {
+			candidate := item
+			btw = &candidate
+			break
+		}
+	}
+	if btw == nil {
+		t.Fatal("expected /btw in AvailableMetadata()")
+	}
+	if strings.TrimSpace(btw.Description) == "" {
+		t.Fatal("expected a description for /btw")
+	}
+	if !strings.Contains(btw.InputHint, "<question>") {
+		t.Fatalf("expected /btw to advertise its question argument, got %q", btw.InputHint)
+	}
+	service := NewService(&config.Config{})
+	if !strings.Contains(service.HelpText(), "/btw <question>") {
+		t.Fatalf("HelpText() does not show the /btw usage:\n%s", service.HelpText())
+	}
+
+	// The fifth result shape is separate from the turn/job ids and survives a
+	// JSON round-trip, because every frontend reads it from JSON.
+	result := Result{Name: "btw", SideQueryID: "sq-1"}
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("marshal result: %v", err)
+	}
+	if !strings.Contains(string(data), `"side_query_id":"sq-1"`) {
+		t.Fatalf("expected side_query_id in the JSON result, got %s", data)
+	}
+	if strings.Contains(string(data), "dispatched_turn_id") {
+		t.Fatalf("a side query must not reuse dispatched_turn_id, got %s", data)
+	}
+}

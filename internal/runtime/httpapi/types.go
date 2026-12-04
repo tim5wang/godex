@@ -30,6 +30,16 @@ type submitMessageRequest struct {
 	QueueMode string           `json:"queue_mode,omitempty"`
 }
 
+// sideQueryRequest starts one /btw side question. Text is accepted as an alias
+// for question so a client can reuse the composer payload shape it already
+// sends elsewhere; there is deliberately no attachment field, no queue_mode and
+// no turn id — a side question is single-shot and cannot be queued or steered.
+type sideQueryRequest struct {
+	Question string `json:"question,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Source   string `json:"source,omitempty"`
+}
+
 type openAIChatCompletionRequest struct {
 	Model     string              `json:"model,omitempty"`
 	Messages  []openAIChatMessage `json:"messages"`

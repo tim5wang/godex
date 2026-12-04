@@ -163,6 +163,16 @@
   gap: 8px;
 }
 
+/* Background tasks section, rendered under the LongTasks tab. A top border
+   separates it from the workflow list above without pretending the two are one
+   list: they are different mechanisms with different lifecycles. */
+.background-task-section {
+  display: grid;
+  gap: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--godex-border);
+}
+
 .subagent-quick-meta {
   border: 1px solid var(--godex-border);
   border-radius: 8px;

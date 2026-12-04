@@ -1,5 +1,6 @@
 import type {
   AttachmentRef,
+  BackgroundTaskView,
   ChannelStatusReport,
   CommandMetadata,
   CommandResult,
@@ -85,6 +86,7 @@ import { request } from "./apiClient";
 export * from "./apiAgent";
 export * from "./apiSessionPermissions";
 export * from "./apiClient";
+export * from "./apiSideQuery";
 export * from "./apiFlow";
 export * from "./apiProduct";
 
@@ -809,6 +811,24 @@ export function mergeSessionSubagent(token: string | null, sessionId: string, jo
 
 export function listSessionLongTasks(token: string | null, sessionId: string) {
   return request<LongTaskView[]>(`/sessions/${encodeURIComponent(sessionId)}/longtasks`, { method: "GET" }, token);
+}
+
+/** Running `background` tool tasks owned by one session.
+ *
+ *  The server filters by session: one background manager serves every
+ *  conversation, so this endpoint is the only place a panel may read them from. */
+export function listSessionBackgroundTasks(token: string | null, sessionId: string) {
+  return request<BackgroundTaskView[]>(`/sessions/${encodeURIComponent(sessionId)}/background-tasks`, { method: "GET" }, token);
+}
+
+/** Cancel one running background task of this session. The server refuses (404)
+ *  a task owned by another session, so no ownership check is repeated here. */
+export function cancelSessionBackgroundTask(token: string | null, sessionId: string, taskId: string) {
+  return request<{ canceled: boolean }>(
+    `/sessions/${encodeURIComponent(sessionId)}/background-tasks/${encodeURIComponent(taskId)}/cancel`,
+    { method: "POST", body: JSON.stringify({}) },
+    token,
+  );
 }
 
 export function runSessionLongTask(token: string | null, sessionId: string, workflowId: string, options: { auto_repair?: boolean } = {}) {

@@ -44,6 +44,17 @@ const (
 	// page identity (activation/follow), step events are the action stream the
 	// panel renders as "what the agent is doing right now".
 	EventBrowserStep EventType = "browser.step"
+	// Side question (/btw) events. These four types are deliberately NOT
+	// recordable (see recordableEvent): a side question is a one-off read of
+	// context the session already has, so it must leave no journal entry, never
+	// enter the conversation messages, and never reach /context or compaction.
+	// They travel on the live session Broadcaster only, tagged with their own
+	// side_query_id rather than a turn ID so the chat timeline never renders
+	// them as main-conversation output.
+	EventSideQueryStarted   EventType = "side_query_started"
+	EventSideQueryDelta     EventType = "side_query_delta"
+	EventSideQueryCompleted EventType = "side_query_completed"
+	EventSideQueryFailed    EventType = "side_query_failed"
 )
 
 // Event is the shared runtime event envelope for all frontends.
@@ -53,6 +64,39 @@ type Event struct {
 	Type      EventType `json:"type"`
 	Timestamp time.Time `json:"timestamp"`
 	Payload   any       `json:"payload,omitempty"`
+	// SideQueryID identifies one /btw side question. It is deliberately NOT a
+	// TurnID: a side question has no turn, no turn lock and no journal entry, so
+	// reusing turn_id would make every consumer that keys on turns treat it as
+	// main-conversation output. Only side_query_* events carry it.
+	SideQueryID string `json:"side_query_id,omitempty"`
+}
+
+// SideQueryPayload carries the progress of one /btw side question.
+//
+// One payload type covers all four side_query_* events: they differ by Status
+// and by which fields are populated, so a client can render a partial answer
+// (Delta), a final one (Completed) or a failure without switching types.
+type SideQueryPayload struct {
+	SideQueryID string `json:"side_query_id,omitempty"`
+	// Question and Answer are bounded by the backend: a side question is
+	// transient UI state, not a transcript, so an unbounded echo would be kept
+	// alive in every connected client for the rest of the process.
+	Question string `json:"question,omitempty"`
+	// Delta carries only the newly streamed text; Answer carries the full reply
+	// on completion.
+	Delta  string `json:"delta,omitempty"`
+	Answer string `json:"answer,omitempty"`
+	// Status is one of started|delta|completed|failed.
+	Status string `json:"status,omitempty"`
+	Error  string `json:"error,omitempty"`
+	// Model reports the model the one-off call used, so the panel can say so
+	// without implying the side question changed the session's model.
+	Model string `json:"model,omitempty"`
+	// SuppressedToolCalls counts tool_use blocks the model wrote that were NOT
+	// executed (they were replaced by a "（此项未执行）" note). A non-zero value
+	// is the measurement that the no-tool instruction did not fully hold.
+	SuppressedToolCalls int   `json:"suppressed_tool_calls,omitempty"`
+	DurationMS          int64 `json:"duration_ms,omitempty"`
 }
 
 // BrowserViewPayload reports the page an agent's browser tool just operated

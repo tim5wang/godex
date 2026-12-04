@@ -15,6 +15,13 @@ func (s *Service) ExecuteCommand(ctx context.Context, sessionID string, cmd comm
 	if err != nil {
 		return commands.Result{}, err
 	}
+	// /btw is intercepted HERE, before session.acquire, and that placement is the
+	// feature: acquire blocks while a turn is running, so a side question that
+	// reached it below would wait for the main task exactly like a queued
+	// message. A side question is answered beside the run, not after it.
+	if strings.EqualFold(cmd.Name, sideQueryCommandName) {
+		return s.handleSideQueryCommand(ctx, session, cmd)
+	}
 	release, err := session.acquire(ctx)
 	if err != nil {
 		return commands.Result{}, err

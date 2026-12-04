@@ -39,9 +39,14 @@ type Result struct {
 	Dispatch         *PackageCommandDispatch `json:"dispatch,omitempty"`
 	DispatchedTurnID string                  `json:"dispatched_turn_id,omitempty"`
 	DispatchedJobID  string                  `json:"dispatched_job_id,omitempty"`
-	DispatchStatus   string                  `json:"dispatch_status,omitempty"`
-	DispatchError    string                  `json:"dispatch_error,omitempty"`
-	Diagnostics      []string                `json:"diagnostics,omitempty"`
+	// SideQueryID identifies an asynchronous /btw side question. It is a fifth
+	// result shape on purpose: a side question is neither a turn nor a job, and
+	// reusing DispatchedTurnID would make consumers treat it as main-conversation
+	// work that can be queued, steered or cancelled.
+	SideQueryID    string   `json:"side_query_id,omitempty"`
+	DispatchStatus string   `json:"dispatch_status,omitempty"`
+	DispatchError  string   `json:"dispatch_error,omitempty"`
+	Diagnostics    []string `json:"diagnostics,omitempty"`
 }
 
 // CommandMetadata is the shared discoverable slash-command description used by
@@ -117,6 +122,11 @@ func AvailableMetadata() []CommandMetadata {
 		{Name: "ledger", Description: "show the current long-task project ledger"},
 		{Name: "model", Description: "list models, switch this session, or update the default model", InputHint: "list|use <profile-id>|default <profile-or-model>|get"},
 		{Name: "agent", Description: "list or switch the current session's agent template", InputHint: "[list|use <template-id>|<template-id>]"},
+		{
+			Name:        "btw",
+			Description: "ask about the current session without adding it to history",
+			InputHint:   "<question>",
+		},
 		{Name: "approve", Description: "approve the current pending permission request, or inspect approval blockers", InputHint: "[status|list|request-id] [once|task|session|pattern|count:N|timebox:10m]"},
 		{Name: "deny", Description: "deny a pending permission request for this session", InputHint: "[request-id] [reason...]"},
 		{Name: "session", Description: "inspect or create sessions", InputHint: "current|list [channel]|new [key|channel:key]|context|tokens|auth ..."},

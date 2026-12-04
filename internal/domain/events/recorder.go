@@ -104,6 +104,16 @@ func recordableEvent(event Event) bool {
 	switch event.Type {
 	case EventTurnCapabilitiesChanged:
 		return false // The latest state is available in the turn snapshot.
+	case EventSideQueryStarted, EventSideQueryDelta, EventSideQueryCompleted, EventSideQueryFailed:
+		// A /btw side question is defined by leaving no trace. Returning false
+		// here is the whole mechanism: persistentTimelineSink stops before
+		// writing the journal, the in-memory Recorder never keeps the deltas
+		// (so they cannot merge with the main turn's stream), /context and
+		// compaction never see them, and reconnect replay never re-delivers a
+		// finished side question as ghost context. Callers that must show the
+		// answer after a reload re-fetch it from the live side-query store via
+		// GET /sessions/{id}/side-query/{sqID} instead.
+		return false
 	case EventAssistantTextDelta:
 		// Text deltas ARE persisted (like thinking deltas): the ACP harness
 		// streams short process-text fragments between tool calls, and a

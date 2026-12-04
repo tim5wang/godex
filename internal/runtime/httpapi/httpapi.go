@@ -288,6 +288,7 @@ func NewHandlerWithDependencies(deps Dependencies) http.Handler {
 	registerCodexNativeRoutes(mux, codexConnector, centerLocal)
 	registerSkillRoutes(mux, service, centerLocal)
 	registerTurnRoutes(mux, manager, service, protected)
+	registerSideQueryRoutes(mux, service, protected)
 	registerUsageRoutes(mux, protected, usageService, manager)
 	registerBizRoutes(mux, protected, usageService, service)
 	registerStepRoutes(mux, usageService, service)

@@ -29,14 +29,58 @@ export type EventType =
   | "turn_capabilities_changed"
   | "turn_completed"
   | "browser.view"
-  | "browser.step";
+  | "browser.step"
+  // Side question (/btw). These never reach the timeline: the backend refuses
+  // to journal them, and the chat event loop routes them to the side-question
+  // panel instead of appendTimelineEvent.
+  | "side_query_started"
+  | "side_query_delta"
+  | "side_query_completed"
+  | "side_query_failed";
 
 export interface RuntimeEvent {
   session_id?: string;
   turn_id?: string;
+  /** Set only on side_query_* events: a side question has no turn, because it
+   *  must never be queued behind, or steered into, the main run. */
+  side_query_id?: string;
   type: EventType;
   timestamp: string;
   payload?: unknown;
+}
+
+/** Payload of the four `side_query_*` events. One shape covers all four so a
+ *  panel can render a partial answer (delta), a final one (answer) or a failure
+ *  without switching types. */
+export interface SideQueryPayload {
+  side_query_id?: string;
+  question?: string;
+  /** Only the newly streamed fragment (side_query_delta). */
+  delta?: string;
+  /** The whole reply (side_query_completed). */
+  answer?: string;
+  status?: "started" | "delta" | "completed" | "failed";
+  error?: string;
+  model?: string;
+  /** Tool calls the model wrote that were NOT executed, replaced by a
+   *  "（此项未执行）" note. Non-zero means the no-tool guidance did not hold. */
+  suppressed_tool_calls?: number;
+  duration_ms?: number;
+}
+
+/** SideQueryResult mirrors the backend result of POST/GET /sessions/{id}/side-query. */
+export interface SideQueryResult {
+  side_query_id: string;
+  session_id: string;
+  status: "running" | "completed" | "failed";
+  question?: string;
+  answer?: string;
+  error?: string;
+  model?: string;
+  started_at?: string;
+  completed_at?: string;
+  duration_ms?: number;
+  suppressed_tool_calls?: number;
 }
 
 export type SessionTimelineEntry = RuntimeEvent;

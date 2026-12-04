@@ -111,6 +111,7 @@ func TestStaticRoutePatternsHaveSingleOwner(t *testing.T) {
 			"POST /sessions/{id}/longtasks/{workflowID}/cancel", "POST /sessions/{id}/longtasks/{workflowID}/finalize",
 			"POST /sessions/{id}/longtasks/{workflowID}/lookup", "POST /sessions/{id}/longtasks/{workflowID}/rollback",
 			"POST /sessions/{id}/longtasks/{workflowID}/gc", "GET /sessions/{id}/permissions",
+			"GET /sessions/{id}/background-tasks", "POST /sessions/{id}/background-tasks/{taskID}/cancel",
 			"POST /sessions/{id}/permissions/{requestID}/approve", "POST /sessions/{id}/permissions/{requestID}/deny",
 		},
 		"routes_templates.go": {
@@ -133,6 +134,12 @@ func TestStaticRoutePatternsHaveSingleOwner(t *testing.T) {
 			"POST /sessions/{id}/turns/{turnID}/resume", "POST /sessions/{id}/attachments",
 			"GET /sessions/{id}/attachments/{attachmentID}", "POST /sessions/{id}/commands",
 			"GET /sessions/{id}/events",
+		},
+		// A side question is not a turn, so its routes are owned by their own
+		// file: the ownership check is what keeps them from being folded back
+		// into the messages route.
+		"routes_side_query.go": {
+			"POST /sessions/{id}/side-query", "GET /sessions/{id}/side-query/{sqID}",
 		},
 	}
 	for file, patterns := range expectedOwners {

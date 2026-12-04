@@ -11,8 +11,9 @@ import type { SessionTimelineEntry, DurableSubagentReview, DurableSubagentMerge,
 import { type ReviewMergeFilter, buildReviewMergeSummary, defaultReviewMergeJobId, shouldAutoLoadReview } from "./reviewMergeCenter";
 import { useConversationLayoutStore, type DockTab, DOCK_TABS } from "./layout/layoutStore";
 import { useBrowserViewStore } from "../browser/browserViewStore";
+import { useSideQuestionStore } from "./sideQuestionStore";
 import { getMeta, openSession, getNote, saveNote, getSnapshot, getSessionTimeline, getSessionTimelinePage, getSessionCompactions, listSessionSubagents, listSessionLongTasks, listPackageCommands, listCommands, listPackageRoles, getSessionContextInspector, getSessionContextUsage, getActiveSessionSkills, getModels, listSessions, approveSessionPermission, denySessionPermission, deleteSession, renameSession, APIError, cancelSessionTurn, cancelQueuedTurn, steerQueuedTurn, retrySessionTurn, resumeSessionTurn, setSessionModel, unloadSessionSkill, forkSession, reviewSessionSubagent, cancelSessionSubagent, resumeSessionSubagent, mergeSessionSubagent, runSessionLongTask, cancelSessionLongTask, finalizeSessionLongTaskStory, executeCommand, uploadAttachments, submitMessage, listSkillsCatalog, listSessionSkills, listMCPServers, listAgentTemplates, listControlNodes } from "../../lib/api";
-import type { SkillCatalogEntry, Snapshot, TurnCapabilities, TurnDelivery } from "../../lib/types";
+import type { SideQueryPayload, SkillCatalogEntry, Snapshot, TurnCapabilities, TurnDelivery } from "../../lib/types";
 import { applyTurnCapabilities } from "./turnCapabilities";
 import type { TerminalExecutionConfig } from "../../lib/terminalClient";
 import { streamEvents } from "../../lib/sse";
@@ -609,6 +610,32 @@ export function useChatSessionState(layout: ChatLayoutState) {
                 queryClient.setQueryData(key, updated);
               } else if (!current?.turns?.some((turn) => turn.id === turnId)) {
                 void queryClient.invalidateQueries({ queryKey: key });
+              }
+              return;
+            }
+            if (event.type.startsWith("side_query_")) {
+              // Side-question events are panel-only and return EARLY: the backend
+              // refuses to journal them, so letting them reach appendTimelineEvent
+              // would show a "conversation" entry that does not exist in history —
+              // and the model would not remember it on the next turn. Same early
+              // return shape as turn_capabilities_changed / browser.step.
+              const payload = (event.payload ?? {}) as SideQueryPayload;
+              const id = event.side_query_id || payload.side_query_id || "";
+              if (id) {
+                const store = useSideQuestionStore.getState();
+                if (event.type === "side_query_started") {
+                  store.begin(id, payload.question ?? "");
+                } else if (event.type === "side_query_delta") {
+                  if (payload.delta) store.applyDelta(id, payload.delta);
+                } else if (event.type === "side_query_completed") {
+                  store.complete(id, payload.answer ?? "", {
+                    model: payload.model,
+                    suppressedToolCalls: payload.suppressed_tool_calls,
+                    durationMs: payload.duration_ms,
+                  });
+                } else {
+                  store.fail(id, payload.error || "side query failed");
+                }
               }
               return;
             }

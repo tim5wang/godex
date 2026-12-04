@@ -217,6 +217,9 @@ export interface CommandResult {
   diagnostics?: string[];
   dispatched_turn_id?: string;
   dispatched_job_id?: string;
+  /** Set by /btw: a side question is neither a turn nor a job, so it gets its
+   *  own id rather than overloading dispatched_turn_id. */
+  side_query_id?: string;
 }
 
 export interface PackageRoleEntry {

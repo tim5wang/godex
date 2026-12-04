@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/tim5wang/godex/internal/agent"
+	"github.com/tim5wang/godex/internal/core/background"
 	"github.com/tim5wang/godex/internal/services/backend"
 	"github.com/tim5wang/godex/internal/tools"
 )
@@ -252,6 +254,47 @@ func registerWorkflowRoutes(mux *http.ServeMux, service *backend.Service, protec
 		}
 		writeJSON(w, http.StatusOK, resolution)
 	})))
+	// Running background tasks owned by this session. They have no other HTTP
+	// surface: the background tool reports results into the conversation, so
+	// before this route the Status panel could show LongTasks but not the
+	// processes the `background` tool had started in the same conversation.
+	//
+	// The manager behind this is process-wide, so the handler is session-scoped
+	// and the service filters by Task.SessionID; a global list would publish
+	// every conversation's commands to any authenticated caller.
+	mux.Handle("GET /sessions/{id}/background-tasks", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		items, err := service.ListBackgroundTasks(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeError(w, statusForSessionError(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, items)
+	})))
+	// Cancel one running background task of this session, using the manager's
+	// existing Cancel semantics (process tree killed, terminal status recorded).
+	mux.Handle("POST /sessions/{id}/background-tasks/{taskID}/cancel", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		err := service.CancelBackgroundTask(r.Context(), r.PathValue("id"), r.PathValue("taskID"))
+		if err != nil {
+			writeError(w, statusForBackgroundTaskError(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"canceled": true})
+	})))
 	// Agent templates (talent market): CRUD over builtin/user/package-derived
 	// presets selected at session creation time.
+}
+
+// statusForBackgroundTaskError maps a background cancel failure to its HTTP form.
+//
+// A task owned by another session reports not-found, not forbidden: the endpoint
+// takes only a task id, and "forbidden" would confirm that the id exists
+// somewhere else, turning it into an enumeration oracle across conversations.
+func statusForBackgroundTaskError(err error) int {
+	if errors.Is(err, background.ErrTaskNotFound) {
+		return http.StatusNotFound
+	}
+	if errors.Is(err, background.ErrTaskNotRunning) {
+		return http.StatusConflict
+	}
+	return statusForSessionError(err)
 }

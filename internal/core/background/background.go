@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -143,6 +144,11 @@ type Task struct {
 	idleResetAt     time.Time
 	idleWindow      time.Duration
 	cancelRequested bool
+	// output is the capture the process writes into. It is kept so a reader
+	// answering "has this task gone quiet, and for how long" can ask the
+	// capture for its last write time instead of guessing from StartTime.
+	// Tasks restored from disk have no capture: their process is gone.
+	output *tooling.OutputCapture
 }
 
 // Manager handles background tasks
@@ -431,6 +437,7 @@ func (m *Manager) StartWithOptions(id string, cmd *exec.Cmd, timeout time.Durati
 		IdleGrace:          idleGrace,
 		IdleWarningEnabled: idleWarningEnabled && idleGrace > 0 && idleWindow > 0,
 		idleWindow:         idleWindow,
+		output:             output,
 	}
 	if task.Command == "" && len(task.Argv) > 0 {
 		task.Command = strings.Join(task.Argv, " ")
@@ -517,6 +524,83 @@ func (m *Manager) List() []*Task {
 		}
 	}
 	return tasks
+}
+
+// LastOutputAt reports when the process last wrote output, or the zero time
+// when it has not written anything (or when the task was restored from disk and
+// no longer has a live capture).
+//
+// A task that is silent is not necessarily stuck, but the difference between
+// "running for 40 minutes" and "silent for 40 minutes" is what makes an idle
+// timeout decision legible, so readers that show a running task show both.
+func (t *Task) LastOutputAt() time.Time {
+	if t == nil || t.output == nil {
+		return time.Time{}
+	}
+	return t.output.LastWrite()
+}
+
+// RunningForSession returns the running tasks owned by sessionID.
+//
+// Manager.List is process-wide, and one Manager serves every conversation, so
+// handing its result to a caller that acts for a single session would expose
+// other conversations' commands. An empty session id matches nothing: a task
+// started without an owner is not any session's business.
+func (m *Manager) RunningForSession(sessionID string) []*Task {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	tasks := make([]*Task, 0, len(m.tasks))
+	for _, task := range m.tasks {
+		if task.Status != StatusRunning {
+			continue
+		}
+		if strings.TrimSpace(task.SessionID) != sessionID {
+			continue
+		}
+		tasks = append(tasks, task)
+	}
+	// Map iteration is random; a stable order keeps the panel from reshuffling
+	// rows between two polls.
+	sort.Slice(tasks, func(i, j int) bool { return tasks[i].StartTime.Before(tasks[j].StartTime) })
+	return tasks
+}
+
+// ErrTaskNotFound and ErrTaskNotRunning let an HTTP layer answer 404 and 409
+// without string matching on Cancel's messages.
+var (
+	ErrTaskNotFound   = errors.New("background task not found")
+	ErrTaskNotRunning = errors.New("background task not running")
+)
+
+// CancelForSession cancels a running task only when it belongs to sessionID.
+//
+// It exists because Cancel takes a bare task id: a per-session route that called
+// Cancel directly would let any conversation kill any other conversation's
+// process. A task belonging to someone else reports not-found rather than
+// forbidden, so the endpoint cannot be used to enumerate other sessions' tasks.
+func (m *Manager) CancelForSession(sessionID, id string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ErrTaskNotFound
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	task, ok := m.tasks[id]
+	if !ok || strings.TrimSpace(task.SessionID) != sessionID {
+		return ErrTaskNotFound
+	}
+	if task.Status != StatusRunning {
+		return ErrTaskNotRunning
+	}
+	task.cancelRequested = true
+	task.Cancel()
+	return nil
 }
 
 // Cancel cancels a running task
@@ -872,13 +956,50 @@ func (m *Manager) AckIdleWarnings(notifs []Notification) {
 // IdleWarningPending reports whether the watchdog has announced a pending
 // termination for a running task and is counting down its grace window.
 func (m *Manager) IdleWarningPending(id string) bool {
+	return m.IdleWarningState(id).Pending
+}
+
+// IdleWarningState reports the pre-termination notice state of one running task.
+//
+// Pending alone is not enough to act on: an owner looking at "about to be
+// terminated" needs to know how long is left before the kill and whether the
+// notice was even delivered, otherwise the only options are guess or wait. The
+// grace deadline is a private field because it moves (beginIdleWarning opens it,
+// ExtendIdle clears it, fresh output during the window cancels it), so it is
+// read under the lock here rather than by exporting the field.
+type IdleWarningState struct {
+	// Pending is true between the notice and the terminal kill, or until fresh
+	// output cancels it.
+	Pending bool
+	// GraceEndsAt is when the process is killed. Zero unless Pending.
+	GraceEndsAt time.Time
+	// Grace is the configured reaction window, whether or not it is running now.
+	Grace time.Duration
+	// WarningEnabled reports whether a notice would be delivered at all. Grace
+	// without a notice still kills, so "how much time do I have" has to be read
+	// together with "will I be told".
+	WarningEnabled bool
+}
+
+func (m *Manager) IdleWarningState(id string) IdleWarningState {
 	if m == nil {
-		return false
+		return IdleWarningState{}
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	task, ok := m.tasks[id]
-	return ok && task.Status == StatusRunning && task.idleWarned
+	if !ok {
+		return IdleWarningState{}
+	}
+	state := IdleWarningState{
+		Grace:          task.IdleGrace,
+		WarningEnabled: task.IdleWarningEnabled,
+	}
+	if task.Status == StatusRunning && task.idleWarned {
+		state.Pending = true
+		state.GraceEndsAt = task.idleGraceEndsAt
+	}
+	return state
 }
 
 // AckNotifications marks the provided notifications as delivered.

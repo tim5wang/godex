@@ -414,6 +414,12 @@ type Service struct {
 	flowRunsMu sync.Mutex
 	flowRuns   map[agent.FlowRunRef]struct{}
 
+	// sideQueries retains in-flight and just-finished /btw side questions for
+	// this process only. Nothing here is persisted: a side question leaves no
+	// journal entry, so the store exists purely so a reconnecting client can
+	// re-fetch an answer it already had an id for.
+	sideQueries sideQueryRegistry
+
 	flowReconcilerMu     sync.Mutex
 	flowReconcilerCancel context.CancelFunc
 	flowReconcilerDone   chan struct{}

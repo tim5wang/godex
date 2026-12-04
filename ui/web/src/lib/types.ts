@@ -750,7 +750,7 @@ export interface PendingPermission {
 export interface PermissionResolution {
   request_id: string;
   decision: "allow" | "deny" | "pending" | "abstain";
-  scope?: "once" | "session";
+  scope?: "once" | "session" | "pattern";
   reason?: string;
   request: PermissionRequest;
   resolved_at: string;

@@ -4,6 +4,53 @@ import { useI18n } from "../../../i18n";
 import { useState, useMemo, useEffect } from "react";
 import { Alert, Space, Typography, Tag, Button, Empty, List, Card } from "antd";
 import { permissionRequestTitle, permissionRequestSummary, formatTimelineTime } from "../../../lib/timelineUtils";
+import { rememberedApproval, type ApprovalScope } from "../../../lib/approvalScope";
+
+// The wider button must say what it actually grants. For node_exec the backend
+// remembers "this node + this command prefix", never the session, so the label
+// names the node instead of claiming a session-wide unlock. Requests without a
+// node id get no wider button at all, because the backend refuses to remember
+// them (it falls back to a single-use grant) and offering one would be a lie.
+function AllowButtons({
+  item,
+  busy,
+  approving,
+  denying,
+  t,
+}: {
+  item: PendingPermission;
+  busy: boolean;
+  approving: ReturnType<typeof useMutation<unknown, Error, { requestId: string; scope: ApprovalScope }>>;
+  denying: ReturnType<typeof useMutation<unknown, Error, { requestId: string }>>;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}) {
+  const remembered = rememberedApproval(item);
+  return (
+    <Space wrap>
+      <Button size="small" disabled={busy} onClick={() => approving.mutate({ requestId: item.id, scope: "once" })}>
+        {t("chat.allowOnce")}
+      </Button>
+      {remembered ? (
+        <Button
+          size="small"
+          type="primary"
+          disabled={busy}
+          onClick={() => approving.mutate({ requestId: item.id, scope: remembered.scope })}
+        >
+          {t(remembered.labelKey, { node: remembered.node })}
+        </Button>
+      ) : null}
+      <Button size="small" danger disabled={busy} onClick={() => denying.mutate({ requestId: item.id })}>
+        {t("chat.deny")}
+      </Button>
+      {remembered?.scope === "pattern" ? (
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          {t("chat.allowNodeExecPrefixHint")}
+        </Typography.Text>
+      ) : null}
+    </Space>
+  );
+}
 
 export function ApprovalBanner({
   items,
@@ -11,7 +58,7 @@ export function ApprovalBanner({
   denying,
 }: {
   items: PendingPermission[];
-  approving: ReturnType<typeof useMutation<unknown, Error, { requestId: string; scope: "once" | "session" }>>;
+  approving: ReturnType<typeof useMutation<unknown, Error, { requestId: string; scope: ApprovalScope }>>;
   denying: ReturnType<typeof useMutation<unknown, Error, { requestId: string }>>;
 }) {
   const { t } = useI18n();
@@ -51,17 +98,7 @@ export function ApprovalBanner({
           <Space direction="vertical" size={6} style={{ width: "100%" }}>
             <Typography.Text>{permissionRequestSummary(item)}</Typography.Text>
             {item.reason ? <Typography.Text type="secondary">{item.reason}</Typography.Text> : null}
-            <Space wrap>
-              <Button size="small" disabled={busy} onClick={() => approving.mutate({ requestId: item.id, scope: "once" })}>
-                {t("chat.allowOnce")}
-              </Button>
-              <Button size="small" type="primary" disabled={busy} onClick={() => approving.mutate({ requestId: item.id, scope: "session" })}>
-                {t("chat.allowSession")}
-              </Button>
-              <Button size="small" danger disabled={busy} onClick={() => denying.mutate({ requestId: item.id })}>
-                {t("chat.deny")}
-              </Button>
-            </Space>
+            <AllowButtons item={item} busy={busy} approving={approving} denying={denying} t={t} />
           </Space>
         }
       />
@@ -75,7 +112,7 @@ export function ApprovalList({
   denying,
 }: {
   items: PendingPermission[];
-  approving: ReturnType<typeof useMutation<unknown, Error, { requestId: string; scope: "once" | "session" }>>;
+  approving: ReturnType<typeof useMutation<unknown, Error, { requestId: string; scope: ApprovalScope }>>;
   denying: ReturnType<typeof useMutation<unknown, Error, { requestId: string }>>;
 }) {
   const { t } = useI18n();
@@ -97,17 +134,7 @@ export function ApprovalList({
                 </Space>
                 <Typography.Text type="secondary">{permissionRequestSummary(item)}</Typography.Text>
                 {item.reason ? <Alert type="info" message={item.reason} /> : null}
-                <Space wrap>
-                  <Button size="small" disabled={busy} onClick={() => approving.mutate({ requestId: item.id, scope: "once" })}>
-                    {t("chat.allowOnce")}
-                  </Button>
-                  <Button size="small" type="primary" disabled={busy} onClick={() => approving.mutate({ requestId: item.id, scope: "session" })}>
-                    {t("chat.allowSession")}
-                  </Button>
-                  <Button size="small" danger disabled={busy} onClick={() => denying.mutate({ requestId: item.id })}>
-                    {t("chat.deny")}
-                  </Button>
-                </Space>
+                <AllowButtons item={item} busy={busy} approving={approving} denying={denying} t={t} />
               </Space>
             </Card>
           </List.Item>

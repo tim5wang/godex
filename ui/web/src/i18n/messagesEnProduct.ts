@@ -137,6 +137,8 @@ export const enProductMessages = {
       allowing: "Allowing...",
       allowOnce: "Allow once",
       allowSession: "Allow session",
+      allowNodeExecPrefix: "Allow this command prefix on {node}",
+      allowNodeExecPrefixHint: "High-risk commands ignore prefix grants and always ask again.",
       denying: "Denying...",
       deny: "Deny",
       contextRecallTitle: "Context & Recall",

@@ -6,6 +6,7 @@ import { Tabs, Button, Badge, Space } from "antd";
 import { CompressOutlined } from "@ant-design/icons";
 import type { TimelineFilterState } from "../../../lib/timelineUtils";
 import { ApprovalList } from "./ApprovalPanels";
+import type { ApprovalScope } from "../../../lib/approvalScope";
 import { ContextRecallPanel } from "./ContextPanels";
 import { TurnList, AvailableSubagentRoles, SubagentList, LongTaskList } from "./TurnSubagentPanels";
 import { TimelineList } from "./TimelinePanels";
@@ -45,7 +46,7 @@ export function InspectorTabs(props: {
   activeSkills: SkillActivation[];
   activeSkillsLoading: boolean;
   unloadingSkill: ReturnType<typeof useMutation<SkillActivation, Error, string>>;
-  approving: ReturnType<typeof useMutation<unknown, Error, { requestId: string; scope: "once" | "session" }>>;
+  approving: ReturnType<typeof useMutation<unknown, Error, { requestId: string; scope: ApprovalScope }>>;
   denying: ReturnType<typeof useMutation<unknown, Error, { requestId: string }>>;
   reviewingSubagent: ReturnType<typeof useMutation<unknown, Error, string>>;
   cancelingSubagent: ReturnType<typeof useMutation<unknown, Error, string>>;

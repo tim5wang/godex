@@ -137,6 +137,8 @@ export const zhProductMessages = {
       allowing: "批准中...",
       allowOnce: "批准一次",
       allowSession: "批准当前会话",
+      allowNodeExecPrefix: "允许节点 {node} 上此前缀命令",
+      allowNodeExecPrefixHint: "高危命令不受前缀授权影响，仍会逐次询问。",
       denying: "拒绝中...",
       deny: "拒绝",
       contextRecallTitle: "上下文与召回",

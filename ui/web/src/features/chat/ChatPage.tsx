@@ -12,6 +12,7 @@ import { type ReviewMergeFilter, buildReviewMergeSummary, defaultReviewMergeJobI
 import { useConversationLayoutStore, type DockTab, DOCK_TABS } from "./layout/layoutStore";
 import { getMeta, openSession, getNote, saveNote, getSnapshot, getSessionTimeline, getSessionTimelinePage, getSessionCompactions, getSessionTranscript, listSessionSubagents, listSessionLongTasks, listPackageCommands, listCommands, listPackageRoles, getSessionContextInspector, getActiveSessionSkills, getModels, listSessions, approveSessionPermission, denySessionPermission, deleteSession, renameSession, APIError, cancelSessionTurn, cancelQueuedTurn, steerQueuedTurn, retrySessionTurn, resumeSessionTurn, setSessionModel, setSessionACPAgentModel, setSessionACPAgentReasoningEffort, discoverACPAgentConfigOptions, unloadSessionSkill, forkSession, reviewSessionSubagent, cancelSessionSubagent, resumeSessionSubagent, mergeSessionSubagent, runSessionLongTask, cancelSessionLongTask, finalizeSessionLongTaskStory, listSkillsCatalog, listAgentTemplates } from "../../lib/api";
 import type { SkillCatalogEntry } from "../../lib/types";
+import type { ApprovalScope } from "../../lib/approvalScope";
 import type { TerminalExecutionConfig } from "../../lib/terminalClient";
 import { streamEvents } from "../../lib/sse";
 import { isLongTaskRefluxMessage, LongTaskRefluxBubble } from "./LongTaskRefluxBubble";
@@ -216,7 +217,7 @@ export function useChatPageController() {
 
 
   const approvePermissionMutation = useMutation({
-    mutationFn: async ({ requestId, scope }: { requestId: string; scope: "once" | "session" }) =>
+    mutationFn: async ({ requestId, scope }: { requestId: string; scope: ApprovalScope }) =>
       approveSessionPermission(token || null, openQuery.data!.session_id, requestId, scope),
     onSuccess: async () => {
       await Promise.all([

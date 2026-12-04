@@ -78,9 +78,18 @@ func TestNodeExecDefaultPolicyRequiresApproval(t *testing.T) {
 	}
 }
 
-// TestNodeExecApprovalIsPerCall is the hard requirement: approving one call must
-// not admit the next one, even for the exact same command.
-func TestNodeExecApprovalIsPerCall(t *testing.T) {
+// TestNodeExecApprovalRemembersNodeAndCommandPrefix replaces the old
+// TestNodeExecApprovalIsPerCall. That test pinned "one approval admits exactly
+// one call"; the card widened the rule to "same node + same command prefix is
+// remembered", and this test pins exactly that much and no more:
+//
+//   - the first call is pending;
+//   - after approving, the same prefix does NOT ask again;
+//   - a different command prefix asks again.
+//
+// The "no wider than that" half is pinned by
+// TestNodeExecSessionGrantOnlyCoversItsNodeAndPrefix below.
+func TestNodeExecApprovalRemembersNodeAndCommandPrefix(t *testing.T) {
 	manager := NewDefaultPermissionManager()
 	req := nodeExecRequest("session-1", "systemctl restart app")
 
@@ -88,94 +97,130 @@ func TestNodeExecApprovalIsPerCall(t *testing.T) {
 	if first.Decision != PermissionPending {
 		t.Fatalf("first call must be pending, got %+v", first)
 	}
-	if _, err := manager.ApprovePending("session-1", first.RequestID, PermissionGrantOnce); err != nil {
+	resolution, err := manager.ApprovePending("session-1", first.RequestID, PermissionGrantSession)
+	if err != nil {
 		t.Fatalf("approve: %v", err)
 	}
+	if resolution.Scope != PermissionGrantPattern {
+		t.Fatalf("a session grant on node_exec must be recorded as a pattern grant, got %q", resolution.Scope)
+	}
 
-	// The approved call itself runs: the once-grant is consumed here.
+	// The approved call runs.
 	if approved := manager.Evaluate(req); approved.Decision != PermissionAllow {
 		t.Fatalf("the approved call should run, got %+v", approved)
 	}
-
-	// The identical command must now ask again.
-	second := manager.Evaluate(req)
-	if second.Decision != PermissionPending {
-		t.Fatalf("the identical command must re-enter approval on the next call, got %+v", second)
-	}
-	// The request id is derived from the request fingerprint, so re-entering
-	// approval for the same command reuses it. What matters is that the pending
-	// entry exists again and that only one call is admitted per approval.
-	if second.RequestID == "" {
-		t.Fatal("expected a pending request id")
-	}
-	if len(manager.ListPending("session-1")) != 1 {
-		t.Fatalf("expected exactly one pending approval, got %+v", manager.ListPending("session-1"))
-	}
-
-	// Approving again admits exactly one more call, then it is pending again.
-	if _, err := manager.ApprovePending("session-1", second.RequestID, PermissionGrantOnce); err != nil {
-		t.Fatalf("approve second: %v", err)
-	}
+	// A second call at the same prefix on the same node does not ask again.
 	if again := manager.Evaluate(req); again.Decision != PermissionAllow {
-		t.Fatalf("second approval should admit one call, got %+v", again)
+		t.Fatalf("the remembered prefix must not re-enter approval, got %+v", again)
 	}
-	if third := manager.Evaluate(req); third.Decision != PermissionPending {
-		t.Fatalf("third call must still be pending, got %+v", third)
+	if pending := manager.ListPending("session-1"); len(pending) != 0 {
+		t.Fatalf("no pending request should be left behind, got %+v", pending)
 	}
-}
 
-// TestNodeExecSessionWideApprovalCannotBypass: a client that asks for a session
-// or pattern grant must be told, and given, one call only.
-func TestNodeExecSessionWideApprovalCannotBypass(t *testing.T) {
-	for _, requested := range []PermissionGrantScope{
-		PermissionGrantSession, PermissionGrantTask, PermissionGrantPattern, "count:5", "timebox:1h",
-	} {
-		manager := NewDefaultPermissionManager()
-		req := nodeExecRequest("session-1", "uptime")
-
-		pending := manager.Evaluate(req)
-		resolution, err := manager.ApprovePending("session-1", pending.RequestID, requested)
-		if err != nil {
-			t.Fatalf("scope %q: approve: %v", requested, err)
-		}
-		if resolution.Scope != PermissionGrantOnce {
-			t.Fatalf("scope %q must be downgraded to once, got %q", requested, resolution.Scope)
-		}
-		// Exactly one call is admitted by the downgraded grant...
-		if approved := manager.Evaluate(req); approved.Decision != PermissionAllow {
-			t.Fatalf("scope %q should still admit the approved call, got %+v", requested, approved)
-		}
-		// ...and nothing more.
-		if next := manager.Evaluate(req); next.Decision != PermissionPending {
-			t.Fatalf("scope %q left a standing grant: %+v", requested, next)
-		}
+	// A different prefix is an independent decision and must ask again.
+	different := nodeExecRequest("session-1", "rm -rf /var/tmp/app")
+	if result := manager.Evaluate(different); result.Decision != PermissionPending {
+		t.Fatalf("a different command prefix must ask again, got %+v", result)
 	}
 }
 
-// TestNodeExecRestoredWiderGrantIsDropped covers session restore: a persisted
-// session grant from another build must not re-open the bypass.
-func TestNodeExecRestoredWiderGrantIsDropped(t *testing.T) {
+// TestNodeExecSessionGrantOnlyCoversItsNodeAndPrefix replaces the old
+// TestNodeExecSessionWideApprovalCannotBypass. A session grant is no longer
+// collapsed to a single call; it becomes "this node + this command prefix".
+// Everything wider still collapses, so the bypass the old test protected is
+// still closed:
+//
+//   - task / count / timebox stay one-shot;
+//   - the grant is bound to the node id, so the same command on another node
+//     asks again;
+//   - the grant does not cover a different command on the same node.
+func TestNodeExecSessionGrantOnlyCoversItsNodeAndPrefix(t *testing.T) {
+	// Only session and pattern reach pattern scope; the wider-or-repeating scopes
+	// collapse to `once`, exactly as before this card.
+	cases := []struct {
+		requested PermissionGrantScope
+		want      PermissionGrantScope
+	}{
+		{PermissionGrantSession, PermissionGrantPattern},
+		{PermissionGrantPattern, PermissionGrantPattern},
+		{PermissionGrantTask, PermissionGrantOnce},
+		{PermissionGrantOnce, PermissionGrantOnce},
+		{"count:5", PermissionGrantOnce},
+		{"timebox:1h", PermissionGrantOnce},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.requested), func(t *testing.T) {
+			manager := NewDefaultPermissionManager()
+			req := nodeExecRequest("session-1", "uptime")
+			pending := manager.Evaluate(req)
+			resolution, err := manager.ApprovePending("session-1", pending.RequestID, tc.requested)
+			if err != nil {
+				t.Fatalf("approve: %v", err)
+			}
+			if resolution.Scope != tc.want {
+				t.Fatalf("scope %q recorded as %q, want %q", tc.requested, resolution.Scope, tc.want)
+			}
+			// The approved call always runs.
+			if approved := manager.Evaluate(req); approved.Decision != PermissionAllow {
+				t.Fatalf("the approved call should run, got %+v", approved)
+			}
+			if tc.want == PermissionGrantOnce {
+				if next := manager.Evaluate(req); next.Decision != PermissionPending {
+					t.Fatalf("scope %q must still admit exactly one call, got %+v", tc.requested, next)
+				}
+				return
+			}
+			// A pattern grant must not leak across nodes...
+			onOtherNode := nodeExecRequest("session-1", "uptime")
+			onOtherNode.Input["id"] = "node-b"
+			if result := manager.Evaluate(onOtherNode); result.Decision != PermissionPending {
+				t.Fatalf("scope %q must not cover another node, got %+v", tc.requested, result)
+			}
+			// ...nor across commands on the same node.
+			otherCommand := nodeExecRequest("session-1", "reboot")
+			if result := manager.Evaluate(otherCommand); result.Decision != PermissionPending {
+				t.Fatalf("scope %q must not cover another command, got %+v", tc.requested, result)
+			}
+		})
+	}
+}
+
+// TestNodeExecRestoredGrantsAreScopedToPattern covers session restore. The old
+// TestNodeExecRestoredWiderGrantIsDropped dropped every non-`once` grant; now a
+// pattern grant (which carries the node id in its key) may be restored, while
+// anything above it — or a pattern that no longer satisfies the per-node
+// policy — is still dropped.
+func TestNodeExecRestoredGrantsAreScopedToPattern(t *testing.T) {
 	req := nodeExecRequest("session-1", "uptime")
 
-	persisted := NewDefaultPermissionManager()
-	pending := persisted.Evaluate(req)
-	if pending.Decision != PermissionPending {
-		t.Fatalf("expected pending, got %+v", pending)
-	}
-	state := persisted.ExportSession("session-1")
-	if len(state.Overrides) != 0 {
-		t.Fatalf("no override should exist yet: %+v", state.Overrides)
-	}
-	// Simulate an older build that recorded a session-wide allow.
-	state.Overrides = append(state.Overrides, PermissionOverrideState{
-		Request: req,
-		Result:  PermissionResult{Decision: PermissionAllow, Scope: string(PermissionGrantSession)},
-	})
-
+	// A pattern grant written by this build must survive a restart.
 	restored := NewDefaultPermissionManager()
-	restored.RestoreSession("session-1", state)
-	if result := restored.Evaluate(req); result.Decision != PermissionPending {
-		t.Fatalf("a restored session grant must not bypass node_exec approval, got %+v", result)
+	restored.RestoreSession("session-1", PermissionSessionState{Overrides: []PermissionOverrideState{{
+		Request: req,
+		Result:  PermissionResult{Decision: PermissionAllow, Scope: string(PermissionGrantPattern)},
+	}}})
+	if result := restored.Evaluate(req); result.Decision != PermissionAllow {
+		t.Fatalf("a restored pattern grant should be honoured, got %+v", result)
+	}
+	// ...but only for its own node.
+	onOtherNode := nodeExecRequest("session-1", "uptime")
+	onOtherNode.Input["id"] = "node-b"
+	if result := restored.Evaluate(onOtherNode); result.Decision != PermissionPending {
+		t.Fatalf("a restored pattern grant must not cover another node, got %+v", result)
+	}
+
+	// Every wider scope stays dropped, as before this card.
+	for _, scope := range []PermissionGrantScope{PermissionGrantSession, PermissionGrantTask, "count:5", "timebox:1h"} {
+		t.Run("drops "+string(scope), func(t *testing.T) {
+			manager := NewDefaultPermissionManager()
+			manager.RestoreSession("session-1", PermissionSessionState{Overrides: []PermissionOverrideState{{
+				Request: req,
+				Result:  PermissionResult{Decision: PermissionAllow, Scope: string(scope)},
+			}}})
+			if result := manager.Evaluate(req); result.Decision != PermissionPending {
+				t.Fatalf("a restored %q grant must not bypass node_exec approval, got %+v", scope, result)
+			}
+		})
 	}
 }
 

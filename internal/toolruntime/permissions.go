@@ -415,6 +415,18 @@ func (m *PermissionManager) SetNodeExecPolicy(resolver func(nodeID string) strin
 	m.ReplaceRules(permissionRulesForPolicy(policy)...)
 }
 
+// currentPolicy returns the last applied policy. It exists so helpers that do
+// not already hold the lock (AllowPattern) can consult the per-node settings
+// without racing an ApplyPolicy or a SetNodeExecPolicy.
+func (m *PermissionManager) currentPolicy() PermissionPolicy {
+	if m == nil {
+		return PermissionPolicy{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.policy
+}
+
 func (m *PermissionManager) setPendingTTL(seconds int) {
 	if m == nil {
 		return
@@ -471,7 +483,18 @@ func (m *PermissionManager) Evaluate(req PermissionRequest) PermissionResult {
 	defer m.mu.Unlock()
 	m.pruneExpiredLocked()
 
+	patternKey := permissionPatternKey(req)
+	patternApplies := patternGrantApplies(m.policy, req)
 	for _, candidate := range permissionDecisionKeys(req) {
+		if !patternApplies && patternKey != "" && candidate == patternKey {
+			// A remembered prefix grant must not speak for this call. The
+			// high-risk floor, a tightened profile, a node whose policy is not
+			// `approve`, a request with no node id, and a session with
+			// interactive approval switched off all invalidate the pattern HERE
+			// rather than only at write time, so an existing grant can never
+			// outlive the conditions it was granted under.
+			continue
+		}
 		if result, ok := m.consumeOverrideLocked(candidate); ok {
 			return result
 		}
@@ -531,7 +554,8 @@ func (m *PermissionManager) AllowOnce(req PermissionRequest) {
 // time. It is a no-op (well, a one-time fallback) when the request does
 // not produce a stable pattern (for example bash commands that
 // ClassifyShellCommandRisk cannot fingerprint, or tool calls with no
-// paths).
+// paths), and for node_exec requests whose pattern the per-node policy does
+// not allow to be remembered (see patternGrantApplies).
 func (m *PermissionManager) AllowPattern(req PermissionRequest, reason string) {
 	if m == nil {
 		return
@@ -541,6 +565,15 @@ func (m *PermissionManager) AllowPattern(req PermissionRequest, reason string) {
 		// call still goes through and we do not accidentally widen the
 		// grant beyond a single fingerprint.
 		m.AllowOnce(req)
+		return
+	}
+	if !patternGrantApplies(m.currentPolicy(), req) {
+		// A pattern exists, but this request's policy refuses to remember it
+		// (high-risk command, `review` node, tightened profile, non-`approve`
+		// node, interactive approval off). Recording nothing — not even a
+		// one-shot — is deliberate: a `review` node must go through the
+		// reviewer again next time, and a high-risk command must re-enter
+		// approval. A once grant here would silently satisfy that next call.
 		return
 	}
 	trimmed := strings.TrimSpace(reason)
@@ -653,10 +686,16 @@ func (m *PermissionManager) RestoreSession(sessionID string, state PermissionSes
 		if strings.TrimSpace(req.SessionID) != sessionID {
 			continue
 		}
-		if requiresPerCallApproval(req) && storedPermissionGrantScope(item) != PermissionGrantOnce {
+		if requiresPerCallApproval(req) {
 			// A wider grant persisted by an older build must not resurrect a
-			// bypass for a per-call tool.
-			continue
+			// bypass for a per-call tool. A `pattern` grant IS restorable — it is
+			// node + command prefix, which is exactly what this build remembers —
+			// but only while patternGrantApplies still holds; anything above
+			// `pattern` is dropped.
+			scope := storedPermissionGrantScope(item)
+			if scope != PermissionGrantOnce && !(scope == PermissionGrantPattern && patternGrantApplies(m.policy, req)) {
+				continue
+			}
 		}
 		m.decisions[permissionOverrideKey(req, storedPermissionGrantScope(item))] = permissionOverride{
 			request:   req,
@@ -720,7 +759,11 @@ func (m *PermissionManager) ApprovePending(sessionID, requestID string, scope Pe
 	if requiresPerCallApproval(pending.Request) {
 		// Report and record the scope actually granted: a client asking for a
 		// session grant on a per-call tool must not be told (or given) one.
-		scope = PermissionGrantOnce
+		// A per-call tool can still remember its node + command prefix, so
+		// `session` becomes `pattern` rather than `once` — but never anything
+		// wider than that.
+		parsed = widenPerCallGrant(parsed, m.policy, pending.Request)
+		scope = parsed.kind
 	}
 	if m.pendingExpiredLocked(pending) {
 		delete(m.pending, requestID)
@@ -845,11 +888,19 @@ func (m *PermissionManager) setSessionDecisionLocked(req PermissionRequest, resu
 		parsed = parsedPermissionGrant{kind: PermissionGrantSession}
 	}
 	if requiresPerCallApproval(req) {
-		// Downgrade any wider grant (task / session / pattern / count /
-		// timebox) to a single-use allow bound to this exact fingerprint, so a
-		// second identical call has to re-enter pending approval.
-		parsed = parsedPermissionGrant{kind: PermissionGrantOnce}
-		scope = PermissionGrantOnce
+		if result.Decision == PermissionAllow {
+			// A `session` (or `pattern`) grant on a per-call tool means "remember
+			// the node + command prefix", which is the narrowest thing node_exec
+			// can remember. task / session / count / timebox still collapse to a
+			// single use; deny keeps its old one-call lifetime.
+			parsed = widenPerCallGrant(parsed, m.policy, req)
+		} else {
+			parsed = parsedPermissionGrant{kind: PermissionGrantOnce}
+		}
+		scope = parsed.kind
+		// Report what was actually stored, so a caller that asked for
+		// "session" is never told (or persisted) a scope it did not get.
+		result.Scope = string(parsed.kind)
 	}
 	override := permissionOverride{request: clonePermissionRequest(req), result: result, remaining: -1}
 	switch parsed.kind {
@@ -1468,6 +1519,14 @@ func permissionDecisionKey(req PermissionRequest) string {
 		parts = append(parts, strings.TrimSpace(path))
 	}
 	parts = append(parts, strings.TrimSpace(req.Command))
+	if strings.ToLower(strings.TrimSpace(req.ToolName)) == "node_exec" {
+		// Bind even a single-use grant to the node: without the id an `once`
+		// approval collected for node A would admit one identical command on
+		// node B, which is a cross-node bypass however short-lived.
+		if nodeID := strings.TrimSpace(asString(req.Input["id"])); nodeID != "" {
+			parts = append(parts, nodeID)
+		}
+	}
 	return strings.Join(parts, "|")
 }
 
@@ -1537,6 +1596,66 @@ func permissionSessionToolKey(req PermissionRequest) string {
 	}
 }
 
+// patternGrantApplies reports whether a pattern-scoped (remembered) allow may
+// be recorded for, and later matched against, this request.
+//
+// For every pre-existing tool that is simply "is there a stable pattern key".
+// node_exec adds the conditions the per-node policy imposes on remembering a
+// command prefix; the same predicate gates recording (AllowPattern / the three
+// downgrade points) and matching (Evaluate), so a grant can never be used in a
+// regime it would not have been issued in.
+func patternGrantApplies(policy PermissionPolicy, req PermissionRequest) bool {
+	if strings.ToLower(strings.TrimSpace(req.ToolName)) != "node_exec" {
+		return permissionPatternKey(req) != ""
+	}
+	// No node id or no command prefix means no pattern: the caller falls back
+	// to a single-use grant instead of inventing a wider key.
+	if strings.TrimSpace(asString(req.Input["id"])) == "" || commandApprovalPattern(req.Command) == "" {
+		return false
+	}
+	// The high-risk floor. A command the classifier refuses to vouch for is
+	// never remembered and never matched, so approving `git push origin main`
+	// cannot admit `git push <(curl ...)` later.
+	if tooling.ClassifyShellCommandRisk(req.Command).Level == tooling.ShellRiskHigh {
+		return false
+	}
+	// Only an `approve` node reaches approval at all, so it is the only node
+	// whose approval can be remembered. `trusted` needs no record, and
+	// remembering a prefix on a `review` node would silently downgrade review
+	// into a silent allow.
+	if resolveNodeExecApproval(policy, strings.TrimSpace(asString(req.Input["id"]))) != NodeExecApprovalApprove {
+		return false
+	}
+	// A tightened profile collapses the whole node policy into manual approval;
+	// remembering a prefix would hand back the automation it just removed.
+	if policy.NodeExecTrustedDisabled {
+		return false
+	}
+	// With interactive approval switched off the node_exec gate still stands.
+	// A remembered prefix must not make that gate look like it is working.
+	if !policy.InteractiveApproval.Enabled {
+		return false
+	}
+	return true
+}
+
+// widenPerCallGrant maps the scope a client asked for on a per-call tool onto
+// the widest scope actually allowed by the request: `once`, or `pattern`
+// (node + command prefix) when patternGrantApplies permits remembering.
+// task / session / count / timebox are always collapsed to `once`; they are the
+// wider grants whose removal is the point of the per-call predicate, and a
+// `session` grant on a per-call tool is expressed as "remember the narrowest
+// thing this tool can remember", not as a session-wide unlock.
+func widenPerCallGrant(parsed parsedPermissionGrant, policy PermissionPolicy, req PermissionRequest) parsedPermissionGrant {
+	if !patternGrantApplies(policy, req) {
+		return parsedPermissionGrant{kind: PermissionGrantOnce}
+	}
+	if parsed.kind == PermissionGrantSession || parsed.kind == PermissionGrantPattern {
+		return parsedPermissionGrant{kind: PermissionGrantPattern}
+	}
+	return parsedPermissionGrant{kind: PermissionGrantOnce}
+}
+
 func permissionPatternKey(req PermissionRequest) string {
 	sessionID := strings.TrimSpace(req.SessionID)
 	toolName := strings.TrimSpace(req.ToolName)
@@ -1551,6 +1670,20 @@ func permissionPatternKey(req PermissionRequest) string {
 			return ""
 		}
 		parts = append(parts, pattern)
+	case "node_exec":
+		// A remembered grant for remote execution is scoped to BOTH the node
+		// and the command prefix. Without the node id the key would admit the
+		// same command on every node, so a missing id yields no key at all and
+		// AllowPattern falls back to a single-use grant.
+		nodeID := strings.TrimSpace(asString(req.Input["id"]))
+		if nodeID == "" {
+			return ""
+		}
+		pattern := commandApprovalPattern(req.Command)
+		if pattern == "" {
+			return ""
+		}
+		parts = append(parts, nodeID, pattern)
 	case "write_file", "edit_file", "attach_file", "skill", "install_package", "remove_package":
 		pattern := pathApprovalPattern(req.Paths)
 		if pattern == "" {

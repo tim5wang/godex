@@ -6,6 +6,7 @@ import type {
   PermissionResolution,
 } from "./types";
 import { request } from "./apiClient";
+import type { ApprovalScope } from "./approvalScope";
 
 export function getSessionPermissions(token: string | null, sessionId: string) {
   return request<PendingPermission[]>(
@@ -19,7 +20,7 @@ export function approveSessionPermission(
   token: string | null,
   sessionId: string,
   requestId: string,
-  scope: "once" | "session",
+  scope: ApprovalScope,
 ) {
   return request<PermissionResolution>(
     `/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/approve`,
@@ -48,7 +49,7 @@ export function approveNodePermission(
   token: string | null,
   sessionId: string,
   requestId: string,
-  scope: "once" | "session",
+  scope: ApprovalScope,
 ) {
   return request<PermissionResolution>(
     `/control/nodes/${encodeURIComponent(nodeID)}/proxy/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/approve`,

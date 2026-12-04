@@ -226,7 +226,7 @@ export interface WorkArchitecturePreview {
   preview_id: string;
   base_revision: number;
   expires_at: string;
-  preview_status?: "draft" | "committed" | "withdrawn";
+  preview_status?: "draft" | "committed" | "withdrawn" | "stale";
   delivery?: ArchitectureDeliveryCard;
 }
 
@@ -235,7 +235,8 @@ export interface ArchitectureDeliveryCard {
   component: string;
   summary: string;
   evidence: { kind: string; resource_id: string; id: string };
-  status: "draft" | "committed" | "withdrawn";
+  /** `stale`: a draft that can no longer be published (the blueprint moved on, or it expired). */
+  status: "draft" | "committed" | "withdrawn" | "stale";
   revision: number;
   expires_at: string;
 }
@@ -476,6 +477,14 @@ export function getWorkArchitecturePreview(token: string | null, desktopId: stri
   return request<WorkArchitecturePreview>(
     `/v1/work-contexts/${encodeURIComponent(desktopId)}/architecture/previews/${encodeURIComponent(previewId)}`,
     { method: "GET", cache: "no-store" },
+    token,
+  );
+}
+
+export function discardWorkArchitecturePreview(token: string | null, desktopId: string, previewId: string) {
+  return request<{ discarded: boolean }>(
+    `/v1/work-contexts/${encodeURIComponent(desktopId)}/architecture/previews/${encodeURIComponent(previewId)}`,
+    { method: "DELETE" },
     token,
   );
 }

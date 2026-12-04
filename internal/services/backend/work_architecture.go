@@ -54,6 +54,16 @@ func (s *Service) WorkArchitectureDeliveries(ctx context.Context, principal iden
 	return store.ArchitectureDeliveries(ctx, principal, resource, s.now())
 }
 
+func (s *Service) DiscardWorkArchitecturePreview(ctx context.Context, principal identity.Principal, contextID, previewID string) error {
+	store, err := s.WorkContexts()
+	if err != nil {
+		return err
+	}
+	resource := identity.Resource{NodeID: s.workArchitectureNode(), ID: strings.TrimSpace(contextID),
+		TenantID: principal.TenantID, OwnerID: principal.UserID}
+	return store.DiscardArchitecturePreview(ctx, principal, resource, strings.TrimSpace(previewID), s.now())
+}
+
 func (s *Service) workArchitectureNode() string {
 	s.configMu.RLock()
 	defer s.configMu.RUnlock()

@@ -334,6 +334,9 @@ func (s *Store) ReadArchitecturePreview(ctx context.Context, principal identity.
 	case change.committed != "":
 		status = "committed"
 	}
+	if current, err := readArchitecture(ctx, tx, resource.TenantID, resource.OwnerID, resource.ID); err == nil {
+		status = draftStatus(status, change.baseRevision, current.Revision, change.expiresAt, now)
+	}
 	result := ArchitectureResult{PreviewID: previewID, BaseRevision: change.baseRevision, ExpiresAt: change.expiresAt, PreviewStatus: status,
 		Delivery: architectureDeliveryCard(resource.ID, previewID, status, change.expiresAt, change.baseRevision)}
 	err = json.Unmarshal([]byte(change.proposal), &result.Architecture)

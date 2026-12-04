@@ -248,7 +248,7 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
         />
         {/* Drafts the agent saved and the owner has not ruled on: they belong next to the
             map they would replace. */}
-        <ArchitectureDeliveries contextId={contextId!} />
+        <ArchitectureDeliveries contextId={contextId!} revision={architecture?.revision ?? 0} />
         {architectureEditorId === contextId && <ArchitectureEditorModal
           key={contextId}
           architecture={architecture}

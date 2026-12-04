@@ -33,6 +33,10 @@ func registerWorkArchitectureRoutes(handle func(string, workContextRoute), servi
 		principal, _ := PrincipalFromContext(r.Context())
 		return service.ReadWorkArchitecturePreview(r.Context(), principal, contextID(r), r.PathValue("previewID"))
 	})
+	handle("DELETE /v1/work-contexts/{id}/architecture/previews/{previewID}", func(r *http.Request, _ *workcontext.Store, _ workcontext.Scope) (any, error) {
+		principal, _ := PrincipalFromContext(r.Context())
+		return map[string]bool{"discarded": true}, service.DiscardWorkArchitecturePreview(r.Context(), principal, contextID(r), r.PathValue("previewID"))
+	})
 	handle("GET /v1/work-contexts/{id}/architecture/deliveries", func(r *http.Request, _ *workcontext.Store, _ workcontext.Scope) (any, error) {
 		principal, _ := PrincipalFromContext(r.Context())
 		return service.WorkArchitectureDeliveries(r.Context(), principal, contextID(r))

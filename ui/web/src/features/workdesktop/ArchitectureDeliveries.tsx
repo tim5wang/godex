@@ -1,7 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
-import { Tag, Typography } from "antd";
+import { useRef } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, Popconfirm, Space, Tag, Typography } from "antd";
 import { useI18n } from "../../i18n";
-import { getWorkArchitecturePreview, listWorkArchitectureDeliveries, workContextQueryKey, type ArchitectureDeliveryCard } from "../../lib/apiWorkContext";
+import { discardWorkArchitecturePreview, getWorkArchitecturePreview, listWorkArchitectureDeliveries, workContextQueryKey, type ArchitectureDeliveryCard } from "../../lib/apiWorkContext";
 import { useNodeContextStore } from "../../store/nodeContext";
 import { useSettingsStore } from "../../store/settings";
 import { ArchitectureDeliveryButton } from "../chat/panels/ArchitectureDeliveryButton";
@@ -38,10 +39,12 @@ export function usePendingArchitectureDraft(contextId: string): ArchitectureDeli
  * dialog to find out what they are being asked. Publishing still happens in the dialog, which
  * owns the versioned confirmation form.
  *
- * History is kept short on purpose: every other open draft, plus only the newest ruled-on
- * one (the one a withdraw would act on). Twelve rows of "published" is a log, not a prompt.
+ * Only what still needs the owner is listed. Once a blueprint is published, the published
+ * map above IS the record, so ruled-on drafts are not repeated here. A draft the blueprint has
+ * moved past ("stale") cannot be published any more; it gets one quiet row saying so and a
+ * discard button, instead of a second picture next to the real one.
  */
-export function ArchitectureDeliveries({ contextId }: { contextId: string }) {
+export function ArchitectureDeliveries({ contextId, revision }: { contextId: string; revision: number }) {
   const { t } = useI18n();
   const token = useSettingsStore((state) => state.token);
   const node = useNodeContextStore((state) => state.nodeID);
@@ -53,21 +56,41 @@ export function ArchitectureDeliveries({ contextId }: { contextId: string }) {
     enabled: !!pending,
     retry: false,
   });
+  const queryClient = useQueryClient();
+  const discard = useMutation({
+    mutationFn: (previewId: string) => discardWorkArchitecturePreview(token || null, contextId, previewId),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: workContextQueryKey(token, node, "architecture-deliveries", contextId) }),
+  });
+  // Rows this mount has offered as publishable. Publishing happens inside the row's dialog, so
+  // the row must outlive the status change or the dialog closes under the owner's hands.
+  const offered = useRef(new Set<string>());
+  if (pending) offered.current.add(pending.evidence.id);
   if (!cards.length) return null;
-  const latestRuled = cards.find((card) => card.status !== "draft");
   // A card this client cannot interpret is never dropped: its summary is all the owner gets.
   const understood = (card: ArchitectureDeliveryCard) => card.schema_version === 1 && card.component === "form";
-  const rest = cards.filter((card) => card !== pending && (card.status === "draft" || card === latestRuled || !understood(card)));
-  const label = (card: ArchitectureDeliveryCard) => (card.schema_version === 1 && card.component === "form"
-    ? `${t("chat.capabilities.draftTitle")} · ${t(`chat.capabilities.draftStatuses.${card.status}`)}`
-    : card.summary);
-  const button = (card: ArchitectureDeliveryCard) => (card.evidence.kind === "architecture_preview" && card.evidence.resource_id === contextId
-    ? <ArchitectureDeliveryButton token={token || null} delivery={card.evidence} /> : null);
+  const rest = cards.filter((card) => card !== pending && (
+    card.status === "draft" || card.status === "stale" || !understood(card) || offered.current.has(card.evidence.id) ||
+    // The publication that produced the current blueprint stays reachable: it is the one a
+    // withdraw can still undo. Older ones could only fail with a conflict.
+    (card.status === "committed" && card.revision === revision)
+  ));
+  const label = (card: ArchitectureDeliveryCard) => (!understood(card) ? card.summary
+    : card.status === "stale" ? t("workDesktop.blueprintDraftStale")
+    : `${t("chat.capabilities.draftTitle")} · ${t(`chat.capabilities.draftStatuses.${card.status}`)}`);
+  const ours = (card: ArchitectureDeliveryCard) => card.evidence.kind === "architecture_preview" && card.evidence.resource_id === contextId;
+  const button = (card: ArchitectureDeliveryCard) => (ours(card) ? (
+    <Space size={4}>
+      {/* The dialog is always the first child: publishing must not remount it. */}
+      <ArchitectureDeliveryButton token={token || null} delivery={card.evidence} />
+      {(card.status === "draft" || card.status === "stale") && understood(card) ? (
+        <Popconfirm title={t("workDesktop.blueprintDraftDiscardConfirm")} okText={t("workDesktop.blueprintDraftDiscard")} onConfirm={() => discard.mutate(card.evidence.id)}>
+          <Button size="small" danger type="text" data-testid="wd-blueprint-draft-discard" loading={discard.isPending && discard.variables === card.evidence.id}>{t("workDesktop.blueprintDraftDiscard")}</Button>
+        </Popconfirm>
+      ) : null}
+    </Space>
+  ) : null);
 
-  // One keyed list, pending first, with the button always the item's first child. Publishing a
-  // draft turns it from "pending" into "latest ruled" in place; were the two rendered in
-  // separate branches, the button would remount at that moment and close the very dialog the
-  // owner just published from.
+  // One keyed list, pending first, so a row keeps its identity when its status changes.
   const items = pending ? [pending, ...rest] : rest;
   return (
     <div className="wd-bp-drafts">

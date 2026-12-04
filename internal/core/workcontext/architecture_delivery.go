@@ -42,6 +42,10 @@ func (s *Store) ArchitectureDeliveries(ctx context.Context, principal identity.P
 		resource.TenantID, resource.ID, resource.OwnerID).Scan(&owner); err != nil {
 		return nil, notFound(err)
 	}
+	current, err := readArchitecture(ctx, s.db, resource.TenantID, resource.OwnerID, resource.ID)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id,base_revision,expires_at,CASE WHEN withdrawn_json<>'' THEN 'withdrawn'
 			WHEN committed_json<>'' THEN 'committed' ELSE 'draft' END
@@ -58,7 +62,39 @@ func (s *Store) ArchitectureDeliveries(ctx context.Context, principal identity.P
 		if err := rows.Scan(&id, &revision, &expires, &status); err != nil {
 			return nil, err
 		}
-		out = append(out, *architectureDeliveryCard(resource.ID, id, status, expires, revision))
+		out = append(out, *architectureDeliveryCard(resource.ID, id, draftStatus(status, revision, current.Revision, expires, now), expires, revision))
 	}
 	return out, rows.Err()
+}
+
+// draftStatus reports a draft that can no longer be published as "stale": the blueprint moved
+// on since it was drawn, or its review window closed. Offering "publish" on such a draft only
+// leads to a conflict, so the owner is told up front and given a way to discard it.
+func draftStatus(status string, base, current int, expires string, now time.Time) string {
+	if status != "draft" {
+		return status
+	}
+	if deadline, err := time.Parse(time.RFC3339Nano, expires); base != current || err != nil || !now.Before(deadline) {
+		return "stale"
+	}
+	return status
+}
+
+// DiscardArchitecturePreview removes a draft that was never published. A published draft is
+// kept: its row holds the receipt a withdraw restores from.
+func (s *Store) DiscardArchitecturePreview(ctx context.Context, principal identity.Principal, resource identity.Resource, previewID string, now time.Time) error {
+	actor := identity.Actor{Principal: principal, NodeID: resource.NodeID}
+	if decision := identity.AuthorizeOperation(actor, identity.ArchitectureCommit, resource, previewID, 0, now); !decision.Allowed {
+		return architectureDenial(decision)
+	}
+	result, err := s.db.ExecContext(ctx, `DELETE FROM wc_architecture_changes
+		WHERE id=? AND tenant_id=? AND context_id=? AND owner_id=? AND node_id=? AND committed_json=''`,
+		previewID, resource.TenantID, resource.ID, resource.OwnerID, resource.NodeID)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: draft not found or already published", ErrConflict)
+	}
+	return nil
 }

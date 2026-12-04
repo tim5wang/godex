@@ -2839,6 +2839,35 @@ test("opens an architecture delivery, submits its versioned form and renders a f
   await expect(dialog.getByRole("combobox")).toHaveCount(0);
 });
 
+test("a draft the blueprint has moved past is not drawn beside it, and can be discarded", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  const seed = seededStore();
+  seed.architectures = { "ctx-1": blueprintDoc() };
+  await install(page, seed);
+  // The server reports a draft drawn on an older revision as stale: publishing it could only
+  // conflict, which is exactly the dead end this replaces.
+  let cards = [{ schema_version: 1, component: "form", summary: "old", evidence: { kind: "architecture_preview", resource_id: "ctx-1", id: "old" }, status: "stale", revision: 0, expires_at: "2099-01-01T00:00:00Z" }];
+  let deleted = "";
+  await page.route("**/api/v1/work-contexts/ctx-1/architecture/deliveries", (route) => route.fulfill({ json: cards }));
+  await page.route("**/api/v1/work-contexts/ctx-1/architecture/previews/old", (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    deleted = "old";
+    cards = [];
+    return route.fulfill({ json: { discarded: true } });
+  });
+  await openSection(page, "概览");
+
+  // ONE picture: the published blueprint. The stale draft is a single row, not a second map.
+  await expect(boards(page).getByTestId("wd-blueprint-viewport")).toHaveCount(1);
+  await expect(boards(page).getByTestId("wd-blueprint-draft")).toHaveCount(0);
+  await expect(boards(page).getByText("这份草稿基于旧版蓝图，已无法发布", { exact: true })).toBeVisible();
+
+  await boards(page).getByTestId("wd-blueprint-draft-discard").click();
+  await page.locator(".ant-popconfirm").getByRole("button", { name: rx("丢弃") }).click();
+  await expect.poll(() => deleted).toBe("old");
+  await expect(boards(page).getByText("这份草稿基于旧版蓝图，已无法发布", { exact: true })).toHaveCount(0);
+});
+
 test("triggers a named employee and keeps the same key when retrying delivery", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   await install(page, seededStore());

@@ -392,6 +392,16 @@ func baseSchema() []SectionSchema {
 			},
 		},
 		{
+			ID:          "tools-background-idle",
+			Label:       "Tools / Background Idle",
+			Description: "What the background tool's idle (no-response) watchdog does when a task goes silent: warn the owner, let it extend the window, and report a timeout instead of a cancel.",
+			Fields: []FieldSchema{
+				{Path: "tools.background_idle.grace_seconds", Label: "Grace Seconds", Description: "Seconds a silent background process may keep running after the pending-termination notice so the owning conversation can extend it. 0 keeps the old behavior: kill as soon as the idle threshold is reached, with no notice.", Type: "int", LiveApply: true, Env: "GODEX_BACKGROUND_IDLE_GRACE_SECONDS"},
+				{Path: "tools.background_idle.warning_enabled", Label: "Warning Enabled", Description: "Send the pending-termination notice before killing. Only effective when grace_seconds > 0.", Type: "bool", LiveApply: true, Env: "GODEX_BACKGROUND_IDLE_WARNING_ENABLED"},
+				{Path: "tools.background_idle.legacy_canceled_status", Label: "Legacy Canceled Status", Description: "Report an idle (no-response) kill as canceled like before, instead of timed_out.", Type: "bool", LiveApply: true, Env: "GODEX_BACKGROUND_IDLE_LEGACY_CANCELED_STATUS"},
+			},
+		},
+		{
 			ID:          "media-moonshot",
 			Label:       "Media / Moonshot",
 			Description: "Optional Moonshot file-extract preprocessing for documents and OCR.",

@@ -239,7 +239,7 @@ func classifySubagentStatus(sa rtbackend.SubagentRow) wbOutcomeStatus {
 		return wbStatusRunning
 	case "completed":
 		return wbStatusReadyForReview
-	case "failed", "cancelled", "canceled", "error", "timeout", "interrupted":
+	case "failed", "cancelled", "canceled", "error", "timeout", "timed_out", "interrupted":
 		return wbStatusFailed
 	}
 	if merge != "" {

@@ -720,6 +720,15 @@ func (m *Manager) resolve(file ConfigFile) (*Config, map[string]fieldOrigin, err
 	resolveInt("tools.loop_guard.max_stalled_task_polling_tools", file.Tools.LoopGuard.MaxStalledTaskPollingTools, "GODEX_LOOP_GUARD_MAX_STALLED_TASK_POLLING_TOOLS", func(v int) {
 		current.Tools.LoopGuard.MaxStalledTaskPollingTools = v
 	})
+	resolveInt("tools.background_idle.grace_seconds", file.Tools.BackgroundIdle.GraceSeconds, "GODEX_BACKGROUND_IDLE_GRACE_SECONDS", func(v int) {
+		current.Tools.BackgroundIdle.Grace = time.Duration(v) * time.Second
+	})
+	resolveBool("tools.background_idle.warning_enabled", file.Tools.BackgroundIdle.WarningEnabled, "GODEX_BACKGROUND_IDLE_WARNING_ENABLED", func(v bool) {
+		current.Tools.BackgroundIdle.WarningEnabled = v
+	})
+	resolveBool("tools.background_idle.legacy_canceled_status", file.Tools.BackgroundIdle.LegacyCanceledStatus, "GODEX_BACKGROUND_IDLE_LEGACY_CANCELED_STATUS", func(v bool) {
+		current.Tools.BackgroundIdle.LegacyCanceledStatus = v
+	})
 	resolveInt("tools.execution.tool_timeout_seconds", file.Tools.Execution.ToolTimeoutSeconds, "GODEX_TOOLS_EXECUTION_TOOL_TIMEOUT_SECONDS", func(v int) {
 		current.Tools.Execution.ToolTimeoutSeconds = v
 	})
@@ -1135,6 +1144,11 @@ func resolveConfigFile(file ConfigFile, homeDir, projectDir, configFile, envFile
 				MaxRepeatedTools:           file.Tools.LoopGuard.MaxRepeatedTools,
 				MaxRepeatedPollingTools:    file.Tools.LoopGuard.MaxRepeatedPollingTools,
 				MaxStalledTaskPollingTools: file.Tools.LoopGuard.MaxStalledTaskPollingTools,
+			},
+			BackgroundIdle: BackgroundIdleConfig{
+				Grace:                time.Duration(file.Tools.BackgroundIdle.GraceSeconds) * time.Second,
+				WarningEnabled:       file.Tools.BackgroundIdle.WarningEnabled,
+				LegacyCanceledStatus: file.Tools.BackgroundIdle.LegacyCanceledStatus,
 			},
 		},
 		Media: MediaConfig{

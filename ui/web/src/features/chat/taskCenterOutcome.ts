@@ -281,7 +281,7 @@ function classifyWorkerStatus(worker: FeedItem): TaskOutcomeStatus {
     }
     return "ready_for_review";
   }
-  if (["failed", "error", "cancelled", "canceled", "interrupted", "timeout"].includes(status)) {
+  if (["failed", "error", "cancelled", "canceled", "interrupted", "timeout", "timed_out"].includes(status)) {
     return "failed";
   }
   if (merge && merge !== "merged" && merge !== "no_changes") {

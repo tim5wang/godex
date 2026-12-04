@@ -467,6 +467,18 @@ type ToolsConfig struct {
 	History     HistorySearchConfig
 	Permissions PermissionConfig
 	LoopGuard   LoopGuardConfig
+	// BackgroundIdle is the background tool's idle-timeout policy.
+	BackgroundIdle BackgroundIdleConfig
+}
+
+// BackgroundIdleConfig controls what the background tool's idle watchdog does
+// when a task goes silent: how long the process may outlive the notice, whether
+// the notice is sent at all, and whether an idle kill is reported as "canceled"
+// (the old behavior) instead of "timed_out".
+type BackgroundIdleConfig struct {
+	Grace                time.Duration
+	WarningEnabled       bool
+	LegacyCanceledStatus bool
 }
 
 // LightpandaConfig controls the lightpanda headless browser integration.

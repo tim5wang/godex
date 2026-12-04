@@ -600,6 +600,10 @@ func NewService(cfg *config.Config, shared *agent.SharedDependencies, commandSer
 	// unrelated turn, so an idle session parked the result until the user typed.
 	if bgMgr := shared.BackgroundManager(); bgMgr != nil {
 		bgMgr.SetCompletionHandler(service.handleBackgroundCompletion)
+		// A task one grace window away from being killed has to reach its owner
+		// while the process is still alive, otherwise "extend it" arrives after
+		// the kill and there is nothing left to take over.
+		bgMgr.SetIdleWarningHandler(service.handleBackgroundIdleWarning)
 	}
 	return service
 }

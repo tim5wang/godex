@@ -33,6 +33,32 @@ import (
 	"github.com/tim5wang/godex/internal/tools/teamtools"
 )
 
+// backgroundManagerFromConfig builds the shared background task manager and
+// applies the configured idle policy to it.
+//
+// The policy is installed on the manager rather than at each call site so the
+// grace window and the pending-termination notice apply to every task the tool
+// starts, while the idle window itself stays per-task: only an explicit
+// idle_timeout arms the watchdog, so an unconfigured install keeps killing
+// nothing it did not kill before.
+func backgroundManagerFromConfig(cfg *config.Config) *background.Manager {
+	mgr := background.NewManagerWithStore(filepath.Join(cfg.StateDir, "background"))
+	if cfg == nil {
+		return mgr
+	}
+	policy := cfg.Tools.BackgroundIdle
+	grace := policy.Grace
+	if grace < 0 {
+		grace = 0
+	}
+	mgr.SetIdlePolicy(background.IdlePolicy{
+		Grace:                grace,
+		WarningEnabled:       policy.WarningEnabled && grace > 0,
+		LegacyCanceledStatus: policy.LegacyCanceledStatus,
+	})
+	return mgr
+}
+
 func buildDependencies(cfg *config.Config) dependencies {
 	taskMgr := localstore.NewTaskManager(cfg.TasksDir)
 	msgBus := loadMessageBus(cfg.TeamDir)
@@ -105,7 +131,7 @@ func buildDependencies(cfg *config.Config) dependencies {
 		pluginMgr:     pluginrt.NewManager(pkgregistry.IsPlatformCapability),
 		compressor:    compressor,
 		summarizer:    sessionSummarizer,
-		bgMgr:         background.NewManagerWithStore(filepath.Join(cfg.StateDir, "background")),
+		bgMgr:         backgroundManagerFromConfig(cfg),
 		webSearch:     webSearch,
 		webFetch:      webFetch,
 		browser:       browser,

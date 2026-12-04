@@ -12,6 +12,7 @@ export function subagentStatusSortRank(status?: string) {
     case "error":
     case "failed":
     case "timeout":
+    case "timed_out":
       return 2;
     case "completed":
       return 3;

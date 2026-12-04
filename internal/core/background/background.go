@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tim5wang/godex/internal/platform/fsutil"
+	"github.com/tim5wang/godex/internal/platform/logger"
 	"github.com/tim5wang/godex/internal/platform/tooling"
 )
 
@@ -22,12 +23,72 @@ import (
 type Status string
 
 const (
-	StatusRunning     Status = "running"
-	StatusCompleted   Status = "completed"
-	StatusError       Status = "error"
-	StatusCanceled    Status = "canceled"
+	StatusRunning   Status = "running"
+	StatusCompleted Status = "completed"
+	StatusError     Status = "error"
+	StatusCanceled  Status = "canceled"
+	// StatusTimedOut is the idle (no-response) watchdog's terminal status. It is
+	// deliberately distinct from StatusCanceled: a task reaped for silence was
+	// never asked to stop by anyone, and reporting it as canceled told the owner
+	// their audio-eval job "was cancelled" when nothing cancelled it.
+	StatusTimedOut    Status = "timed_out"
 	StatusInterrupted Status = "interrupted"
+
+	// StatusIdleWarning is not a task lifecycle state. It is the status carried
+	// by the pre-termination notification the idle watchdog emits before it
+	// kills anything, so an owner can extend the window instead of losing the
+	// process. No task ever holds it, and no terminal-status consumer sees it.
+	StatusIdleWarning Status = "idle_warning"
 )
+
+// IsTerminalStatus reports whether a background task status is final. The
+// idle warning is explicitly not terminal; everything except "running" and
+// the warning phase is. Consumers that classify statuses (wake routing, loop
+// guards, UI) use this so a new terminal state cannot be silently treated as
+// still-running or as success.
+func IsTerminalStatus(status string) bool {
+	switch Status(strings.ToLower(strings.TrimSpace(status))) {
+	case StatusRunning, StatusIdleWarning, "":
+		return false
+	default:
+		return true
+	}
+}
+
+// Bounds on the idle watchdog knobs. The grace window exists so an owner can
+// react, not so a silent process can be kept alive indefinitely, so it is
+// capped rather than merely "usually finite". The window cap keeps a typo like
+// idle_timeout=31536000 from arming a watchdog that can never fire.
+const (
+	// maxIdleGrace is a hard ceiling on the reaction window: a notice is only
+	// useful if it cannot become "never terminate". Configured values above it
+	// are clamped (and the clamp is reported by SetIdlePolicy).
+	maxIdleGrace  = 10 * time.Minute
+	maxIdleWindow = 24 * time.Hour
+)
+
+// clampIdleGrace bounds a configured grace window. Negative and zero both mean
+// "no grace", which is the original immediate-kill behavior.
+func clampIdleGrace(grace time.Duration) time.Duration {
+	if grace <= 0 {
+		return 0
+	}
+	if grace > maxIdleGrace {
+		return maxIdleGrace
+	}
+	return grace
+}
+
+// clampIdleWindow bounds an explicit idle window so the watchdog can still fire.
+func clampIdleWindow(window time.Duration) time.Duration {
+	if window <= 0 {
+		return 0
+	}
+	if window > maxIdleWindow {
+		return maxIdleWindow
+	}
+	return window
+}
 
 // Task represents a background task
 type Task struct {
@@ -57,8 +118,30 @@ type Task struct {
 	// while still running. Zero disables the idle watchdog. This is the
 	// no-response timeout semantic: a long-running service that keeps writing
 	// to its log is never killed, while a hung process gets reaped.
-	IdleTimeout     time.Duration
-	idleTimedOut    bool
+	IdleTimeout time.Duration
+	// IdleGrace is how long the process may keep running after the idle
+	// watchdog announced that it is about to terminate it. Zero keeps the
+	// pre-existing behavior (kill the moment the idle threshold is reached).
+	// The grace window is always bounded by maxIdleGrace: it exists to let the
+	// owner extend the idle window or accept the termination, never to keep a
+	// dead-silent process alive forever.
+	IdleGrace time.Duration
+	// IdleWarningEnabled announces the pending termination through the idle
+	// warning handler before the process is killed. When false the watchdog
+	// still honors IdleGrace but stays silent.
+	IdleWarningEnabled bool
+	idleTimedOut       bool
+	idleWarned         bool
+	// idleWarningAcked records that the owner already saw the pending-
+	// termination notice, so the same warning is not re-injected on every
+	// request of a long turn.
+	idleWarningAcked bool
+	idleGraceEndsAt  time.Time
+	// idleResetAt is the baseline the idle clock measures from, moved forward by
+	// ExtendIdle. It only ever moves forward, so a reset can never rewind the
+	// clock and extend a task that was already silent for longer than the window.
+	idleResetAt     time.Time
+	idleWindow      time.Duration
 	cancelRequested bool
 }
 
@@ -74,6 +157,42 @@ type Manager struct {
 	// It is what lets a finished task reach owner that has already ended its
 	// turn; without it a completion only surfaces on the next unrelated turn.
 	onComplete func(Notification)
+	// onIdleWarning is called once per task, before the idle watchdog terminates
+	// it, so the owner can extend the window instead of losing the process. It
+	// is separate from onComplete because it is not a terminal state: routing it
+	// through the completion path would tell the owner a running task finished.
+	onIdleWarning func(Notification)
+	// idlePolicy supplies the grace/warning defaults applied to tasks started
+	// without explicit options. Its zero value keeps the original behavior.
+	idlePolicy IdlePolicy
+}
+
+// IdlePolicy configures what the idle (no-response) watchdog does when it
+// decides a task has gone silent for too long.
+//
+// The zero value is the original behavior: terminate the moment the threshold
+// is reached, report canceled, and notify nobody beforehand. Grace and
+// WarningEnabled are only meaningful together — a notice without a window to
+// react in would just add a message.
+type IdlePolicy struct {
+	// Grace is how long the process keeps running after the pending-termination
+	// notice. It is always bounded; the task is killed when it elapses.
+	Grace time.Duration
+	// WarningEnabled delivers the pending-termination notice before the kill.
+	WarningEnabled bool
+	// LegacyCanceledStatus restores the old "idle timeout reports canceled"
+	// behavior. Callers that configure a policy leave it false so an idle kill
+	// is reported as timed_out; it exists so an operator can turn the new status
+	// off and get exactly the previous reporting back.
+	LegacyCanceledStatus bool
+}
+
+// timedOutStatus reports the terminal status an idle kill should record.
+func (p IdlePolicy) timedOutStatus() Status {
+	if p.LegacyCanceledStatus {
+		return StatusCanceled
+	}
+	return StatusTimedOut
 }
 
 // OutputOptions controls retained output for a background task.
@@ -87,6 +206,12 @@ type OutputOptions struct {
 	// IdleTimeout enables the no-response watchdog: the process is killed when
 	// it stays running but produces no output for this duration. Zero disables.
 	IdleTimeout time.Duration
+	// IdleGrace delays the kill after the pending-termination notice so the
+	// owner can extend the window. Zero means "kill immediately", which is the
+	// behavior before this option existed.
+	IdleGrace time.Duration
+	// IdleWarningEnabled emits that notice. Only meaningful when IdleGrace > 0.
+	IdleWarningEnabled bool
 }
 
 type OutputReadOptions struct {
@@ -271,22 +396,41 @@ func (m *Manager) StartWithOptions(id string, cmd *exec.Cmd, timeout time.Durati
 	cmd.Stdout = output
 	cmd.Stderr = output
 
+	// Grace and warning come from the caller, and fall back to the manager-wide
+	// policy so an operator configuring the watchdog once covers every task.
+	// The idle window itself stays per-task: only an explicit idle_timeout arms
+	// the watchdog, so no configuration can start killing silent-by-default
+	// tasks that never opted in.
+	m.mu.RLock()
+	policy := m.idlePolicy
+	m.mu.RUnlock()
+	idleGrace := opts.IdleGrace
+	if idleGrace <= 0 {
+		idleGrace = policy.Grace
+	}
+	idleGrace = clampIdleGrace(idleGrace)
+	idleWarningEnabled := opts.IdleWarningEnabled || policy.WarningEnabled
+	idleWindow := clampIdleWindow(opts.IdleTimeout)
+
 	task := &Task{
-		ID:            id,
-		SessionID:     strings.TrimSpace(opts.SessionID),
-		TurnID:        strings.TrimSpace(opts.TurnID),
-		Command:       strings.TrimSpace(opts.Command),
-		Argv:          append([]string{}, opts.Argv...),
-		Cmd:           cmd,
-		Ctx:           ctx,
-		Cancel:        cancel,
-		StartTime:     time.Now(),
-		Done:          make(chan struct{}),
-		OutputLogPath: outputPath,
-		OutputPath:    outputPath,
-		SummaryPath:   summaryPath,
-		Status:        StatusRunning,
-		IdleTimeout:   opts.IdleTimeout,
+		ID:                 id,
+		SessionID:          strings.TrimSpace(opts.SessionID),
+		TurnID:             strings.TrimSpace(opts.TurnID),
+		Command:            strings.TrimSpace(opts.Command),
+		Argv:               append([]string{}, opts.Argv...),
+		Cmd:                cmd,
+		Ctx:                ctx,
+		Cancel:             cancel,
+		StartTime:          time.Now(),
+		Done:               make(chan struct{}),
+		OutputLogPath:      outputPath,
+		OutputPath:         outputPath,
+		SummaryPath:        summaryPath,
+		Status:             StatusRunning,
+		IdleTimeout:        idleWindow,
+		IdleGrace:          idleGrace,
+		IdleWarningEnabled: idleWarningEnabled && idleGrace > 0 && idleWindow > 0,
+		idleWindow:         idleWindow,
 	}
 	if task.Command == "" && len(task.Argv) > 0 {
 		task.Command = strings.Join(task.Argv, " ")
@@ -563,6 +707,56 @@ type Notification struct {
 	Status    string `json:"status"`
 	Result    string `json:"result"`
 	Error     string `json:"error,omitempty"`
+	// GraceSeconds is set on an idle warning: how long the owner has to extend
+	// the window before the process is terminated.
+	GraceSeconds int `json:"grace_seconds,omitempty"`
+	// IdleTimeoutSeconds is set on an idle warning: the silence window that
+	// expired, so the notice can state what actually happened.
+	IdleTimeoutSeconds int `json:"idle_timeout_seconds,omitempty"`
+}
+
+// SetIdleWarningHandler installs the pre-termination callback. It fires at most
+// once per task, from its own goroutine, and never replaces the completion
+// notification: a warned task that is later killed still reports its terminal
+// status through onComplete.
+func (m *Manager) SetIdleWarningHandler(handler func(Notification)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onIdleWarning = handler
+	m.mu.Unlock()
+}
+
+// SetIdlePolicy installs the watchdog defaults for tasks started without
+// explicit idle options. Callers apply this from configuration; the zero value
+// means "behave exactly as before this policy existed".
+func (m *Manager) SetIdlePolicy(policy IdlePolicy) {
+	if m == nil {
+		return
+	}
+	// A notice without a window to react in is just noise, and the window must
+	// stay bounded, so both are normalized here rather than trusted from config.
+	if policy.Grace > maxIdleGrace {
+		logger.Warnf("background idle grace %s exceeds the %s ceiling; clamping so the watchdog still terminates", policy.Grace, maxIdleGrace)
+	}
+	policy.Grace = clampIdleGrace(policy.Grace)
+	if policy.Grace <= 0 {
+		policy.WarningEnabled = false
+	}
+	m.mu.Lock()
+	m.idlePolicy = policy
+	m.mu.Unlock()
+}
+
+// IdlePolicy reports the installed watchdog defaults.
+func (m *Manager) IdlePolicy() IdlePolicy {
+	if m == nil {
+		return IdlePolicy{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.idlePolicy
 }
 
 // SetCompletionHandler installs the completion callback. It is called once per
@@ -609,16 +803,82 @@ func (m *Manager) PeekNotificationsForSession(sessionID string) []Notification {
 			result = fmt.Sprintf("%s\n[full output: %s]", result, task.OutputPath)
 		}
 		notifs = append(notifs, Notification{
-			TaskID:    id,
-			SessionID: task.SessionID,
-			Status:    string(task.Status),
-			Result:    result,
-			Error:     errorString(task.Error),
+			TaskID:             id,
+			SessionID:          task.SessionID,
+			Status:             string(task.Status),
+			Result:             result,
+			Error:              errorString(task.Error),
+			GraceSeconds:       idleGraceSeconds(task),
+			IdleTimeoutSeconds: idleWindowSeconds(task),
 		})
 	}
 	// Map iteration is random; a stable order keeps transcripts comparable.
 	sort.Slice(notifs, func(i, j int) bool { return notifs[i].TaskID < notifs[j].TaskID })
 	return notifs
+}
+
+// PendingIdleWarningsForSession reports tasks the watchdog has warned about but
+// not yet killed. They are running tasks, so they cannot travel through
+// PeekNotificationsForSession (which only reports terminal states); this is the
+// separate channel that lets a session that is already working find out that a
+// job is one grace window away from being terminated.
+func (m *Manager) PendingIdleWarningsForSession(sessionID string) []Notification {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	sessionID = strings.TrimSpace(sessionID)
+	var notifs []Notification
+	for id, task := range m.tasks {
+		if task.Status != StatusRunning || !task.idleWarned || task.idleWarningAcked {
+			continue
+		}
+		if sessionID != "" && strings.TrimSpace(task.SessionID) != sessionID {
+			continue
+		}
+		notifs = append(notifs, Notification{
+			TaskID:             id,
+			SessionID:          task.SessionID,
+			Status:             string(StatusIdleWarning),
+			GraceSeconds:       int(task.IdleGrace / time.Second),
+			IdleTimeoutSeconds: int(task.idleWindow / time.Second),
+		})
+	}
+	sort.Slice(notifs, func(i, j int) bool { return notifs[i].TaskID < notifs[j].TaskID })
+	return notifs
+}
+
+// AckIdleWarnings marks pending-termination notices as seen. It is separate
+// from AckNotifications on purpose: acknowledging a warning must not mark the
+// task's eventual terminal result as already delivered.
+func (m *Manager) AckIdleWarnings(notifs []Notification) {
+	if m == nil || len(notifs) == 0 {
+		return
+	}
+	ids := make(map[string]struct{}, len(notifs))
+	for _, notif := range notifs {
+		if notif.TaskID != "" {
+			ids[notif.TaskID] = struct{}{}
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, task := range m.tasks {
+		if _, ok := ids[id]; ok && task.Status == StatusRunning {
+			task.idleWarningAcked = true
+		}
+	}
+}
+
+// IdleWarningPending reports whether the watchdog has announced a pending
+// termination for a running task and is counting down its grace window.
+func (m *Manager) IdleWarningPending(id string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	task, ok := m.tasks[id]
+	return ok && task.Status == StatusRunning && task.idleWarned
 }
 
 // AckNotifications marks the provided notifications as delivered.
@@ -675,12 +935,18 @@ func (m *Manager) waitForTask(task *Task, output *tooling.OutputCapture) {
 		}
 	}()
 
-	// No-response (idle) watchdog: when IdleTimeout > 0, kill the process if it
-	// stays running but produces no output for that long. Long-running services
-	// that keep writing to their log are never killed; a hung process that
-	// stopped producing output gets reaped even without a total wall-clock
+	// No-response (idle) watchdog: when IdleTimeout > 0, the process is killed if
+	// it stays running but produces no output for that long. Long-running
+	// services that keep writing to their log are never killed; a hung process
+	// that stopped producing output gets reaped even without a total wall-clock
 	// timeout. This is the "no-response timeout" semantic, distinct from the
 	// total-process timeout applied via ctx above.
+	//
+	// When a grace window is configured the watchdog announces the pending kill
+	// first and only terminates after the window elapses. That is the whole point
+	// of the split: before, reaching the idle threshold killed immediately, so
+	// the owner's wake arrived after the process was already dead and there was
+	// nothing left for it to take over.
 	idleDone := make(chan struct{})
 	if task.IdleTimeout > 0 {
 		go func() {
@@ -695,23 +961,68 @@ func (m *Manager) waitForTask(task *Task, output *tooling.OutputCapture) {
 				case <-ticker.C:
 					m.mu.Lock()
 					running := task.Status == StatusRunning
-					m.mu.Unlock()
 					if !running {
-						return
-					}
-					last := output.LastWrite()
-					if !last.IsZero() && time.Since(last) >= task.IdleTimeout {
-						m.mu.Lock()
-						task.idleTimedOut = true
-						task.cancelRequested = true
 						m.mu.Unlock()
-						if task.Cmd != nil && task.Cmd.Process != nil {
-							if err := killProcessTree(task.Cmd); err != nil {
-								_ = task.Cmd.Process.Kill()
-							}
-						}
 						return
 					}
+					now := time.Now()
+					warned := task.idleWarned
+					graceEndsAt := task.idleGraceEndsAt
+					window := task.idleWindow
+					if window <= 0 {
+						window = task.IdleTimeout
+					}
+					grace := task.IdleGrace
+					warningEnabled := task.IdleWarningEnabled
+					m.mu.Unlock()
+
+					last := output.LastWrite()
+					if last.IsZero() {
+						continue
+					}
+
+					// Fresh output during the grace window means the process was
+					// only quiet, not stuck: drop the pending termination and keep
+					// measuring from the new write.
+					if warned {
+						if last.After(graceEndsAt.Add(-grace)) {
+							m.mu.Lock()
+							task.idleWarned = false
+							task.idleGraceEndsAt = time.Time{}
+							m.mu.Unlock()
+							continue
+						}
+						if now.Before(graceEndsAt) {
+							continue
+						}
+						m.terminateIdleTask(task)
+						return
+					}
+
+					baseline := last
+					m.mu.RLock()
+					resetAt := task.idleResetAt
+					m.mu.RUnlock()
+					if resetAt.After(baseline) {
+						baseline = resetAt
+					}
+					if now.Sub(baseline) < window {
+						continue
+					}
+
+					if warningEnabled && grace > 0 {
+						notification, handler, ok := m.beginIdleWarning(task, now, window, grace)
+						if !ok {
+							continue
+						}
+						if handler != nil {
+							go handler(notification)
+						}
+						continue
+					}
+
+					m.terminateIdleTask(task)
+					return
 				}
 			}
 		}()
@@ -722,6 +1033,12 @@ func (m *Manager) waitForTask(task *Task, output *tooling.OutputCapture) {
 	close(idleDone)
 	_ = output.Close()
 	outputResult := output.Result()
+
+	// Read the policy before taking the write lock: IdlePolicy takes the read
+	// lock itself, and this is the only place the terminal status needs it.
+	m.mu.RLock()
+	timedOutStatus := m.idlePolicy.timedOutStatus()
+	m.mu.RUnlock()
 
 	m.mu.Lock()
 	task.Output = outputResult.ModelText()
@@ -737,12 +1054,16 @@ func (m *Manager) waitForTask(task *Task, output *tooling.OutputCapture) {
 	}
 
 	if task.idleTimedOut {
-		task.Error = fmt.Errorf("background task killed: no output for %s (idle timeout)", task.IdleTimeout)
+		task.Error = idleTimeoutError(task)
 	}
 
 	switch {
 	case task.idleTimedOut:
-		task.Status = StatusCanceled
+		// An idle kill is reported as timed_out, not canceled: nobody asked for
+		// this stop, and calling it canceled told owners their job was cancelled
+		// when the watchdog ended it. The legacy switch keeps the old status for
+		// deployments that turn the new behavior off.
+		task.Status = timedOutStatus
 	case task.cancelRequested || (task.Ctx != nil && task.Ctx.Err() != nil):
 		task.Status = StatusCanceled
 	case err != nil:
@@ -753,11 +1074,13 @@ func (m *Manager) waitForTask(task *Task, output *tooling.OutputCapture) {
 	_ = m.saveTaskSummaryLocked(task)
 	handler := m.onComplete
 	finished := Notification{
-		TaskID:    task.ID,
-		SessionID: task.SessionID,
-		Status:    string(task.Status),
-		Result:    task.Output,
-		Error:     errorString(task.Error),
+		TaskID:             task.ID,
+		SessionID:          task.SessionID,
+		Status:             string(task.Status),
+		Result:             task.Output,
+		Error:              errorString(task.Error),
+		IdleTimeoutSeconds: idleWindowSeconds(task),
+		GraceSeconds:       idleGraceSeconds(task),
 	}
 	if len(finished.Result) > 500 {
 		finished.Result = finished.Result[:500]
@@ -780,4 +1103,145 @@ func errorString(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// idleWindowSeconds reports the silence window a task is measured against, in
+// whole seconds, for notification payloads.
+func idleWindowSeconds(task *Task) int {
+	if task == nil {
+		return 0
+	}
+	window := task.idleWindow
+	if window <= 0 {
+		window = task.IdleTimeout
+	}
+	return int(window / time.Second)
+}
+
+// idleGraceSeconds reports the grace window that was actually offered: zero
+// unless the pre-termination notice was really sent, so a wake never claims a
+// window the owner could never have reacted to.
+func idleGraceSeconds(task *Task) int {
+	if task == nil || !task.idleWarned {
+		return 0
+	}
+	return int(task.IdleGrace / time.Second)
+}
+
+// idleTimeoutError describes how the idle watchdog ended the task. The message
+// has to say "silent timeout" rather than just "stopped": the previous single
+// error string and the shared canceled status left an owner unable to tell a
+// watchdog kill from their own cancel.
+func idleTimeoutError(task *Task) error {
+	if task == nil {
+		return fmt.Errorf("background task terminated: idle timeout")
+	}
+	window := task.idleWindow
+	if window <= 0 {
+		window = task.IdleTimeout
+	}
+	if task.IdleGrace <= 0 {
+		// Unchanged legacy wording: with no grace window this is exactly the old
+		// "reached the threshold, killed immediately" path.
+		return fmt.Errorf("background task killed: no output for %s (idle timeout)", window)
+	}
+	if task.idleWarned {
+		return fmt.Errorf("background task terminated: silent for %s (idle timeout). A pre-termination notice was sent and the %s grace window elapsed without an extension", window, task.IdleGrace)
+	}
+	// Grace configured but the notice was not delivered: do not claim a notice the
+	// owner never received.
+	return fmt.Errorf("background task terminated: silent for %s (idle timeout); the %s grace window elapsed silently (notice disabled)", window, task.IdleGrace)
+}
+
+// beginIdleWarning opens the grace window and returns the notice to deliver.
+// It reports false when another goroutine already warned the task, which is
+// what keeps "about to terminate" from firing twice for one task.
+func (m *Manager) beginIdleWarning(task *Task, now time.Time, window, grace time.Duration) (Notification, func(Notification), bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if task == nil || task.Status != StatusRunning || task.idleWarned {
+		return Notification{}, nil, false
+	}
+	task.idleWarned = true
+	task.idleWindow = window
+	task.idleGraceEndsAt = now.Add(grace)
+	return Notification{
+		TaskID:             task.ID,
+		SessionID:          task.SessionID,
+		Status:             string(StatusIdleWarning),
+		GraceSeconds:       int(grace / time.Second),
+		IdleTimeoutSeconds: int(window / time.Second),
+	}, m.onIdleWarning, true
+}
+
+// terminateIdleTask kills a task the watchdog gave up on and records why, so
+// the terminal status becomes timed_out instead of canceled.
+func (m *Manager) terminateIdleTask(task *Task) {
+	if task == nil {
+		return
+	}
+	m.mu.Lock()
+	if task.Status != StatusRunning {
+		m.mu.Unlock()
+		return
+	}
+	task.idleTimedOut = true
+	task.cancelRequested = true
+	m.mu.Unlock()
+
+	if task.Cmd != nil && task.Cmd.Process != nil {
+		if err := killProcessTree(task.Cmd); err != nil {
+			_ = task.Cmd.Process.Kill()
+		}
+	}
+}
+
+// IdleExtension reports the outcome of a successful ExtendIdle call.
+type IdleExtension struct {
+	TaskID     string        `json:"task_id"`
+	IdleWindow time.Duration `json:"-"`
+	Grace      time.Duration `json:"-"`
+}
+
+// ExtendIdle restarts the idle clock of a running task, which is how an owner
+// takes over a task the watchdog was about to kill. It clears a pending
+// warning so the task gets a full window instead of dying on the notice's
+// already-running deadline.
+//
+// Extending is deliberately narrow: only a running task that actually has an
+// idle window can be extended (there is nothing to reset otherwise), and the
+// clock only ever moves forward. A task that has already been silent for
+// longer than its window cannot be revived by an extension that claims it was
+// recently alive.
+func (m *Manager) ExtendIdle(id string, extend time.Duration) (IdleExtension, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	task, ok := m.tasks[id]
+	if !ok {
+		return IdleExtension{}, fmt.Errorf("task not found: %s", id)
+	}
+	if task.Status != StatusRunning {
+		return IdleExtension{}, fmt.Errorf("task not running: %s (status %s)", id, task.Status)
+	}
+	if task.IdleTimeout <= 0 {
+		return IdleExtension{}, fmt.Errorf("task has no idle timeout to extend: %s", id)
+	}
+
+	window := task.idleWindow
+	if window <= 0 {
+		window = task.IdleTimeout
+	}
+	if extend > 0 {
+		window = clampIdleWindow(extend)
+	}
+	task.idleWindow = window
+	if now := time.Now(); now.After(task.idleResetAt) {
+		task.idleResetAt = now
+	}
+	task.idleWarned = false
+	task.idleWarningAcked = false
+	task.idleGraceEndsAt = time.Time{}
+
+	return IdleExtension{TaskID: task.ID, IdleWindow: window, Grace: task.IdleGrace}, nil
 }

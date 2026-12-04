@@ -674,7 +674,7 @@ func pollingToolMapProjection(payload map[string]interface{}) (map[string]interf
 
 func isTerminalPollingStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "completed", "canceled", "cancelled", "interrupted", "timeout", "error", "failed", "success":
+	case "completed", "canceled", "cancelled", "interrupted", "timeout", "timed_out", "error", "failed", "success":
 		return true
 	default:
 		return false

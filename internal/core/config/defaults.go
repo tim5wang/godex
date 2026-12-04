@@ -310,6 +310,20 @@ func defaultConfigFile() ConfigFile {
 				MaxRepeatedPollingTools:    5,
 				MaxStalledTaskPollingTools: 8,
 			},
+			// Background idle policy defaults to the pre-existing behavior: no
+			// grace window and no notice, so nothing changes until an operator
+			// opts in. The timed_out status is on by default because reporting an
+			// idle kill as "canceled" was the bug being fixed.
+			// Grace is 60s by default: reaching the idle threshold announces first
+			// and only kills after the window, which is what lets a conversation
+			// take over instead of reading about an already-dead process. This is
+			// inert unless a task was started with an explicit idle_timeout, which
+			// still defaults to 0 (watchdog off).
+			BackgroundIdle: BackgroundIdleSection{
+				GraceSeconds:         60,
+				WarningEnabled:       true,
+				LegacyCanceledStatus: false,
+			},
 		},
 		Media: MediaSection{
 			Moonshot: MediaMoonshotSection{

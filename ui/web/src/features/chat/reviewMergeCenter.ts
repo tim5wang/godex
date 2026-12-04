@@ -274,7 +274,7 @@ function classifyWorker(worker: FeedItem): ReviewMergeStatus {
     }
     return "ready";
   }
-  if (["failed", "error", "cancelled", "canceled", "interrupted", "timeout"].includes(status)) {
+  if (["failed", "error", "cancelled", "canceled", "interrupted", "timeout", "timed_out"].includes(status)) {
     return "failed";
   }
   return "ready";

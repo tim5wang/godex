@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tim5wang/godex/internal/core/background"
 	"github.com/tim5wang/godex/internal/platform/tooling"
@@ -247,5 +248,143 @@ func TestBackgroundToolCheckActionReturnsSpillMetadata(t *testing.T) {
 	}
 	if !strings.Contains(checked.Output, "captured output saved") {
 		t.Fatalf("expected output to mention spill file, got %q", checked.Output)
+	}
+}
+
+// action=extend is how a woken agent takes over a task the idle watchdog is
+// about to kill. It has to be reachable through the tool, not just the manager.
+func TestBackgroundToolExtendActionResetsIdleWindow(t *testing.T) {
+	manager := background.NewManager()
+	tool := NewBackgroundTool(manager, t.TempDir(), "", tooling.ExecutionConfig{})
+
+	warned := make(chan struct{}, 1)
+	manager.SetIdleWarningHandler(func(n background.Notification) {
+		select {
+		case warned <- struct{}{}:
+		default:
+		}
+	})
+	// The grace window comes from the manager policy, so this also covers the
+	// config -> policy -> task plumbing. Without it no notice is sent, which is
+	// the safe default asserted by TestLegacyDefaultsWarnNobodyAndKillImmediately.
+	manager.SetIdlePolicy(background.IdlePolicy{Grace: 3 * time.Second, WarningEnabled: true})
+
+	runResult, err := tool.Execute(context.Background(), map[string]interface{}{
+		"action":                   "run",
+		"command":                  `sh -c 'printf started; sleep 30'`,
+		"idle_timeout":             float64(1),
+		"_allow_unlisted_commands": true,
+	})
+	if err != nil {
+		t.Fatalf("background run: %v", err)
+	}
+	var started struct {
+		TaskID      string `json:"task_id"`
+		IdleTimeout string `json:"idle_timeout"`
+		IdleWarning bool   `json:"idle_warning"`
+	}
+	if err := json.Unmarshal([]byte(runResult), &started); err != nil {
+		t.Fatalf("unmarshal run result: %v", err)
+	}
+	if started.IdleTimeout != "1s" {
+		t.Fatalf("run result should report the armed idle window, got %q", started.IdleTimeout)
+	}
+	defer func() {
+		if err := manager.Cancel(started.TaskID); err == nil {
+			_, _ = manager.Wait(started.TaskID)
+		}
+	}()
+
+	select {
+	case <-warned:
+	case <-time.After(15 * time.Second):
+		t.Fatal("idle warning never fired; the extend path was never exercised")
+	}
+
+	extendResult, err := tool.Execute(context.Background(), map[string]interface{}{
+		"action":         "extend",
+		"task_id":        started.TaskID,
+		"extend_seconds": float64(30),
+	})
+	if err != nil {
+		t.Fatalf("extend: %v", err)
+	}
+	var extended struct {
+		TaskID     string `json:"task_id"`
+		IdleWindow string `json:"idle_window"`
+		Extended   bool   `json:"extended"`
+	}
+	if err := json.Unmarshal([]byte(extendResult), &extended); err != nil {
+		t.Fatalf("unmarshal extend result: %v", err)
+	}
+	if !extended.Extended || extended.IdleWindow != "30s" {
+		t.Fatalf("extend should report the new window, got %+v", extended)
+	}
+	if !manager.IsRunning(started.TaskID) {
+		t.Fatal("task must keep running after extend")
+	}
+}
+
+func TestBackgroundToolExtendRejectsTaskWithoutIdleTimeout(t *testing.T) {
+	manager := background.NewManager()
+	tool := NewBackgroundTool(manager, t.TempDir(), "", tooling.ExecutionConfig{})
+
+	runResult, err := tool.Execute(context.Background(), map[string]interface{}{
+		"action":                   "run",
+		"command":                  `sleep 30`,
+		"_allow_unlisted_commands": true,
+	})
+	if err != nil {
+		t.Fatalf("background run: %v", err)
+	}
+	var parsed struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.Unmarshal([]byte(runResult), &parsed); err != nil {
+		t.Fatalf("unmarshal run result: %v", err)
+	}
+	defer func() {
+		if err := manager.Cancel(parsed.TaskID); err == nil {
+			_, _ = manager.Wait(parsed.TaskID)
+		}
+	}()
+
+	if _, err := tool.Execute(context.Background(), map[string]interface{}{
+		"action":  "extend",
+		"task_id": parsed.TaskID,
+	}); err == nil {
+		t.Fatal("extending a task with no idle timeout should fail")
+	}
+	if _, err := tool.Execute(context.Background(), map[string]interface{}{"action": "extend"}); err == nil {
+		t.Fatal("extend without task_id should fail")
+	}
+}
+
+// Default safety at the tool surface: not passing idle_timeout must not arm the
+// watchdog or enable any notice behavior.
+func TestBackgroundToolRunWithoutIdleTimeoutReportsNoWatchdog(t *testing.T) {
+	manager := background.NewManager()
+	tool := NewBackgroundTool(manager, t.TempDir(), "", tooling.ExecutionConfig{})
+
+	result, err := tool.Execute(context.Background(), map[string]interface{}{
+		"action":  "run",
+		"command": `sh -c 'printf ok'`,
+	})
+	if err != nil {
+		t.Fatalf("background run: %v", err)
+	}
+	var parsed struct {
+		TaskID      string `json:"task_id"`
+		IdleTimeout string `json:"idle_timeout"`
+		IdleWarning bool   `json:"idle_warning"`
+	}
+	if err := json.Unmarshal([]byte(result), &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if parsed.IdleTimeout != "0s" || parsed.IdleWarning {
+		t.Fatalf("no idle_timeout should mean no watchdog, got %+v", parsed)
+	}
+	if _, err := manager.Wait(parsed.TaskID); err != nil {
+		t.Fatalf("wait: %v", err)
 	}
 }

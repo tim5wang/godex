@@ -455,10 +455,21 @@ func (a *Agent) collectRuntimeMessages(gateTodo bool) ([]protocol.Message, func(
 	messages := make([]protocol.Message, 0, 3)
 	var inboxPreview []message.Message
 	var backgroundPreview []background.Notification
+	var idleWarningPreview []background.Notification
 
 	if notifs := a.bgMgr.PeekNotificationsForSession(a.sessionID); len(notifs) > 0 {
 		backgroundPreview = notifs
 		messages = append(messages, protocol.NewEphemeralTextMessage(protocol.KindBackground, formatBackgroundNotifications(notifs, a.now())))
+	}
+
+	// A task the idle watchdog is about to kill is still running, so it cannot
+	// arrive through the completion channel above. Without this the notice only
+	// reached a session that was idle enough to open a new turn, and a session
+	// busy doing other work — the one most likely to want to extend the window —
+	// learned about the kill only after the process was already gone.
+	if warnings := a.bgMgr.PendingIdleWarningsForSession(a.sessionID); len(warnings) > 0 {
+		idleWarningPreview = warnings
+		messages = append(messages, protocol.NewEphemeralTextMessage(protocol.KindBackground, formatBackgroundIdleWarnings(warnings)))
 	}
 
 	if inbox := a.msgBus.PeekInbox(a.cfg.LeadName); len(inbox) > 0 {
@@ -482,6 +493,9 @@ func (a *Agent) collectRuntimeMessages(gateTodo bool) ([]protocol.Message, func(
 	ack := func() {
 		if len(backgroundPreview) > 0 {
 			a.bgMgr.AckNotifications(backgroundPreview)
+		}
+		if len(idleWarningPreview) > 0 {
+			a.bgMgr.AckIdleWarnings(idleWarningPreview)
 		}
 		if len(inboxPreview) > 0 {
 			a.msgBus.AckInbox(a.cfg.LeadName, inboxPreview)
@@ -1103,6 +1117,24 @@ func formatBackgroundNotifications(notifs []background.Notification, now time.Ti
 		))
 	}
 	return message.FormatEnvelopes("Background task updates", envelopes)
+}
+
+// formatBackgroundIdleWarnings renders the watchdog's pending-termination
+// notices. It states the deadline and the way out (action=extend), because the
+// notice is only useful if the reader can act on it before the grace window
+// closes.
+func formatBackgroundIdleWarnings(notifs []background.Notification) string {
+	var builder strings.Builder
+	builder.WriteString("Background tasks about to be terminated for silence (idle timeout):")
+	for _, notif := range notifs {
+		builder.WriteString("\n- ")
+		builder.WriteString(notif.TaskID)
+		builder.WriteString(fmt.Sprintf(": running, no output for %ds; terminated in %ds unless extended.", notif.IdleTimeoutSeconds, notif.GraceSeconds))
+		builder.WriteString(" If it is legitimately quiet (model loading, long inference without logging), keep it alive with background action=extend task_id=")
+		builder.WriteString(notif.TaskID)
+		builder.WriteString(". If it is genuinely stuck, do nothing and it will end as timed_out.")
+	}
+	return builder.String()
 }
 
 func formatMemoryLayers(layers memory.ContextLayers) string {

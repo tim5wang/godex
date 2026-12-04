@@ -381,6 +381,8 @@ type ToolsSection struct {
 	History     HistorySearchSection `yaml:"history_search"`
 	Permissions PermissionsSection   `yaml:"permissions"`
 	LoopGuard   LoopGuardSection     `yaml:"loop_guard"`
+	// BackgroundIdle is the background tool's idle-timeout policy.
+	BackgroundIdle BackgroundIdleSection `yaml:"background_idle"`
 }
 
 type LightpandaSection struct {
@@ -521,6 +523,29 @@ type PermissionsSection struct {
 	PendingTTLSeconds          int      `yaml:"pending_ttl_seconds"`
 	TrustedPathPrefixes        []string `yaml:"trusted_path_prefixes"`
 	TrustedCommandPrefixes     []string `yaml:"trusted_command_prefixes"`
+}
+
+// BackgroundIdleSection configures what the background tool's idle
+// (no-response) watchdog does when a task falls silent.
+//
+// Grace defaults to 60s with the notice enabled, so an idle kill announces
+// itself and gives the owning conversation a window to extend it. That default
+// is inert unless a task was started with an explicit idle_timeout: the watchdog
+// itself still defaults to off, so an install that never sets idle_timeout
+// produces no grace window and no notice at all. Setting grace_seconds to 0
+// restores the older "kill the moment the threshold is reached" behavior.
+type BackgroundIdleSection struct {
+	// GraceSeconds is how long the process may keep running after the pending-
+	// termination notice. It is bounded by a hard ceiling, because a window that
+	// can be unbounded would mean "never terminate". 0 means kill immediately
+	// with no notice.
+	GraceSeconds int `yaml:"grace_seconds"`
+	// WarningEnabled delivers the pre-termination notice so an owner can extend
+	// the window. Only meaningful together with a positive GraceSeconds.
+	WarningEnabled bool `yaml:"warning_enabled"`
+	// LegacyCanceledStatus reports an idle kill as "canceled" (the old behavior)
+	// instead of "timed_out". It exists so the new status can be switched off.
+	LegacyCanceledStatus bool `yaml:"legacy_canceled_status"`
 }
 
 type LoopGuardSection struct {

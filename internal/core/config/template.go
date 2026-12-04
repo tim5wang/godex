@@ -835,6 +835,18 @@ tools:
     # Consecutive no-progress task polls before loop guard recovery. Environment override: GODEX_LOOP_GUARD_MAX_STALLED_TASK_POLLING_TOOLS.
     max_stalled_task_polling_tools: {{ .Tools.LoopGuard.MaxStalledTaskPollingTools }}
 
+  background_idle:
+    # Seconds the background process may keep running after the idle watchdog announces a pending termination,
+    # giving the owning conversation time to extend the window. 0 keeps the old behavior: kill as soon as the
+    # idle threshold is reached, with no notice. Environment override: GODEX_BACKGROUND_IDLE_GRACE_SECONDS.
+    grace_seconds: {{ .Tools.BackgroundIdle.GraceSeconds }}
+    # Send the pending-termination notice before killing. Only effective when grace_seconds > 0.
+    # Environment override: GODEX_BACKGROUND_IDLE_WARNING_ENABLED.
+    warning_enabled: {{ .Tools.BackgroundIdle.WarningEnabled }}
+    # Report an idle (no-response) kill as "canceled" like before, instead of "timed_out".
+    # Environment override: GODEX_BACKGROUND_IDLE_LEGACY_CANCELED_STATUS.
+    legacy_canceled_status: {{ .Tools.BackgroundIdle.LegacyCanceledStatus }}
+
 media:
   moonshot:
     # Enable Moonshot file-extract preprocessing for documents and OCR. Environment override: GODEX_MEDIA_MOONSHOT_ENABLED.

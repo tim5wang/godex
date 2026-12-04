@@ -6,16 +6,17 @@ import (
 )
 
 var toolStoredValueSetters = map[string]storedValueSetter{
-	"web_search":     setToolWebSearchStoredValue,
-	"web_fetch":      setToolWebFetchStoredValue,
-	"glob":           setToolGlobStoredValue,
-	"subagent":       setToolSubagentStoredValue,
-	"execution":      setToolExecutionStoredValue,
-	"browser":        setToolBrowserStoredValue,
-	"history_search": setToolHistorySearchStoredValue,
-	"permissions":    setToolPermissionsStoredValue,
-	"loop_guard":     setToolLoopGuardStoredValue,
-	"lightpanda":     setToolLightpandaStoredValue,
+	"web_search":      setToolWebSearchStoredValue,
+	"web_fetch":       setToolWebFetchStoredValue,
+	"glob":            setToolGlobStoredValue,
+	"subagent":        setToolSubagentStoredValue,
+	"execution":       setToolExecutionStoredValue,
+	"browser":         setToolBrowserStoredValue,
+	"history_search":  setToolHistorySearchStoredValue,
+	"permissions":     setToolPermissionsStoredValue,
+	"loop_guard":      setToolLoopGuardStoredValue,
+	"background_idle": setToolBackgroundIdleStoredValue,
+	"lightpanda":      setToolLightpandaStoredValue,
 }
 
 func setToolsStoredValue(file *ConfigFile, path string, value any) error {
@@ -254,6 +255,20 @@ func setToolLoopGuardStoredValue(file *ConfigFile, path string, value any) error
 		file.Tools.LoopGuard.MaxRepeatedPollingTools = asInt(value)
 	case "tools.loop_guard.max_stalled_task_polling_tools":
 		file.Tools.LoopGuard.MaxStalledTaskPollingTools = asInt(value)
+	default:
+		return fmt.Errorf("unknown config field: %s", path)
+	}
+	return nil
+}
+
+func setToolBackgroundIdleStoredValue(file *ConfigFile, path string, value any) error {
+	switch path {
+	case "tools.background_idle.grace_seconds":
+		file.Tools.BackgroundIdle.GraceSeconds = asInt(value)
+	case "tools.background_idle.warning_enabled":
+		file.Tools.BackgroundIdle.WarningEnabled = asBool(value)
+	case "tools.background_idle.legacy_canceled_status":
+		file.Tools.BackgroundIdle.LegacyCanceledStatus = asBool(value)
 	default:
 		return fmt.Errorf("unknown config field: %s", path)
 	}

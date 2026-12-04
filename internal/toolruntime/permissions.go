@@ -177,10 +177,34 @@ type PendingPermission struct {
 
 // PermissionOverrideState is one persisted session-scoped override.
 type PermissionOverrideState struct {
-	Request   PermissionRequest `json:"request"`
-	Result    PermissionResult  `json:"result"`
-	Remaining int               `json:"remaining"`
-	ExpiresAt time.Time         `json:"expires_at,omitempty"`
+	Request PermissionRequest `json:"request"`
+	Result  PermissionResult  `json:"result"`
+	// GrantedBy is a projection of Result.GrantedBy, repeated at the top level so
+	// an operator reading GET /sessions/{id}/permissions does not have to look
+	// inside the nested result to answer "who gave this". It is never
+	// authoritative on its own: Result carries the value that mattered.
+	GrantedBy PermissionGrantSource `json:"granted_by,omitempty"`
+	Remaining int                   `json:"remaining"`
+	ExpiresAt time.Time             `json:"expires_at,omitempty"`
+}
+
+// PendingPermissionAudit is one pending approval plus the reason its approval,
+// once given, would NOT be remembered as a pattern grant ("" when it would).
+//
+// The reason is derived at read time from the same fail-closed predicate that
+// refuses the grant, so it can never disagree with what the manager would do:
+// it answers "why does this keep asking?" without recording anything.
+type PendingPermissionAudit struct {
+	PendingPermission
+	NotRememberedReason string `json:"not_remembered_reason,omitempty"`
+}
+
+// PermissionGrantAudit is the read-only observability view of one session:
+// which remembered grants exist, who supplied each one, and why the pending
+// approvals would not become grants.
+type PermissionGrantAudit struct {
+	Overrides []PermissionOverrideState `json:"overrides"`
+	Pending   []PendingPermissionAudit  `json:"pending"`
 }
 
 // PermissionSessionState contains all persisted permission data for one session.
@@ -206,12 +230,34 @@ type PermissionResolution struct {
 	ResumeError            string               `json:"resume_error,omitempty"`
 }
 
+// PermissionGrantSource names WHO supplied an allow decision. It is a pure
+// observation field: nothing in the decision path reads it, so attaching it can
+// never widen or narrow access.
+type PermissionGrantSource string
+
+const (
+	// PermissionGrantedByHuman is a decision a person made through the approval
+	// surface (ApprovePending / DenyPending).
+	PermissionGrantedByHuman PermissionGrantSource = "human"
+	// PermissionGrantedByReviewer is a decision the review subagent made, which
+	// AllowPattern then remembers as a prefix grant.
+	PermissionGrantedByReviewer PermissionGrantSource = "reviewer"
+	// PermissionGrantedByPolicy is a rule that allowed the call by configuration
+	// (yolo mode, a trusted command/path prefix, a `trusted` node).
+	PermissionGrantedByPolicy PermissionGrantSource = "policy"
+)
+
 // PermissionResult is the evaluated policy decision.
 type PermissionResult struct {
-	Decision  PermissionDecision `json:"decision"`
-	Reason    string             `json:"reason,omitempty"`
-	Scope     string             `json:"scope,omitempty"`
-	RequestID string             `json:"request_id,omitempty"`
+	Decision PermissionDecision `json:"decision"`
+	Reason   string             `json:"reason,omitempty"`
+	Scope    string             `json:"scope,omitempty"`
+	// GrantedBy records which of the three sources produced this decision, so a
+	// reader can tell a human click from an automatic review from a rule. Empty
+	// means "not attributed" (older persisted records, and the legacy
+	// AllowSession / AllowOnce entry points, which have no provenance to claim).
+	GrantedBy PermissionGrantSource `json:"granted_by,omitempty"`
+	RequestID string                `json:"request_id,omitempty"`
 }
 
 // PermissionRule evaluates a request and optionally returns a policy decision.
@@ -596,19 +642,33 @@ func (m *PermissionManager) Evaluate(req PermissionRequest) PermissionResult {
 }
 
 // AllowSession records a session-scoped allow decision for the exact request fingerprint.
+//
+// It is attributed to `policy`: no person clicked and no reviewer judged, it is
+// a programmatic grant recorded by a rule.
 func (m *PermissionManager) AllowSession(req PermissionRequest) {
 	if m == nil {
 		return
 	}
-	m.setSessionDecision(req, PermissionResult{Decision: PermissionAllow, Scope: string(PermissionGrantSession)}, PermissionGrantSession)
+	m.setSessionDecision(req, PermissionResult{Decision: PermissionAllow, GrantedBy: PermissionGrantedByPolicy, Scope: string(PermissionGrantSession)}, PermissionGrantSession)
 }
 
 // AllowOnce records a one-time allow decision for the exact request fingerprint.
+//
+// Attributed to `policy` for the same reason as AllowSession.
 func (m *PermissionManager) AllowOnce(req PermissionRequest) {
+	m.allowOnceBy(req, PermissionGrantedByPolicy)
+}
+
+// allowOnceBy records a single-use allow and names who supplied it.
+//
+// The source is a parameter because one call site has a different answer: when
+// the REVIEWER approved but the request cannot be remembered as a prefix, the
+// reviewer is still the one who said yes, so the record must not claim `policy`.
+func (m *PermissionManager) allowOnceBy(req PermissionRequest, source PermissionGrantSource) {
 	if m == nil {
 		return
 	}
-	m.setSessionDecision(req, PermissionResult{Decision: PermissionAllow, Scope: string(PermissionGrantOnce)}, PermissionGrantOnce)
+	m.setSessionDecision(req, PermissionResult{Decision: PermissionAllow, GrantedBy: source, Scope: string(PermissionGrantOnce)}, PermissionGrantOnce)
 }
 
 // AllowPattern records a pattern-scoped allow decision so that any future
@@ -640,31 +700,33 @@ func (m *PermissionManager) AllowPattern(req PermissionRequest, reason string) {
 			}
 			// Resolvable but not scoped (node_exec without a node id): keep the
 			// older single-use fallback so the reviewed call itself still runs.
-			m.AllowOnce(req)
+			m.allowOnceBy(req, PermissionGrantedByReviewer)
 			return
 		}
 	}
 	if !patternGrantApplies(policy, req) {
 		// A pattern exists, but this request's policy refuses to remember it
-		// (high-risk command, `review` node, tightened profile, non-`approve`
-		// node, interactive approval off). Recording nothing — not even a
-		// one-shot — is deliberate: a `review` node must go through the
-		// reviewer again next time, and a high-risk command must re-enter
-		// approval. A once grant here would silently satisfy that next call.
+		// (high-risk command, escaping path, tightened profile, interactive
+		// approval off). Recording nothing - not even a one-shot - is
+		// deliberate: the command must re-enter approval next time, and a once
+		// grant here would silently satisfy that next call.
+		//
+		// ShellPatternRefusal reports the same refusal to a human, so this stays
+		// explainable instead of silently dropping the grant.
 		return
 	}
 	if permissionPatternKeyForPolicy(policy, req) == "" {
 		// No stable pattern for this request (a tool with no paths, for example)
-		// — fall back to one-time so the call still goes through and we do not
+		// - fall back to one-time so the call still goes through and we do not
 		// accidentally widen the grant beyond a single fingerprint.
-		m.AllowOnce(req)
+		m.allowOnceBy(req, PermissionGrantedByReviewer)
 		return
 	}
 	trimmed := strings.TrimSpace(reason)
 	if trimmed == "" {
 		trimmed = "auto-approved by permission review"
 	}
-	m.setSessionDecision(req, PermissionResult{Decision: PermissionAllow, Reason: trimmed, Scope: string(PermissionGrantPattern)}, PermissionGrantPattern)
+	m.setSessionDecision(req, PermissionResult{Decision: PermissionAllow, Reason: trimmed, GrantedBy: PermissionGrantedByReviewer, Scope: string(PermissionGrantPattern)}, PermissionGrantPattern)
 }
 
 // DenySession records a session-scoped deny decision for the exact request fingerprint.
@@ -724,6 +786,7 @@ func (m *PermissionManager) ExportSession(sessionID string) PermissionSessionSta
 		state.Overrides = append(state.Overrides, PermissionOverrideState{
 			Request:   clonePermissionRequest(override.request),
 			Result:    override.result,
+			GrantedBy: override.result.GrantedBy,
 			Remaining: override.remaining,
 			ExpiresAt: override.expiresAt,
 		})
@@ -887,8 +950,9 @@ func (m *PermissionManager) ApprovePending(sessionID, requestID string, scope Pe
 	delete(m.pending, requestID)
 	delete(m.pendingKey, permissionDecisionKey(pending.Request))
 	m.setSessionDecisionLocked(pending.Request, PermissionResult{
-		Decision: PermissionAllow,
-		Scope:    string(scope),
+		Decision:  PermissionAllow,
+		GrantedBy: PermissionGrantedByHuman,
+		Scope:     string(scope),
 	}, scope)
 	return PermissionResolution{
 		RequestID:  requestID,
@@ -919,9 +983,10 @@ func (m *PermissionManager) DenyPending(sessionID, requestID, reason string) (Pe
 		trimmedReason = "permission request denied"
 	}
 	m.setSessionDecisionLocked(pending.Request, PermissionResult{
-		Decision: PermissionDeny,
-		Reason:   trimmedReason,
-		Scope:    string(PermissionGrantSession),
+		Decision:  PermissionDeny,
+		Reason:    trimmedReason,
+		GrantedBy: PermissionGrantedByHuman,
+		Scope:     string(PermissionGrantSession),
 	}, PermissionGrantSession)
 	return PermissionResolution{
 		RequestID:  requestID,
@@ -1520,9 +1585,10 @@ func newNodeExecApprovalRule(policy PermissionPolicy) PermissionRule {
 		execApproval := resolveNodeExecApproval(policy, nodeID)
 		if execApproval == NodeExecApprovalTrusted && !policy.NodeExecTrustedDisabled {
 			return PermissionResult{
-				Decision: PermissionAllow,
-				Reason:   "remote execution is trusted for node " + nodeID,
-				Scope:    "policy",
+				Decision:  PermissionAllow,
+				Reason:    "remote execution is trusted for node " + nodeID,
+				Scope:     "policy",
+				GrantedBy: PermissionGrantedByPolicy,
 			}, true
 		}
 		if execApproval == NodeExecApprovalReview && !policy.NodeExecTrustedDisabled {
@@ -1605,9 +1671,10 @@ func newInteractiveApprovalRule(policy InteractiveApprovalPolicy) PermissionRule
 		}
 		if matchesTrustedInteractiveApproval(req, policy) {
 			return PermissionResult{
-				Decision: PermissionAllow,
-				Reason:   "request matched a trusted interactive approval bypass",
-				Scope:    "policy",
+				Decision:  PermissionAllow,
+				Reason:    "request matched a trusted interactive approval bypass",
+				Scope:     "policy",
+				GrantedBy: PermissionGrantedByPolicy,
 			}, true
 		}
 		if policy.Mode == InteractiveApprovalModeReview {
@@ -1619,9 +1686,10 @@ func newInteractiveApprovalRule(policy InteractiveApprovalPolicy) PermissionRule
 		}
 		if policy.Mode == InteractiveApprovalModeYOLO {
 			return PermissionResult{
-				Decision: PermissionAllow,
-				Reason:   "request auto-approved by yolo mode",
-				Scope:    "policy",
+				Decision:  PermissionAllow,
+				Reason:    "request auto-approved by yolo mode",
+				Scope:     "policy",
+				GrantedBy: PermissionGrantedByPolicy,
 			}, true
 		}
 		return PermissionResult{
@@ -1655,7 +1723,7 @@ func newUnlistedShellCommandApprovalRule(profile, approvalMode string) Permissio
 		}
 		reason := fmt.Sprintf("shell command uses command(s) outside the allowlist: %s", strings.Join(names, ", "))
 		if approvalMode == InteractiveApprovalModeYOLO {
-			return PermissionResult{Decision: PermissionAllow, Reason: "request auto-approved by yolo mode: " + reason, Scope: "policy"}, true
+			return PermissionResult{Decision: PermissionAllow, Reason: "request auto-approved by yolo mode: " + reason, Scope: "policy", GrantedBy: PermissionGrantedByPolicy}, true
 		}
 		return PermissionResult{
 			Decision: PermissionPending,
@@ -1713,7 +1781,7 @@ func NewSecurityProfileRuleWithApprovalMode(profile, approvalMode string) Permis
 					return PermissionResult{Decision: PermissionPending, Reason: "dev/repair profile requires approval for high-risk repair shell command: " + risk.Reason, Scope: scope}, true
 				}
 				if approvalMode == InteractiveApprovalModeYOLO {
-					return PermissionResult{Decision: PermissionAllow, Reason: "high-risk shell command auto-approved by yolo mode: " + risk.Reason, Scope: "policy"}, true
+					return PermissionResult{Decision: PermissionAllow, Reason: "high-risk shell command auto-approved by yolo mode: " + risk.Reason, Scope: "policy", GrantedBy: PermissionGrantedByPolicy}, true
 				}
 				return PermissionResult{Decision: PermissionPending, Reason: "high-risk shell command requires approval: " + risk.Reason, Scope: scope}, true
 			}
@@ -1937,11 +2005,15 @@ func shellPatternApplies(policy PermissionPolicy, req PermissionRequest) bool {
 	if tooling.ClassifyShellCommandRisk(req.Command).Level == tooling.ShellRiskHigh {
 		return false
 	}
-	// Only an `approve` node reaches approval at all, so it is the only node
-	// whose approval can be remembered. `trusted` needs no record, and
-	// remembering a prefix on a `review` node would silently downgrade review
-	// into a silent allow (P7 is the card that opens that up).
-	if resolveNodeExecApproval(policy, strings.TrimSpace(asString(req.Input["id"]))) != NodeExecApprovalApprove {
+	// Only a node that reaches approval can have its approval remembered: `approve`
+	// asks a human every call, `review` asks the reviewer subagent. Both now
+	// remember the prefix after ONE successful decision, which is the semantic
+	// change this card makes deliberately (a review node used to re-run the
+	// reviewer on every identical call). `trusted` never reaches approval at all
+	// — it is allowed before this point — so it has nothing to remember, and a
+	// stale grant on a node switched to `trusted` stays unusable because
+	// Evaluate consults this same predicate.
+	if approval := resolveNodeExecApproval(policy, strings.TrimSpace(asString(req.Input["id"]))); approval != NodeExecApprovalApprove && approval != NodeExecApprovalReview {
 		return false
 	}
 	// A tightened profile collapses the whole node policy into manual approval;

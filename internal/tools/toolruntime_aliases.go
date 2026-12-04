@@ -30,7 +30,11 @@ type InteractiveApprovalPolicy = toolruntime.InteractiveApprovalPolicy
 type PermissionRequest = toolruntime.PermissionRequest
 type PendingPermission = toolruntime.PendingPermission
 type PermissionOverrideState = toolruntime.PermissionOverrideState
+
 type PermissionSessionState = toolruntime.PermissionSessionState
+type PermissionGrantSource = toolruntime.PermissionGrantSource
+type PendingPermissionAudit = toolruntime.PendingPermissionAudit
+type PermissionGrantAudit = toolruntime.PermissionGrantAudit
 type PermissionResolution = toolruntime.PermissionResolution
 type PermissionResult = toolruntime.PermissionResult
 type PermissionRule = toolruntime.PermissionRule
@@ -58,6 +62,10 @@ const (
 	PermissionStatusDenied   = toolruntime.PermissionStatusDenied
 	PermissionStatusExpired  = toolruntime.PermissionStatusExpired
 	PermissionStatusResumed  = toolruntime.PermissionStatusResumed
+
+	PermissionGrantedByHuman    = toolruntime.PermissionGrantedByHuman
+	PermissionGrantedByReviewer = toolruntime.PermissionGrantedByReviewer
+	PermissionGrantedByPolicy   = toolruntime.PermissionGrantedByPolicy
 
 	PermissionGrantOnce    = toolruntime.PermissionGrantOnce
 	PermissionGrantTask    = toolruntime.PermissionGrantTask

@@ -1779,6 +1779,145 @@ func TestSessionPermissionEndpointsListAndApprovePendingRequests(t *testing.T) {
 	}
 }
 
+// TestSessionPermissionAuditViewExposesGrantedBy is the HTTP-level acceptance
+// item: an operator looking at GET /sessions/{id}/permissions?view=audit must be
+// able to tell WHO supplied each remembered prefix, and why a still-pending
+// approval would not become one.
+func TestSessionPermissionAuditViewExposesGrantedBy(t *testing.T) {
+	cfg := newTestConfig(t)
+	cfg.Tools.Permissions.InteractiveApprovalEnabled = true
+	cfg.Tools.Permissions.InteractiveApprovalMode = "manual"
+	cfg.Tools.Permissions.InteractiveApprovalSources = []string{"web"}
+	cfg.Tools.Permissions.InteractiveApprovalTools = []string{"bash"}
+	manager := newTestManager(t, cfg)
+	caller := &stubCaller{responses: []protocol.Response{
+		{Content: []protocol.Block{protocol.ToolUseBlock("tool-1", "bash", map[string]interface{}{"command": "touch probe.txt"})}},
+		{Content: []protocol.Block{protocol.TextBlock("done")}},
+	}}
+	service := backend.NewService(cfg, agent.NewSharedDependenciesWithCaller(cfg, caller), commands.NewService(cfg))
+	server := httptest.NewServer(NewHandler(manager, service, nil, nil, nil, nil, nil))
+	defer server.Close()
+
+	opened := createSessionWithLocator(t, server.URL, map[string]string{"channel": "web", "key": "granted-by"})
+	messageResp := postJSON(t, server.URL+"/sessions/"+opened.SessionID+"/messages", map[string]interface{}{
+		"envelope": map[string]interface{}{
+			"source":  "web",
+			"sender":  cfg.LeadName,
+			"text":    "touch probe.txt",
+			"content": "touch probe.txt",
+		},
+	})
+	if messageResp.StatusCode != http.StatusAccepted {
+		body, _ := io.ReadAll(messageResp.Body)
+		t.Fatalf("expected message status 202, got %d: %s", messageResp.StatusCode, string(body))
+	}
+	messageResp.Body.Close()
+	waitForHTTPSnapshot(t, service, opened.SessionID, func(snapshot backend.Snapshot) bool {
+		return len(snapshot.PendingPermissions) > 0
+	})
+
+	// Before approval the audit lists the pending request and says why it is not
+	// yet remembered (nothing was granted).
+	auditURL := server.URL + "/sessions/" + opened.SessionID + "/permissions?view=audit"
+	auditResp, err := http.Get(auditURL)
+	if err != nil {
+		t.Fatalf("get permission audit: %v", err)
+	}
+	defer auditResp.Body.Close()
+	if auditResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected audit status 200, got %d", auditResp.StatusCode)
+	}
+	var before tools.PermissionGrantAudit
+	if err := json.NewDecoder(auditResp.Body).Decode(&before); err != nil {
+		t.Fatalf("decode permission audit: %v", err)
+	}
+	if len(before.Overrides) != 0 {
+		t.Fatalf("nothing is approved yet, so no override may be listed: %+v", before.Overrides)
+	}
+	if len(before.Pending) != 1 {
+		t.Fatalf("expected one audited pending request, got %+v", before.Pending)
+	}
+
+	// Approve it as a pattern, then the audit must name the source.
+	approveResp := postJSON(t, server.URL+"/sessions/"+opened.SessionID+"/permissions/"+before.Pending[0].ID+"/approve", map[string]string{"scope": "pattern"})
+	if approveResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(approveResp.Body)
+		t.Fatalf("expected approve status 200, got %d: %s", approveResp.StatusCode, string(body))
+	}
+	approveResp.Body.Close()
+
+	afterResp, err := http.Get(auditURL)
+	if err != nil {
+		t.Fatalf("get permission audit after approval: %v", err)
+	}
+	defer afterResp.Body.Close()
+	if afterResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected audit status 200 after approval, got %d", afterResp.StatusCode)
+	}
+	var after tools.PermissionGrantAudit
+	if err := json.NewDecoder(afterResp.Body).Decode(&after); err != nil {
+		t.Fatalf("decode permission audit after approval: %v", err)
+	}
+	if len(after.Overrides) != 1 {
+		t.Fatalf("expected one remembered grant in the audit view, got %+v", after.Overrides)
+	}
+	grant := after.Overrides[0]
+	if grant.GrantedBy != tools.PermissionGrantedByHuman {
+		t.Fatalf("an approved pending must be attributed to human, got %q", grant.GrantedBy)
+	}
+	if grant.Result.GrantedBy != tools.PermissionGrantedByHuman {
+		t.Fatalf("the nested result must carry the same source, got %q", grant.Result.GrantedBy)
+	}
+	if grant.Result.Scope != string(tools.PermissionGrantPattern) {
+		t.Fatalf("the approval asked for a pattern and should have kept it, got %q", grant.Result.Scope)
+	}
+	if len(after.Pending) != 0 {
+		t.Fatalf("the approval must clear the pending list, got %+v", after.Pending)
+	}
+
+	// The JSON key itself is part of the contract the operator reads.
+	rawResp, err := http.Get(auditURL)
+	if err != nil {
+		t.Fatalf("get raw permission audit: %v", err)
+	}
+	defer rawResp.Body.Close()
+	rawBody, err := io.ReadAll(rawResp.Body)
+	if err != nil {
+		t.Fatalf("read raw permission audit: %v", err)
+	}
+	for _, key := range []string{`"granted_by":"human"`, `"overrides"`, `"pending"`} {
+		if !bytes.Contains(rawBody, []byte(key)) {
+			t.Fatalf("audit JSON must contain %s, got %s", key, string(rawBody))
+		}
+	}
+}
+
+// TestSessionPermissionListStaysBackwardsCompatible: the audit view is opt-in.
+// A plain GET must keep returning the bare pending array, because the web client
+// and the watch PRD both decode exactly that shape.
+func TestSessionPermissionListStaysBackwardsCompatible(t *testing.T) {
+	cfg := newTestConfig(t)
+	manager := newTestManager(t, cfg)
+	service := backend.NewService(cfg, agent.NewSharedDependenciesWithCaller(cfg, &stubCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("done")}}}}), commands.NewService(cfg))
+	server := httptest.NewServer(NewHandler(manager, service, nil, nil, nil, nil, nil))
+	defer server.Close()
+
+	opened := createSessionWithLocator(t, server.URL, map[string]string{"channel": "web", "key": "plain-permissions"})
+	resp, err := http.Get(server.URL + "/sessions/" + opened.SessionID + "/permissions")
+	if err != nil {
+		t.Fatalf("get permissions: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read permissions: %v", err)
+	}
+	trimmed := strings.TrimSpace(string(body))
+	if !strings.HasPrefix(trimmed, "[") && trimmed != "null" {
+		t.Fatalf("a plain GET must stay an array, got %s", trimmed)
+	}
+}
+
 func TestMemoryEndpoints(t *testing.T) {
 	cfg := newTestConfig(t)
 	cfg.WebToken = "secret-token"

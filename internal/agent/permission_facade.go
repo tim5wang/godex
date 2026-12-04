@@ -67,6 +67,15 @@ func (a *Agent) PendingPermissions(sessionID string) []tools.PendingPermission {
 	return a.permissions.ListPending(sessionID)
 }
 
+// PermissionGrantAudit returns the session's remembered grants plus why the
+// still-pending approvals would not become grants.
+func (a *Agent) PermissionGrantAudit(sessionID string) tools.PermissionGrantAudit {
+	if a.permissions == nil {
+		return tools.PermissionGrantAudit{}
+	}
+	return a.permissions.AuditSession(sessionID)
+}
+
 // ApprovePendingPermission resolves a pending permission request.
 func (a *Agent) ApprovePendingPermission(sessionID, requestID string, scope tools.PermissionGrantScope) (tools.PermissionResolution, error) {
 	if a.permissions == nil {

@@ -204,6 +204,20 @@ func registerWorkflowRoutes(mux *http.ServeMux, service *backend.Service, protec
 		writeJSON(w, http.StatusOK, result)
 	})))
 	mux.Handle("GET /sessions/{id}/permissions", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// `?view=audit` returns the observability form: every remembered grant
+		// with the `granted_by` that produced it, plus why each still-pending
+		// approval would not be remembered. Plain GET keeps returning the bare
+		// pending array, because an existing client (web, the watch PRD) decodes
+		// exactly that.
+		if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("view")), "audit") {
+			audit, err := service.PermissionGrantAudit(r.Context(), r.PathValue("id"))
+			if err != nil {
+				writeError(w, statusForSessionError(err), err)
+				return
+			}
+			writeJSON(w, http.StatusOK, audit)
+			return
+		}
 		items, err := service.PendingPermissions(r.Context(), r.PathValue("id"))
 		if err != nil {
 			writeError(w, statusForSessionError(err), err)

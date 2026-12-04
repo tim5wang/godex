@@ -18,6 +18,18 @@ func (s *Service) PendingPermissions(ctx context.Context, sessionID string) ([]t
 	return session.agent.PendingPermissions(sessionID), nil
 }
 
+// PermissionGrantAudit returns the remembered grants of one session (with who
+// supplied each) plus, for every still-pending approval, why it would not be
+// remembered. Read-only: it derives the reason and writes nothing.
+func (s *Service) PermissionGrantAudit(ctx context.Context, sessionID string) (tools.PermissionGrantAudit, error) {
+	_ = ctx
+	session, err := s.requireSession(sessionID)
+	if err != nil {
+		return tools.PermissionGrantAudit{}, err
+	}
+	return session.agent.PermissionGrantAudit(sessionID), nil
+}
+
 // ApprovePermission resolves one pending permission request.
 func (s *Service) ApprovePermission(ctx context.Context, sessionID, requestID string, scope tools.PermissionGrantScope) (tools.PermissionResolution, error) {
 	session, err := s.requireSessionFor(ctx, sessionID)

@@ -363,10 +363,10 @@ func trimTrailingShellSeparator(value string) string {
 // (operation, directory) grant, or "" when it can be.
 //
 // It exists so the fail-closed path is observable rather than silent: a caller
-// surface (P7 plans to show it in GET /permissions) can tell the user "this
-// command keeps asking because its value is not static" instead of leaving them
-// to guess why an approval did not stick. It reads only the request and the
-// policy, so calling it is free of side effects.
+// surface (GET /permissions) can tell the user "this command keeps asking because
+// its value is not static" instead of leaving them to guess why an approval did
+// not stick. It reads only the request and the policy, so calling it is free of
+// side effects.
 func (m *PermissionManager) ShellPatternRefusal(req PermissionRequest) string {
 	if m == nil || !isShellPatternTool(req.ToolName) {
 		return ""
@@ -398,6 +398,55 @@ func (m *PermissionManager) ShellPatternRefusal(req PermissionRequest) string {
 		return "this node's execution policy does not permit remembering commands"
 	}
 	return ""
+}
+
+// GrantRefusal explains why THIS request would not leave a remembered grant
+// behind, or "" when it would. It is the one-stop form of ShellPatternRefusal for
+// the approval surface: the shell tools report their own reason (unresolvable
+// command, escaping path, a floor), and every other tool says whether it has a
+// stable pattern at all.
+//
+// It answers a question about a REQUEST, not about a stored record: it is derived
+// from the same predicate that gates recording, so it cannot disagree with what
+// the manager would actually do.
+func (m *PermissionManager) GrantRefusal(req PermissionRequest) string {
+	if m == nil {
+		return ""
+	}
+	policy := m.currentPolicy()
+	if isShellPatternTool(req.ToolName) {
+		return m.ShellPatternRefusal(req)
+	}
+	if permissionPatternKeyForPolicy(policy, req) == "" {
+		return "tool " + strings.ToLower(strings.TrimSpace(req.ToolName)) + " has no stable pattern, so this approval is single-use"
+	}
+	return ""
+}
+
+// AuditSession is the read-only observability view of one session's remembered
+// grants: who supplied each one, and why a still-pending approval would not
+// become one.
+//
+// It is deliberately separate from ExportSession, which is the persistence form:
+// the audit view annotates pending requests with a derived reason, and that
+// reason must never be written to disk (it depends on the CURRENT policy, so a
+// persisted copy would go stale).
+func (m *PermissionManager) AuditSession(sessionID string) PermissionGrantAudit {
+	if m == nil {
+		return PermissionGrantAudit{}
+	}
+	state := m.ExportSession(sessionID)
+	audit := PermissionGrantAudit{
+		Overrides: state.Overrides,
+		Pending:   make([]PendingPermissionAudit, 0, len(state.Pending)),
+	}
+	for _, pending := range state.Pending {
+		audit.Pending = append(audit.Pending, PendingPermissionAudit{
+			PendingPermission:   pending,
+			NotRememberedReason: m.GrantRefusal(pending.Request),
+		})
+	}
+	return audit
 }
 
 // sortedDecisionKeys returns the decision map's keys in a stable order so that a

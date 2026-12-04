@@ -603,6 +603,18 @@ func isPotentialPath(value string) bool {
 	return strings.HasPrefix(value, ".") || strings.HasPrefix(value, "~") || filepath.IsAbs(value) || strings.Contains(value, string(os.PathSeparator))
 }
 
+// SplitShellSegments exposes splitShellCommand so callers outside this package
+// (the approval-prefix parser) can reuse the exact same segmentation rules:
+// `&&` `||` `;` `|` and newlines split, quotes and escapes are honoured, and a
+// heredoc body is skipped instead of being scanned as shell syntax.
+//
+// It is a thin exported alias on purpose: the segmentation behaviour is shared
+// with shell validation, so duplicating or "improving" it here would let the
+// approval key disagree with what actually runs.
+func SplitShellSegments(command string) ([]string, error) {
+	return splitShellCommand(command)
+}
+
 func splitShellCommand(command string) ([]string, error) {
 	command = strings.TrimSpace(command)
 	if command == "" {

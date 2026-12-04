@@ -14,30 +14,40 @@ import (
 // safe: high-risk commands, nodes whose policy is not `approve`, tightened
 // profiles, and interactive approval switched off.
 
-func TestNodeExecPatternKeyCarriesNodeAndPrefix(t *testing.T) {
-	req := nodeExecFor("session-1", "node-a", "go test ./...", string(message.SourceWeb))
+// TestNodeExecPatternKeyCarriesNodeOperationAndDirectory replaces the old
+// TestNodeExecPatternKeyCarriesNodeAndPrefix. That test pinned the "first two
+// tokens" prefix; the card replaced it with the parsed (operation, directory)
+// pair, because the two-token rule gave `rm -rf /tmp/scratch` and `rm -rf /` the
+// SAME key. What must still hold is that the node id is part of the key.
+func TestNodeExecPatternKeyCarriesNodeOperationAndDirectory(t *testing.T) {
+	req := nodeExecIn("session-1", "node-a", "/", "rm -rf /var/tmp/x")
 	key := permissionPatternKey(req)
-	want := "session-1|node_exec|pattern|exec|node-a|go test"
+	want := "session-1|node_exec|pattern|exec|node-a|rm -rf@/var/tmp/x"
 	if key != want {
 		t.Fatalf("pattern key = %q, want %q", key, want)
 	}
 
-	// The prefix is the existing first-two-token rule, reused rather than
-	// reimplemented: a longer command with the same first two tokens shares a
-	// key, a different first token does not.
-	samePrefix := nodeExecFor("session-1", "node-a", "go test ./internal/...", string(message.SourceWeb))
-	if got := permissionPatternKey(samePrefix); got != key {
-		t.Fatalf("same prefix must share the key, got %q want %q", got, key)
+	// The directory is part of the key, which is the whole point: the same
+	// instruction on a different directory is a different grant.
+	otherDir := nodeExecIn("session-1", "node-a", "/", "rm -rf /var/tmp/y")
+	if got := permissionPatternKey(otherDir); got == key {
+		t.Fatalf("a different directory must not share the key, both %q", got)
 	}
-	otherPrefix := nodeExecFor("session-1", "node-a", "rm -rf /var/tmp/x", string(message.SourceWeb))
-	if got := permissionPatternKey(otherPrefix); got == key {
-		t.Fatalf("a different prefix must not share the key, both %q", got)
+	// Root in particular must not collide with a scratch directory.
+	root := nodeExecIn("session-1", "node-a", "/", "rm -rf /")
+	if got := permissionPatternKey(root); got == key {
+		t.Fatalf("`rm -rf /` must not share the key of `rm -rf /var/tmp/x`, both %q", got)
+	}
+	// A different instruction on the same directory is also a different grant.
+	otherOp := nodeExecIn("session-1", "node-a", "/", "chmod -R 777 /var/tmp/x")
+	if got := permissionPatternKey(otherOp); got == key {
+		t.Fatalf("a different instruction must not share the key, both %q", got)
 	}
 
-	// Single-token commands use one token, exactly like bash.
-	oneToken := nodeExecFor("session-1", "node-a", "uptime", string(message.SourceWeb))
-	if got := permissionPatternKey(oneToken); got != "session-1|node_exec|pattern|exec|node-a|uptime" {
-		t.Fatalf("one-token prefix = %q", got)
+	// A command with no path-like argument is scoped by its directory.
+	oneToken := nodeExecIn("session-1", "node-a", "/srv/app", "uptime")
+	if got := permissionPatternKey(oneToken); got != "session-1|node_exec|pattern|exec|node-a|uptime@/srv/app" {
+		t.Fatalf("directory-scoped key = %q", got)
 	}
 }
 
@@ -163,20 +173,49 @@ func TestNodeExecPatternIsScopedToItsNode(t *testing.T) {
 	}
 }
 
-// TestNodeExecPatternDoesNotCoverOtherCommand covers the plain prefix boundary
-// on the same node: `go test ./...` approved, `rm -rf` still asks.
-func TestNodeExecPatternDoesNotCoverOtherCommand(t *testing.T) {
+// TestNodeExecPatternCoversSubtreeOnly replaces the old
+// TestNodeExecPatternDoesNotCoverOtherCommand, which asserted that two commands
+// sharing their first two tokens shared a grant. Under the parsed rule the grant
+// is the (operation, directory) pair: it covers the directory and its subtree,
+// and nothing else.
+func TestNodeExecPatternCoversSubtreeOnly(t *testing.T) {
 	manager := NewDefaultPermissionManager()
-	approved := nodeExecFor("session-1", "node-a", "go test ./...", string(message.SourceWeb))
+	approved := nodeExecIn("session-1", "node-a", "/", "rm -rf /var/tmp/x")
 	pending := manager.Evaluate(approved)
+	if pending.Decision != PermissionPending {
+		t.Fatalf("first call must ask, got %+v", pending)
+	}
 	if _, err := manager.ApprovePending("session-1", pending.RequestID, PermissionGrantSession); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
-	if result := manager.Evaluate(nodeExecFor("session-1", "node-a", "go test ./internal/...", string(message.SourceWeb))); result.Decision != PermissionAllow {
-		t.Fatalf("same prefix must be remembered, got %+v", result)
+
+	// The granted directory itself and everything below it are covered.
+	for _, command := range []string{"rm -rf /var/tmp/x", "rm -rf /var/tmp/x/build", "rm -rf /var/tmp/x/a/b"} {
+		t.Run("covered/"+command, func(t *testing.T) {
+			if result := manager.Evaluate(nodeExecIn("session-1", "node-a", "/", command)); result.Decision != PermissionAllow {
+				t.Fatalf("%q must be covered by the subtree grant, got %+v", command, result)
+			}
+		})
 	}
-	if result := manager.Evaluate(nodeExecFor("session-1", "node-a", "rm -rf /var/tmp/x", string(message.SourceWeb))); result.Decision != PermissionPending {
-		t.Fatalf("a different prefix must ask again, got %+v", result)
+
+	// Anything outside the subtree asks again: a sibling, a string-prefix
+	// neighbour, the parent, and root.
+	for _, command := range []string{
+		"rm -rf /var/tmp/y",
+		"rm -rf /var/tmp/xy",
+		"rm -rf /var/tmp",
+		"rm -rf /",
+	} {
+		t.Run("outside/"+command, func(t *testing.T) {
+			if result := manager.Evaluate(nodeExecIn("session-1", "node-a", "/", command)); result.Decision != PermissionPending {
+				t.Fatalf("%q must ask again, got %+v", command, result)
+			}
+		})
+	}
+
+	// A different instruction inside the granted directory is its own decision.
+	if result := manager.Evaluate(nodeExecIn("session-1", "node-a", "/", "chmod -R 777 /var/tmp/x")); result.Decision != PermissionPending {
+		t.Fatalf("a different instruction must ask again, got %+v", result)
 	}
 }
 
@@ -351,35 +390,43 @@ func TestNodeExecSetSessionDecisionNeverRecordsAWideGrant(t *testing.T) {
 	}
 }
 
-// TestBashPatternSemanticsUnchanged is the regression guard for the tools this
-// card must not touch: bash and background keep the exact pattern rule they had
-// before node_exec joined permissionPatternKey.
+// TestBashPatternSemanticsUnchanged is the regression guard for bash and
+// background. It is rewritten, not dropped: the card deliberately CHANGED these
+// tools' semantics (they now share node_exec's parsed (operation, directory)
+// rule instead of the first-two-token prefix), and this test pins the new rule
+// plus the properties that must survive the change.
 func TestBashPatternSemanticsUnchanged(t *testing.T) {
-	bash := PermissionRequest{SessionID: "session-1", Source: string(message.SourceWeb), ToolName: "bash", Action: "exec", Command: "go test ./...", Mutation: true}
-	if key := permissionPatternKey(bash); key != "session-1|bash|pattern|exec|go test" {
-		t.Fatalf("bash pattern key changed: %q", key)
+	policy := DefaultPermissionPolicy()
+	policy.WorkspaceDir = "/work"
+
+	// bash and background now key on the parsed operation and directory.
+	bash := PermissionRequest{SessionID: "session-1", Source: string(message.SourceWeb), ToolName: "bash", Action: "exec", Command: "rm -rf /work/x", Mutation: true}
+	if key := permissionPatternKeyForPolicy(policy, bash); key != "session-1|bash|pattern|exec|rm -rf@/work/x" {
+		t.Fatalf("bash pattern key = %q", key)
 	}
-	background := PermissionRequest{SessionID: "session-1", Source: string(message.SourceWeb), ToolName: "background", Action: "exec", Command: "make serve", Mutation: true}
-	if key := permissionPatternKey(background); key != "session-1|background|pattern|exec|make serve" {
-		t.Fatalf("background pattern key changed: %q", key)
+	background := PermissionRequest{SessionID: "session-1", Source: string(message.SourceWeb), ToolName: "background", Action: "exec", Command: "rm -rf /work/x", Mutation: true}
+	if key := permissionPatternKeyForPolicy(policy, background); key != "session-1|background|pattern|exec|rm -rf@/work/x" {
+		t.Fatalf("background pattern key = %q", key)
 	}
-	// bash grants are session-wide for the prefix (that was always the rule and
-	// is out of scope here); what must not change is that a *different* prefix
-	// is still an independent decision.
-	manager := NewDefaultPermissionManager()
-	bashReq := PermissionRequest{SessionID: "session-1", Source: string(message.SourceWeb), ToolName: "bash", Action: "exec", Command: "go test ./...", Mutation: true}
+
+	// A directory-scoped grant works for bash...
+	manager := newShellPolicyManager("/work")
+	bashReq := bashExecRequest("session-1", "rm -rf /work/x")
 	manager.AllowPattern(bashReq, "seed")
 	if result := manager.Evaluate(bashReq); result.Decision != PermissionAllow {
 		t.Fatalf("bash pattern grant must still be honoured, got %+v", result)
 	}
-	other := PermissionRequest{SessionID: "session-1", Source: string(message.SourceWeb), ToolName: "bash", Action: "exec", Command: "rm -rf /var/tmp/x", Mutation: true}
-	if result := manager.Evaluate(other); result.Decision != PermissionPending {
-		t.Fatalf("bash must still require approval for a different prefix, got %+v", result)
+	if result := manager.Evaluate(bashExecRequest("session-1", "rm -rf /work/x/sub")); result.Decision != PermissionAllow {
+		t.Fatalf("a bash subtree grant must cover descendants, got %+v", result)
+	}
+	// ...but an unrelated directory is an independent decision.
+	if result := manager.Evaluate(bashExecRequest("session-1", "rm -rf /work/y")); result.Decision != PermissionPending {
+		t.Fatalf("bash must still require approval for another directory, got %+v", result)
 	}
 
 	// A node_exec request must never be admitted by a bash pattern grant of the
-	// same command.
-	nodeReq := nodeExecFor("session-1", "node-a", "go test ./...", string(message.SourceWeb))
+	// same command, even in the same directory.
+	nodeReq := nodeExecIn("session-1", "node-a", "/work", "rm -rf /var/tmp/x")
 	if result := manager.Evaluate(nodeReq); result.Decision != PermissionPending {
 		t.Fatalf("a bash pattern grant must not admit node_exec, got %+v", result)
 	}

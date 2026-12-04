@@ -174,6 +174,25 @@ func (s *SharedDependencies) SetNodeExecPolicy(resolver func(nodeID string) stri
 	}
 }
 
+// SetNodeExecWorkspace installs the resolver that answers "what is this node's
+// default working directory".
+//
+// node_exec needs it as the containment baseline for the escape check: a command
+// that reaches outside the node's workspace is never remembered. Installed after
+// startup for the same reason as SetNodeExecPolicy (the registry exists only once
+// the server is up), and preserved across config reloads by the manager.
+func (s *SharedDependencies) SetNodeExecWorkspace(resolver func(nodeID string) string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	permissions := s.deps.permissions
+	s.mu.Unlock()
+	if permissions != nil {
+		permissions.SetNodeExecWorkspace(resolver)
+	}
+}
+
 // ApplyConfig refreshes shared workspace-scoped services for subsequent turns.
 func (s *SharedDependencies) ApplyConfig(cfg *config.Config) {
 	if s == nil || cfg == nil {

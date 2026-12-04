@@ -16,6 +16,11 @@ func permissionPolicyFromConfig(cfg *config.Config) tools.PermissionPolicy {
 	if cfg == nil {
 		return tools.DefaultPermissionPolicy()
 	}
+	// The approval prefix resolves relative shell paths (./build, ../dist) against
+	// the directory bash actually starts in, so the workspace must be part of the
+	// policy the interceptor sees. Without it a relative path could only be refused
+	// a pattern, which would turn every `rm -rf ./x` into a fresh approval.
+	workspaceDir := strings.TrimSpace(cfg.WorkspaceDir)
 	if strings.TrimSpace(cfg.Security.Profile) == "" &&
 		!cfg.Tools.Permissions.BlockAutomationMutations &&
 		!cfg.Tools.Permissions.InteractiveApprovalEnabled &&
@@ -25,9 +30,12 @@ func permissionPolicyFromConfig(cfg *config.Config) tools.PermissionPolicy {
 		len(cfg.Tools.Permissions.InteractiveApprovalTools) == 0 &&
 		len(cfg.Tools.Permissions.TrustedPathPrefixes) == 0 &&
 		len(cfg.Tools.Permissions.TrustedCommandPrefixes) == 0 {
-		return tools.DefaultPermissionPolicy()
+		policy := tools.DefaultPermissionPolicy()
+		policy.WorkspaceDir = workspaceDir
+		return policy
 	}
 	policy := tools.PermissionPolicyForSecurityProfile(cfg.Security.Profile, cfg.Tools.Permissions.InteractiveApprovalMode)
+	policy.WorkspaceDir = workspaceDir
 	policy.BlockAutomationMutations = cfg.Tools.Permissions.BlockAutomationMutations
 	if cfg.Tools.Permissions.InteractiveApprovalMode != "" {
 		policy.InteractiveApproval.Mode = cfg.Tools.Permissions.InteractiveApprovalMode

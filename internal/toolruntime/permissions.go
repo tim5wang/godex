@@ -122,6 +122,22 @@ type PermissionPolicy struct {
 	// execution isolation behind them — their whole model is manual approval, so
 	// an automatic per-node allow would remove the only layer in place.
 	NodeExecTrustedDisabled bool `json:"-"`
+	// WorkspaceDir is the directory bash / background commands start in (the
+	// executor's cmd.Dir). The approval prefix resolves relative paths against it,
+	// so `rm -rf ./build` and `rm -rf ./dist` are different grants instead of the
+	// same two tokens. Empty means "unknown": a relative path is then refused a
+	// pattern rather than being stored relative.
+	WorkspaceDir string `json:"workspace_dir,omitempty"`
+	// NodeExecWorkspace resolves ONE node's default working directory, used as the
+	// containment baseline for node_exec when the call does not name a
+	// `workspace_dir` of its own. Like NodeExecPolicy it is a callback so this
+	// package keeps its no-dependency posture (the node registry lives in
+	// internal/services).
+	//
+	// nil is not "any directory": an unresolved baseline makes the escape check
+	// fail closed, so the command simply is not remembered. That is deliberately
+	// the louder direction.
+	NodeExecWorkspace func(nodeID string) string `json:"-"`
 }
 
 // InteractiveApprovalPolicy configures which remote tool calls require approval.
@@ -220,6 +236,19 @@ type permissionOverride struct {
 	result    PermissionResult
 	remaining int
 	expiresAt time.Time
+	// shellOp is set for a shell pattern grant (bash / background / node_exec).
+	// Such a grant is remembered per operation — "this node may run `rm -rf`
+	// inside /tmp/scratch" — and matching walks the entries of the same family
+	// to check every segment of the incoming command. nil for every other tool.
+	shellOp *shellOperation
+}
+
+// permissionOverrideTarget is one entry permissionOverrideTargets asks the
+// manager to write. Shell pattern grants expand to one target per operation; all
+// other scopes produce a single target, exactly as before.
+type permissionOverrideTarget struct {
+	key string
+	op  *shellOperation
 }
 
 type parsedPermissionGrant struct {
@@ -245,6 +274,10 @@ type PermissionManager struct {
 	// policy from the config file, which knows nothing about the registry. Without
 	// this field a reload would silently un-wire the per-node gate.
 	nodeExecPolicy func(nodeID string) string
+	// nodeExecWorkspace outlives ApplyPolicy for the same reason as nodeExecPolicy:
+	// the registry that answers "what is this node's working directory" only exists
+	// after the server starts, and a config reload must not un-wire it.
+	nodeExecWorkspace func(nodeID string) string
 }
 
 // NewPermissionManager creates a permission manager with the provided rules.
@@ -386,6 +419,11 @@ func (m *PermissionManager) ApplyPolicy(policy PermissionPolicy) {
 	} else {
 		m.nodeExecPolicy = policy.NodeExecPolicy
 	}
+	if policy.NodeExecWorkspace == nil {
+		policy.NodeExecWorkspace = m.nodeExecWorkspace
+	} else {
+		m.nodeExecWorkspace = policy.NodeExecWorkspace
+	}
 	m.policy = policy
 	m.mu.Unlock()
 	m.setPendingTTL(policy.InteractiveApproval.PendingTTLSeconds)
@@ -413,6 +451,25 @@ func (m *PermissionManager) SetNodeExecPolicy(resolver func(nodeID string) strin
 	m.policy = policy
 	m.mu.Unlock()
 	m.ReplaceRules(permissionRulesForPolicy(policy)...)
+}
+
+// SetNodeExecWorkspace installs the callback that resolves ONE node's default
+// working directory, used as node_exec's containment baseline.
+//
+// Separate from SetNodeExecPolicy because it answers a different question, and
+// because both arrive after the policy is built (the registry exists only once
+// the server starts). nil is accepted and means "unknown", which fails the escape
+// check closed: the command is not remembered.
+func (m *PermissionManager) SetNodeExecWorkspace(resolver func(nodeID string) string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.nodeExecWorkspace = resolver
+	policy := m.policy
+	policy.NodeExecWorkspace = resolver
+	m.policy = policy
+	m.mu.Unlock()
 }
 
 // currentPolicy returns the last applied policy. It exists so helpers that do
@@ -483,9 +540,9 @@ func (m *PermissionManager) Evaluate(req PermissionRequest) PermissionResult {
 	defer m.mu.Unlock()
 	m.pruneExpiredLocked()
 
-	patternKey := permissionPatternKey(req)
+	patternKey := permissionPatternKeyForPolicy(m.policy, req)
 	patternApplies := patternGrantApplies(m.policy, req)
-	for _, candidate := range permissionDecisionKeys(req) {
+	for _, candidate := range permissionDecisionKeys(m.policy, req) {
 		if !patternApplies && patternKey != "" && candidate == patternKey {
 			// A remembered prefix grant must not speak for this call. The
 			// high-risk floor, a tightened profile, a node whose policy is not
@@ -496,6 +553,15 @@ func (m *PermissionManager) Evaluate(req PermissionRequest) PermissionResult {
 			continue
 		}
 		if result, ok := m.consumeOverrideLocked(candidate); ok {
+			return result
+		}
+	}
+	// Shell grants are matched structurally, not by string equality: a grant is
+	// (operation, directory) and covers every descendant directory, and ONE
+	// command may need several of them. Only when every segment of the command
+	// is covered is the call admitted.
+	if patternApplies {
+		if result, ok := m.consumeShellPatternGrantLocked(req); ok {
 			return result
 		}
 	}
@@ -560,20 +626,38 @@ func (m *PermissionManager) AllowPattern(req PermissionRequest, reason string) {
 	if m == nil {
 		return
 	}
-	if permissionPatternKey(req) == "" {
-		// No stable pattern for this request — fall back to one-time so the
-		// call still goes through and we do not accidentally widen the
-		// grant beyond a single fingerprint.
-		m.AllowOnce(req)
-		return
+	policy := m.currentPolicy()
+	if isShellPatternTool(req.ToolName) {
+		resolution := resolveShellCommandPattern(policy, req)
+		if resolution.Note != "" {
+			if resolution.Fatal {
+				// The command's own value is unknown ($(...), a glob, an unset
+				// variable, an untrackable cd). Recording ANYTHING - even a
+				// single-use grant - would let the very next identically-written
+				// command slip past approval, which is exactly the bypass this card
+				// removes. Refuse, so it asks again.
+				return
+			}
+			// Resolvable but not scoped (node_exec without a node id): keep the
+			// older single-use fallback so the reviewed call itself still runs.
+			m.AllowOnce(req)
+			return
+		}
 	}
-	if !patternGrantApplies(m.currentPolicy(), req) {
+	if !patternGrantApplies(policy, req) {
 		// A pattern exists, but this request's policy refuses to remember it
 		// (high-risk command, `review` node, tightened profile, non-`approve`
 		// node, interactive approval off). Recording nothing — not even a
 		// one-shot — is deliberate: a `review` node must go through the
 		// reviewer again next time, and a high-risk command must re-enter
 		// approval. A once grant here would silently satisfy that next call.
+		return
+	}
+	if permissionPatternKeyForPolicy(policy, req) == "" {
+		// No stable pattern for this request (a tool with no paths, for example)
+		// — fall back to one-time so the call still goes through and we do not
+		// accidentally widen the grant beyond a single fingerprint.
+		m.AllowOnce(req)
 		return
 	}
 	trimmed := strings.TrimSpace(reason)
@@ -686,22 +770,29 @@ func (m *PermissionManager) RestoreSession(sessionID string, state PermissionSes
 		if strings.TrimSpace(req.SessionID) != sessionID {
 			continue
 		}
+		scope := storedPermissionGrantScope(item)
 		if requiresPerCallApproval(req) {
 			// A wider grant persisted by an older build must not resurrect a
 			// bypass for a per-call tool. A `pattern` grant IS restorable — it is
-			// node + command prefix, which is exactly what this build remembers —
-			// but only while patternGrantApplies still holds; anything above
-			// `pattern` is dropped.
-			scope := storedPermissionGrantScope(item)
+			// (node, operation, directory), which is exactly what this build
+			// remembers — but only while patternGrantApplies still holds; anything
+			// above `pattern` is dropped.
 			if scope != PermissionGrantOnce && !(scope == PermissionGrantPattern && patternGrantApplies(m.policy, req)) {
 				continue
 			}
 		}
-		m.decisions[permissionOverrideKey(req, storedPermissionGrantScope(item))] = permissionOverride{
-			request:   req,
-			result:    item.Result,
-			remaining: item.Remaining,
-			expiresAt: item.ExpiresAt,
+		// Re-derive the storage keys from the persisted request rather than trusting
+		// a key written by an older build: a P5 grant keyed by "first two tokens"
+		// must not survive as-is, it is re-keyed under the parsed semantics (and an
+		// unresolvable command simply matches its own exact fingerprint again).
+		for _, target := range m.permissionOverrideTargets(req, scope) {
+			m.decisions[target.key] = permissionOverride{
+				request:   req,
+				result:    item.Result,
+				remaining: item.Remaining,
+				expiresAt: item.ExpiresAt,
+				shellOp:   target.op,
+			}
 		}
 	}
 
@@ -762,9 +853,32 @@ func (m *PermissionManager) ApprovePending(sessionID, requestID string, scope Pe
 		// A per-call tool can still remember its node + command prefix, so
 		// `session` becomes `pattern` rather than `once` — but never anything
 		// wider than that.
-		parsed = widenPerCallGrant(parsed, m.policy, pending.Request)
+		widened := widenPerCallGrant(parsed, m.policy, pending.Request)
+		if widened.kind != parsed.kind {
+			scope = widened.kind
+		}
+		parsed = widened
+	}
+	if isShellPatternTool(pending.Request.ToolName) && (parsed.kind == PermissionGrantSession || parsed.kind == PermissionGrantPattern) {
+		// See setSessionDecisionLocked: the shell tools remember parsed
+		// (operation, directory) grants, so a session ask is reported as pattern.
+		if patternGrantApplies(m.policy, pending.Request) {
+			parsed = parsedPermissionGrant{kind: PermissionGrantPattern}
+			scope = PermissionGrantPattern
+		} else {
+			parsed = parsedPermissionGrant{kind: PermissionGrantOnce}
+			scope = PermissionGrantOnce
+		}
+	}
+	// An unresolvable shell command is stored as a single-use grant. Report the
+	// same thing here, so a client is never told it got a durable grant it does
+	// not have (and so the refusal is observable instead of looking like a
+	// normal remember).
+	if downgraded := m.downgradeUnresolvableShellGrant(parsed, pending.Request); downgraded.kind != parsed.kind {
+		parsed = downgraded
 		scope = parsed.kind
 	}
+	scope = parsedScopeString(parsed, scope)
 	if m.pendingExpiredLocked(pending) {
 		delete(m.pending, requestID)
 		delete(m.pendingKey, permissionDecisionKey(pending.Request))
@@ -893,15 +1007,49 @@ func (m *PermissionManager) setSessionDecisionLocked(req PermissionRequest, resu
 			// the node + command prefix", which is the narrowest thing node_exec
 			// can remember. task / session / count / timebox still collapse to a
 			// single use; deny keeps its old one-call lifetime.
-			parsed = widenPerCallGrant(parsed, m.policy, req)
+			widened := widenPerCallGrant(parsed, m.policy, req)
+			if widened.kind != parsed.kind {
+				scope = widened.kind
+			}
+			parsed = widened
 		} else {
 			parsed = parsedPermissionGrant{kind: PermissionGrantOnce}
+			scope = PermissionGrantOnce
 		}
-		scope = parsed.kind
 		// Report what was actually stored, so a caller that asked for
 		// "session" is never told (or persisted) a scope it did not get.
 		result.Scope = string(parsed.kind)
 	}
+	if result.Decision == PermissionAllow {
+		// Shell tools remember ONE thing: the parsed (operation, directory)
+		// grants. A `session` or `pattern` ask therefore becomes `pattern` for
+		// bash / background as well as node_exec, so both share one semantic —
+		// which is what makes "every segment must be covered" meaningful across
+		// tools. `task` / `count` / `timebox` keep their rep-driving meaning, and
+		// `once` stays a single exact call.
+		if isShellPatternTool(req.ToolName) && (parsed.kind == PermissionGrantSession || parsed.kind == PermissionGrantPattern) {
+			if patternGrantApplies(m.policy, req) {
+				parsed = parsedPermissionGrant{kind: PermissionGrantPattern}
+				// The scope string is the persisted form, so it has to follow the
+				// kind. count / timebox carry their parameter in the string and are
+				// left alone here, which is why this assignment is guarded rather
+				// than unconditional.
+				scope = PermissionGrantPattern
+			} else {
+				parsed = parsedPermissionGrant{kind: PermissionGrantOnce}
+				scope = PermissionGrantOnce
+			}
+		}
+		downgraded := m.downgradeUnresolvableShellGrant(parsed, req)
+		if downgraded.kind != parsed.kind {
+			parsed = downgraded
+			scope = parsed.kind
+		}
+	}
+	scope = parsedScopeString(parsed, scope)
+	// Report what was actually stored, so a caller that asked for "session" is
+	// never told (or persisted) a scope it did not get.
+	result.Scope = string(parsed.kind)
 	override := permissionOverride{request: clonePermissionRequest(req), result: result, remaining: -1}
 	switch parsed.kind {
 	case PermissionGrantOnce:
@@ -911,13 +1059,94 @@ func (m *PermissionManager) setSessionDecisionLocked(req PermissionRequest, resu
 	case "timebox":
 		override.expiresAt = m.nowUTCLocked().Add(parsed.duration)
 	}
-	key := permissionOverrideKey(req, scope)
-	m.decisions[key] = override
+	for _, target := range m.permissionOverrideTargets(req, scope) {
+		stored := override
+		stored.shellOp = target.op
+		m.decisions[target.key] = stored
+	}
 	exactKey := permissionDecisionKey(req)
 	if pendingID, ok := m.pendingKey[exactKey]; ok {
 		delete(m.pendingKey, exactKey)
 		delete(m.pending, pendingID)
 	}
+}
+
+// parsedScopeString keeps the persisted scope string in step with the parsed
+// grant.
+//
+// `count:2` and `timebox:10m` carry their parameter in the string itself, so
+// rewriting them to the bare kind would turn a bounded grant into an unbounded
+// one the next time it is parsed. Only the plain kinds are rewritten.
+func parsedScopeString(parsed parsedPermissionGrant, current PermissionGrantScope) PermissionGrantScope {
+	switch parsed.kind {
+	case "count", "timebox":
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(string(current))), string(parsed.kind)+":") {
+			return current
+		}
+		return PermissionGrantScope(parsed.kind)
+	default:
+		return PermissionGrantScope(parsed.kind)
+	}
+}
+
+// downgradeUnresolvableShellGrant collapses any grant wider than one call down to
+// a single use when the shell command cannot be resolved statically.
+//
+// Without this, approving `rm -rf $(cat targets)` under a session or pattern scope
+// would leave an exact-fingerprint allow behind, and the second identical call
+// would be admitted without asking. The user's decision was "unresolvable means
+// no caching", so the grant must cover the approved call and nothing else.
+func (m *PermissionManager) downgradeUnresolvableShellGrant(parsed parsedPermissionGrant, req PermissionRequest) parsedPermissionGrant {
+	if parsed.kind == PermissionGrantOnce || parsed.kind == "count" || parsed.kind == "timebox" {
+		return parsed
+	}
+	if !isShellPatternTool(req.ToolName) {
+		return parsed
+	}
+	if !resolveShellCommandPattern(m.policy, req).Fatal {
+		return parsed
+	}
+	return parsedPermissionGrant{kind: PermissionGrantOnce}
+}
+
+// permissionOverrideTargets maps a grant onto the decision-map entries it creates.
+//
+// A pattern grant on a shell tool expands to one entry per parsed operation, so a
+// command with N segments can be covered by N independent (operation, directory)
+// grants and re-matched later in any combination. Everything else — and a shell
+// tool whose command cannot be resolved statically — keeps the previous single
+// exact-key entry, so this widening never invents a key that P5 would have
+// refused.
+func (m *PermissionManager) permissionOverrideTargets(req PermissionRequest, scope PermissionGrantScope) []permissionOverrideTarget {
+	if parsed, err := parsePermissionGrantScope(scope); err == nil && parsed.kind == PermissionGrantPattern && isShellPatternTool(req.ToolName) {
+		if resolution := resolveShellCommandPattern(m.policy, req); resolution.Note == "" {
+			targets := make([]permissionOverrideTarget, 0, len(resolution.Pattern.Ops))
+			for i := range resolution.Pattern.Ops {
+				op := resolution.Pattern.Ops[i]
+				// Each (operation, directory) pair is stored once. Re-approving
+				// the same pair must overwrite, never accumulate duplicates.
+				targets = append(targets, permissionOverrideTarget{
+					key: shellOperationGrantKey(resolution.Pattern, op),
+					op:  &op,
+				})
+			}
+			return dedupePermissionOverrideTargets(targets)
+		}
+	}
+	return []permissionOverrideTarget{{key: permissionOverrideKey(m.policy, req, scope)}}
+}
+
+func dedupePermissionOverrideTargets(targets []permissionOverrideTarget) []permissionOverrideTarget {
+	seen := make(map[string]struct{}, len(targets))
+	out := make([]permissionOverrideTarget, 0, len(targets))
+	for _, target := range targets {
+		if _, ok := seen[target.key]; ok {
+			continue
+		}
+		seen[target.key] = struct{}{}
+		out = append(out, target)
+	}
+	return out
 }
 
 func (m *PermissionManager) consumeOverrideLocked(key string) (PermissionResult, bool) {
@@ -936,6 +1165,67 @@ func (m *PermissionManager) consumeOverrideLocked(key string) (PermissionResult,
 		m.decisions[key] = override
 	}
 	return override.result, true
+}
+
+// consumeShellPatternGrantLocked admits a shell command from remembered
+// (operation, directory) grants.
+//
+// The rule is "all segments must hit": grants for the same family are collected
+// first, and the command is admitted only when EVERY one of its operations is
+// covered by some grant. One uncovered segment re-opens approval for the whole
+// line, because the shell runs the line as a unit — there is no way to allow part
+// of it. Whether a grant is still usable at all is decided earlier by
+// patternGrantApplies, which Evaluate checks before calling this.
+//
+// A consumed `once` grant is removed; a repeating grant is left in place, so a
+// remembered pattern keeps working while a single-use grant does not.
+func (m *PermissionManager) consumeShellPatternGrantLocked(req PermissionRequest) (PermissionResult, bool) {
+	if !isShellPatternTool(req.ToolName) {
+		return PermissionResult{}, false
+	}
+	resolution := resolveShellCommandPattern(m.policy, req)
+	if resolution.Note != "" || len(resolution.Pattern.Ops) == 0 {
+		return PermissionResult{}, false
+	}
+
+	prefix := shellGrantFamilyPrefix(resolution.Pattern)
+	matchedKeys := make(map[string]struct{}, len(resolution.Pattern.Ops))
+	matched := make([]shellOperation, 0, len(resolution.Pattern.Ops))
+	for _, key := range sortedDecisionKeys(m.decisions) {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		entry := m.decisions[key]
+		if entry.shellOp == nil {
+			continue
+		}
+		if !entry.expiresAt.IsZero() && !m.nowUTCLocked().Before(entry.expiresAt) {
+			continue
+		}
+		if entry.result.Decision != PermissionAllow {
+			continue
+		}
+		matched = append(matched, *entry.shellOp)
+		matchedKeys[key] = struct{}{}
+	}
+	if !shellPatternFullyCovered(resolution.Pattern, matched) {
+		return PermissionResult{}, false
+	}
+
+	// Consume the single-use grants this command used up. A repeating grant
+	// (remaining != 1) stays, which is what "remember this directory" means.
+	result := PermissionResult{Decision: PermissionAllow, Scope: string(PermissionGrantPattern)}
+	for _, key := range sortedDecisionKeys(m.decisions) {
+		if _, ok := matchedKeys[key]; !ok {
+			continue
+		}
+		entry := m.decisions[key]
+		result = entry.result
+		if entry.remaining == 1 {
+			delete(m.decisions, key)
+		}
+	}
+	return result, true
 }
 
 func (m *PermissionManager) ensurePendingLocked(req PermissionRequest, result PermissionResult) PendingPermission {
@@ -1530,7 +1820,7 @@ func permissionDecisionKey(req PermissionRequest) string {
 	return strings.Join(parts, "|")
 }
 
-func permissionDecisionKeys(req PermissionRequest) []string {
+func permissionDecisionKeys(policy PermissionPolicy, req PermissionRequest) []string {
 	keys := []string{permissionDecisionKey(req)}
 	if task := permissionTaskKey(req); task != "" && task != keys[0] {
 		keys = append(keys, task)
@@ -1538,16 +1828,16 @@ func permissionDecisionKeys(req PermissionRequest) []string {
 	if broad := permissionSessionToolKey(req); broad != "" && broad != keys[0] {
 		keys = append(keys, broad)
 	}
-	if pattern := permissionPatternKey(req); pattern != "" && pattern != keys[0] {
+	if pattern := permissionPatternKeyForPolicy(policy, req); pattern != "" && pattern != keys[0] {
 		keys = append(keys, pattern)
 	}
 	return keys
 }
 
-func permissionOverrideKey(req PermissionRequest, scope PermissionGrantScope) string {
+func permissionOverrideKey(policy PermissionPolicy, req PermissionRequest, scope PermissionGrantScope) string {
 	parsed, err := parsePermissionGrantScope(scope)
 	if err == nil && parsed.kind == PermissionGrantPattern {
-		if pattern := permissionPatternKey(req); pattern != "" {
+		if pattern := permissionPatternKeyForPolicy(policy, req); pattern != "" {
 			return pattern
 		}
 	}
@@ -1599,30 +1889,58 @@ func permissionSessionToolKey(req PermissionRequest) string {
 // patternGrantApplies reports whether a pattern-scoped (remembered) allow may
 // be recorded for, and later matched against, this request.
 //
-// For every pre-existing tool that is simply "is there a stable pattern key".
-// node_exec adds the conditions the per-node policy imposes on remembering a
-// command prefix; the same predicate gates recording (AllowPattern / the three
-// downgrade points) and matching (Evaluate), so a grant can never be used in a
-// regime it would not have been issued in.
+// For the file tools it is simply "is there a stable pattern key". The shell
+// tools (bash / background / node_exec) add the conditions this card imposes on
+// remembering a command: the command must parse into static operations, and for
+// node_exec the per-node policy must still permit remembering. The same predicate
+// gates recording (AllowPattern / the three downgrade points) and matching
+// (Evaluate), so a grant can never be used in a regime it would not have been
+// issued in.
 func patternGrantApplies(policy PermissionPolicy, req PermissionRequest) bool {
-	if strings.ToLower(strings.TrimSpace(req.ToolName)) != "node_exec" {
-		return permissionPatternKey(req) != ""
+	if isShellPatternTool(req.ToolName) {
+		return shellPatternApplies(policy, req)
 	}
-	// No node id or no command prefix means no pattern: the caller falls back
-	// to a single-use grant instead of inventing a wider key.
-	if strings.TrimSpace(asString(req.Input["id"])) == "" || commandApprovalPattern(req.Command) == "" {
+	return permissionPatternKeyForPolicy(policy, req) != ""
+}
+
+// shellPatternApplies is patternGrantApplies for the shell tools.
+func shellPatternApplies(policy PermissionPolicy, req PermissionRequest) bool {
+	resolution := resolveShellCommandPattern(policy, req)
+	if resolution.Note != "" {
+		// Either the command itself cannot be resolved statically ($(...), a glob,
+		// an unknown variable) or it cannot be scoped (no node id). Both mean: do
+		// not remember it.
 		return false
 	}
-	// The high-risk floor. A command the classifier refuses to vouch for is
-	// never remembered and never matched, so approving `git push origin main`
-	// cannot admit `git push <(curl ...)` later.
+	// The escape dimension (path relationship, not command name). A command that
+	// leaves the base directory - or one whose base directory is unknown, so it
+	// cannot be shown to stay inside - is never remembered. It re-enters approval
+	// every time instead, which is the same treatment a high-risk command gets.
+	//
+	// This is deliberately separate from ClassifyShellCommandRisk, which stays
+	// untouched: "rm -rf build" and "rm -rf /" are not distinguished by the command
+	// name, only by where they point.
+	if resolution.Pattern.EscapesBase {
+		return false
+	}
+	// The high-risk floor, unchanged from P5: placed here for node_exec only,
+	// which is where it applied before this card. A bash command the classifier
+	// refuses to vouch for keeps the review-mode cache behaviour it already had;
+	// widening the floor to bash would quietly change the review path this card
+	// does not own.
+	if strings.ToLower(strings.TrimSpace(req.ToolName)) != "node_exec" {
+		return true
+	}
+	// A command the classifier refuses to vouch for is never remembered and never
+	// matched, so approving `git push origin main` cannot admit
+	// `git push <(curl ...)` later.
 	if tooling.ClassifyShellCommandRisk(req.Command).Level == tooling.ShellRiskHigh {
 		return false
 	}
 	// Only an `approve` node reaches approval at all, so it is the only node
 	// whose approval can be remembered. `trusted` needs no record, and
 	// remembering a prefix on a `review` node would silently downgrade review
-	// into a silent allow.
+	// into a silent allow (P7 is the card that opens that up).
 	if resolveNodeExecApproval(policy, strings.TrimSpace(asString(req.Input["id"]))) != NodeExecApprovalApprove {
 		return false
 	}
@@ -1656,56 +1974,42 @@ func widenPerCallGrant(parsed parsedPermissionGrant, policy PermissionPolicy, re
 	return parsedPermissionGrant{kind: PermissionGrantOnce}
 }
 
+// permissionPatternKey is the pattern key of a request under a policy that knows
+// no workspace directory. Callers inside the manager use
+// permissionPatternKeyForPolicy so that relative paths can be resolved; this
+// wrapper exists for the tests and for tools whose key does not depend on it.
 func permissionPatternKey(req PermissionRequest) string {
+	return permissionPatternKeyForPolicy(PermissionPolicy{}, req)
+}
+
+// permissionPatternKeyForPolicy is the exact-match pattern key of a request.
+//
+// For the shell tools the key is built from the parsed operations (directory +
+// instruction), not from the first two tokens, so `rm -rf /tmp/scratch` and
+// `rm -rf /` are different keys. An unresolvable command yields no key at all.
+func permissionPatternKeyForPolicy(policy PermissionPolicy, req PermissionRequest) string {
 	sessionID := strings.TrimSpace(req.SessionID)
 	toolName := strings.TrimSpace(req.ToolName)
 	if sessionID == "" || toolName == "" {
 		return ""
 	}
-	parts := []string{sessionID, toolName, "pattern", strings.TrimSpace(req.Action)}
+	if isShellPatternTool(toolName) {
+		resolution := resolveShellCommandPattern(policy, req)
+		if resolution.Note != "" {
+			return ""
+		}
+		return resolution.Pattern.Key
+	}
 	switch toolName {
-	case "bash", "background":
-		pattern := commandApprovalPattern(req.Command)
-		if pattern == "" {
-			return ""
-		}
-		parts = append(parts, pattern)
-	case "node_exec":
-		// A remembered grant for remote execution is scoped to BOTH the node
-		// and the command prefix. Without the node id the key would admit the
-		// same command on every node, so a missing id yields no key at all and
-		// AllowPattern falls back to a single-use grant.
-		nodeID := strings.TrimSpace(asString(req.Input["id"]))
-		if nodeID == "" {
-			return ""
-		}
-		pattern := commandApprovalPattern(req.Command)
-		if pattern == "" {
-			return ""
-		}
-		parts = append(parts, nodeID, pattern)
 	case "write_file", "edit_file", "attach_file", "skill", "install_package", "remove_package":
 		pattern := pathApprovalPattern(req.Paths)
 		if pattern == "" {
 			return ""
 		}
-		parts = append(parts, pattern)
+		return strings.Join([]string{sessionID, toolName, "pattern", strings.TrimSpace(req.Action), pattern}, "|")
 	default:
 		return ""
 	}
-	return strings.Join(parts, "|")
-}
-
-func commandApprovalPattern(command string) string {
-	fields := strings.Fields(strings.TrimSpace(command))
-	if len(fields) == 0 {
-		return ""
-	}
-	limit := 1
-	if len(fields) > 1 {
-		limit = 2
-	}
-	return strings.Join(fields[:limit], " ")
 }
 
 func pathApprovalPattern(paths []string) string {

@@ -352,6 +352,18 @@ func main() {
 				return noderegistry.NormalizeExecApproval(node.ExecApproval)
 			})
 
+			// The containment baseline for node_exec's escape check: a command that
+			// reaches outside this directory is never remembered, so it re-enters
+			// approval every time. An unknown node returns "", which the manager
+			// treats as "baseline unknown" and therefore fails closed.
+			shared.SetNodeExecWorkspace(func(id string) string {
+				node, err := controlRegistry.Get(context.Background(), id)
+				if err != nil {
+					return ""
+				}
+				return strings.TrimSpace(node.WorkspaceDir)
+			})
+
 			// Distributed browser runtime: when the center's browser tool is
 			// configured with cdp_relay_node, drive the Chromium CDP endpoint
 			// exposed on that node over the relay channel.

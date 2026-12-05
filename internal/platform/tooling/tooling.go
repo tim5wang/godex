@@ -523,6 +523,27 @@ func (e *WorkspaceExecutor) BuildArgvCommandWithOptions(command string, options 
 	return cmd, argv, nil
 }
 
+// BuildShellCommandWithOptions builds a command that runs command THROUGH a
+// shell in the workspace, with the same validation and backend selection the
+// synchronous bash path uses.
+//
+// Asynchronous callers need this and not BuildArgvCommand. Executing a shell
+// command as a split argv silently changes what it means: `cd repo && go test
+// ./...` becomes argv[0]="cd", and on systems where /usr/bin/cd exists that
+// binary is a documented no-op that exits 0. The result is a task that reports
+// success, prints nothing and touches no files — indistinguishable from "it ran
+// and produced no output", which is why it went unnoticed.
+func (e *WorkspaceExecutor) BuildShellCommandWithOptions(ctx context.Context, command string, options ShellCommandOptions) (*exec.Cmd, error) {
+	options = e.shellOptions(options)
+	if strings.TrimSpace(options.WorkspaceDir) == "" {
+		options.WorkspaceDir = e.WorkspaceDir
+	}
+	if err := validateShellCommandWithOptions(command, options); err != nil {
+		return nil, err
+	}
+	return e.shellCommand(ctx, command)
+}
+
 func (e *WorkspaceExecutor) shellOptions(options ShellCommandOptions) ShellCommandOptions {
 	cfg := normalizeExecutionConfig(e.Execution)
 	if len(options.AllowPatterns) == 0 {

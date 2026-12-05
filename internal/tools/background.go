@@ -88,10 +88,17 @@ func NewBackgroundTool(mgr *background.Manager, workspace, tempDir string, execu
 				AllowUnlistedCommands: args.AllowUnlistedCommands,
 				AllowLocalURLs:        args.AllowLocalURLs,
 			})
-			cmd, argv, err := executor.BuildArgvCommandWithOptions(args.Command, options)
+			// Run through a shell, exactly like the synchronous bash tool. Executing
+			// the split argv directly silently reinterprets anything with shell
+			// syntax: `cd repo && go test ./...` was handed to argv[0]="cd", and
+			// /usr/bin/cd is a no-op that exits 0, so the task reported success with
+			// no output and no side effects. Background context deliberately:
+			// Manager owns cancellation and timeouts.
+			cmd, err := executor.BuildShellCommandWithOptions(context.Background(), args.Command, options)
 			if err != nil {
 				return ToolResult{}, err
 			}
+			argv := cmd.Args
 			if len(args.Env) > 0 {
 				cmd.Env = tooling.ApplyEnvOverrides(cmd.Env, args.Env)
 			}

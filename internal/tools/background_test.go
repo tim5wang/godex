@@ -48,8 +48,12 @@ func TestBackgroundToolRunActionExecutesArgvCommandInWorkspace(t *testing.T) {
 	if err := json.Unmarshal([]byte(result), &parsed); err != nil {
 		t.Fatalf("unmarshal result: %v", err)
 	}
-	if len(parsed.Argv) != 3 || parsed.Argv[0] != "sh" {
-		t.Fatalf("expected argv payload, got %+v", parsed.Argv)
+	// argv now reports the shell wrapper, because the command is executed by a
+	// shell; the previous assertion pinned the argv-split behaviour that was the
+	// bug. Execution semantics are covered by
+	// TestBackgroundToolRunsShellSyntaxLikeTheBashTool.
+	if len(parsed.Argv) < 2 || !strings.HasSuffix(parsed.Argv[0], "sh") {
+		t.Fatalf("expected shell argv payload, got %+v", parsed.Argv)
 	}
 
 	task, err := manager.Wait(parsed.TaskID)
@@ -59,6 +63,98 @@ func TestBackgroundToolRunActionExecutesArgvCommandInWorkspace(t *testing.T) {
 	if got := strings.TrimSpace(task.Output); got != workspace {
 		t.Fatalf("expected background command to run in %q, got %q", workspace, got)
 	}
+}
+
+// TestBackgroundToolRunsShellSyntaxLikeTheBashTool is the regression guard for
+// the "exit 0, no output, no files" report. A background command is a shell
+// command, so redirection, && chains, pipes and `cd` must all behave as they do
+// in the bash tool. Before this, the text was split into argv and executed
+// directly: `cd repo && go test ./...` was handed to /usr/bin/cd, a documented
+// no-op that exits 0, so the job appeared to succeed while doing nothing.
+func TestBackgroundToolRunsShellSyntaxLikeTheBashTool(t *testing.T) {
+	workspace := t.TempDir()
+	sub := filepath.Join(workspace, "sub")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	run := func(t *testing.T, command string) (*background.Manager, string) {
+		t.Helper()
+		manager := background.NewManager()
+		tool := NewBackgroundTool(manager, workspace, "", tooling.ExecutionConfig{})
+		result, err := tool.Execute(context.Background(), map[string]interface{}{
+			"action": "run", "command": command, "timeout": float64(10),
+			"_allow_unlisted_commands": true,
+		})
+		if err != nil {
+			t.Fatalf("run %q: %v", command, err)
+		}
+		var parsed struct {
+			TaskID string `json:"task_id"`
+		}
+		if err := json.Unmarshal([]byte(result), &parsed); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		task, err := manager.Wait(parsed.TaskID)
+		if err != nil {
+			t.Fatalf("wait: %v", err)
+		}
+		if task.Status != background.StatusCompleted {
+			t.Fatalf("%q status = %s (%s)", command, task.Status, task.Output)
+		}
+		return manager, task.Output
+	}
+
+	t.Run("redirection creates the file", func(t *testing.T) {
+		run(t, "echo hello > out.txt")
+		body, err := os.ReadFile(filepath.Join(workspace, "out.txt"))
+		if err != nil {
+			t.Fatalf("out.txt not created: %v", err)
+		}
+		if got := strings.TrimSpace(string(body)); got != "hello" {
+			t.Fatalf("out.txt = %q, want hello", got)
+		}
+	})
+
+	t.Run("cd and chain take effect", func(t *testing.T) {
+		_, out := run(t, "cd sub && pwd")
+		want, err := filepath.EvalSymlinks(sub)
+		if err != nil {
+			want = sub
+		}
+		got := strings.TrimSpace(out)
+		if resolved, err := filepath.EvalSymlinks(got); err == nil {
+			got = resolved
+		}
+		if got != want {
+			t.Fatalf("cd sub && pwd = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("pipe is interpreted", func(t *testing.T) {
+		if _, err := os.Create(filepath.Join(workspace, "pipe-target.txt")); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		_, out := run(t, "ls pipe-target.txt | wc -l")
+		if got := strings.TrimSpace(out); got != "1" {
+			t.Fatalf("pipe output = %q, want 1", got)
+		}
+	})
+
+	t.Run("working directory is the workspace", func(t *testing.T) {
+		_, out := run(t, "pwd")
+		got := strings.TrimSpace(out)
+		if resolved, err := filepath.EvalSymlinks(got); err == nil {
+			got = resolved
+		}
+		want := workspace
+		if resolved, err := filepath.EvalSymlinks(workspace); err == nil {
+			want = resolved
+		}
+		if got != want {
+			t.Fatalf("pwd = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestBackgroundToolRunActionIgnoresCanceledRequestContext(t *testing.T) {
@@ -119,9 +215,10 @@ func TestBackgroundToolRunActionExpandsHomeDirectoryArguments(t *testing.T) {
 		t.Fatalf("user home dir: %v", err)
 	}
 	expectedPath := filepath.Join(homeDir, ".openclaw", "test-script.sh")
-	if len(parsed.Argv) != 5 || parsed.Argv[4] != expectedPath {
-		t.Fatalf("expected expanded argv path %q, got %+v", expectedPath, parsed.Argv)
-	}
+	// The home reference is now expanded by the shell rather than by
+	// SplitCommandLine/expandHomeArgs, so argv no longer carries the path.
+	// The observable contract — the path reaches the command — is asserted
+	// against the task output below.
 
 	task, err := manager.Wait(parsed.TaskID)
 	if err != nil {

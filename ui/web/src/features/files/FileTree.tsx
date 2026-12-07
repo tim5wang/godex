@@ -7,6 +7,8 @@ import { useSettingsStore } from "../../store/settings";
 import { listFiles, type FileEntry, type FileSearchResult } from "../../lib/api";
 import { writeClipboardText } from "../../lib/clipboard";
 import { useI18n } from "../../i18n";
+import { fileIcon } from "./fileIcon";
+import "./fileTree.css";
 
 interface FileTreeProps {
   workspaceRoot: string;
@@ -48,16 +50,22 @@ function buildTreeNodes(entries: FileEntry[], parentPath: string): DataNode[] {
     nodes.push({
       title: d.name,
       key: fullPath,
-      icon: ({ expanded }) => (expanded ? <FolderOpenOutlined /> : <FolderOutlined />),
+      icon: ({ expanded }) =>
+        expanded ? (
+          <FolderOpenOutlined className="files-tree-icon files-tree-icon--dir" />
+        ) : (
+          <FolderOutlined className="files-tree-icon files-tree-icon--dir" />
+        ),
       isLeaf: false,
     });
   }
   for (const f of files) {
     const fullPath = parentPath === "." ? f.name : `${parentPath}/${f.name}`;
+    const { Icon, className } = fileIcon(f.name);
     nodes.push({
       title: f.name,
       key: fullPath,
-      icon: <FileOutlined />,
+      icon: <Icon className={className} />,
       isLeaf: true,
     });
   }
@@ -89,6 +97,24 @@ export default function FileTree({
   const [loading, setLoading] = useState(false);
   const [loadedDirs, setLoadedDirs] = useState<Set<string>>(new Set());
   const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([]);
+  // `treeData` is mirrored in a ref because a load has to merge into the tree it
+  // actually has RIGHT NOW, not the one captured when the request started.
+  const treeDataRef = useRef<DataNode[]>([]);
+  const commitTree = useCallback((next: DataNode[]) => {
+    treeDataRef.current = next;
+    setTreeData(next);
+  }, []);
+  // Mirrors expandedKeys for the reset effect below. That effect must know which
+  // folders were open WITHOUT listing expandedKeys as a dependency: a dependency would
+  // re-run the reset on every single expand and reload the whole tree.
+  const expandedKeysRef = useRef<React.Key[]>([]);
+  const applyExpandedKeys = useCallback((next: React.Key[]) => {
+    expandedKeysRef.current = next;
+    setExpandedKeys(next);
+  }, []);
+  // The workspace the tree was last loaded for, so a REFRESH can keep the user's open
+  // folders while a workspace SWITCH starts clean.
+  const loadedWorkspaceRef = useRef<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ open: boolean; x: number; y: number; path: string; title: string; isLeaf: boolean }>({ open: false, x: 0, y: 0, path: "", title: "", isLeaf: true });
 
   // Staleness + concurrency guards for lazy dir loads:
@@ -113,12 +139,16 @@ export default function FileTree({
       try {
         const res = await listFiles(token, dir, workspaceRoot, relayNode);
         if (epoch !== loadEpochRef.current) return; // tree was reset since this load started
-        setLoadedDirs((prev) => new Set(prev).add(dir));
         const nodes = buildTreeNodes(res.items, dir);
-        setTreeData((prev) => {
-          if (dir === ".") return nodes;
-          return updateTreeNodes(prev, dir, nodes);
-        });
+        const prev = treeDataRef.current;
+        // A child's nodes only exist INSIDE their parent's node, so a response that
+        // lands before its parent is in the tree has nowhere to be merged.
+        // Dropping it is safe only if the dir stays UNLOADED: marking it loaded would
+        // leave the folder expanded-but-permanently-empty, which is exactly the
+        // "created entries never show up and refreshing does not help" bug.
+        if (dir !== "." && !findNode(prev, dir)) return;
+        commitTree(dir === "." ? nodes : updateTreeNodes(prev, dir, nodes));
+        setLoadedDirs((prevLoaded) => new Set(prevLoaded).add(dir));
       } catch {
         if (epoch === loadEpochRef.current) message.error(t("files.loadDirFailed"));
       } finally {
@@ -130,18 +160,36 @@ export default function FileTree({
         }
       }
     },
-    [token, workspaceRoot, relayNode, t],
+    [token, workspaceRoot, relayNode, t, commitTree],
   );
 
   useEffect(() => {
-    // Invalidate every in-flight load from the previous tree, then start fresh.
+    const workspaceChanged = loadedWorkspaceRef.current !== workspaceRoot;
+    loadedWorkspaceRef.current = workspaceRoot;
+    // Invalidate every in-flight load from the previous generation, then start fresh.
     loadEpochRef.current += 1;
     inFlightDirsRef.current = new Set();
+    const epoch = loadEpochRef.current;
     setLoadedDirs(new Set());
-    setTreeData([]);
-    setExpandedKeys([]);
-    loadDir(".");
-  }, [workspaceRoot, refreshKey, loadDir]);
+    commitTree([]);
+    // A refresh keeps the folders the user already had open; switching workspace
+    // starts clean. Clearing expansion on every refresh was why "expanded state is not
+    // kept" and why created entries appeared to vanish.
+    const keep = workspaceChanged ? [] : expandedKeysRef.current.map(String);
+    applyExpandedKeys(keep);
+    void (async () => {
+      // Root FIRST, then the open folders shallowest-first. Their nodes are merged into
+      // their parent node, so this ordering guarantees the parent is already in the
+      // tree when a child response arrives (the old code fired them all at once and
+      // could drop the child, leaving the folder empty).
+      await loadDir(".");
+      if (epoch !== loadEpochRef.current) return;
+      for (const dir of [...keep].sort((a, b) => a.split("/").length - b.split("/").length)) {
+        if (epoch !== loadEpochRef.current) return;
+        await loadDir(dir);
+      }
+    })();
+  }, [workspaceRoot, refreshKey, loadDir, commitTree, applyExpandedKeys]);
 
   // Auto-expand the ancestor chain when the parent asks us to focus a file, or to reveal a
   // newly created entry that has no content to open (a folder).
@@ -162,12 +210,12 @@ export default function FileTree({
         }
       }
       if (cancelled) return;
-      setExpandedKeys((prev) => [...new Set([...prev, ...ancestors])]);
+      applyExpandedKeys([...new Set([...expandedKeysRef.current, ...ancestors])]);
     })();
     return () => {
       cancelled = true;
     };
-  }, [focusPath, revealPath, loadedDirs, loadDir]);
+  }, [focusPath, revealPath, loadedDirs, loadDir, applyExpandedKeys]);
 
   const onLoadData = async (node: DataNode) => {
     const key = node.key as string;
@@ -265,7 +313,7 @@ export default function FileTree({
   const isSearching = searchQuery.trim().length > 0;
 
   return (
-    <div style={{ overflow: "auto", height: "100%", padding: 8 }}>
+    <div className="files-tree" style={{ overflow: "auto", height: "100%", padding: 8 }}>
       {searchResults != null ? (
         <SearchResultsView
           results={searchResults}
@@ -285,7 +333,17 @@ export default function FileTree({
             onRightClick={handleRightClick}
             selectedKeys={selectedPath ? [selectedPath] : []}
             expandedKeys={expandedKeys}
-            onExpand={(keys) => setExpandedKeys(keys)}
+            onExpand={(keys) => applyExpandedKeys(keys)}
+            // No expand/collapse caret: FolderOpen/FolderOutlined already carry the
+            // open/closed state, so the caret was pure decoration costing 24px per row.
+            // Returning the literal `false` (not null/undefined) is what makes rc-tree
+            // skip the <span class="ant-tree-switcher"> entirely — anything else still
+            // renders the empty box. This only affects DIRECTORIES: antd's
+            // SwitcherIconCom short-circuits leaves to null before calling us, so a
+            // leaf's empty box is hidden in fileTree.css instead. The lazy-load
+            // spinner is untouched — SwitcherIconCom checks `loading` before consulting
+            // this function, so it still renders its own LoadingOutlined.
+            switcherIcon={() => false}
             style={{ fontSize: 13 }}
           />
         </Spin>
@@ -399,12 +457,23 @@ function SearchResultsView(props: {
             if (props.selectedPath !== r.path) (e.target as HTMLElement).style.background = "transparent";
           }}
         >
-          {r.isDir ? <FolderOutlined style={{ color: "#60a5fa" }} /> : <FileOutlined style={{ color: "#94a3b8" }} />}
+          {r.isDir ? (
+            <FolderOutlined className="files-tree-icon files-tree-icon--dir" />
+          ) : (
+            <SearchResultFileIcon path={r.path} />
+          )}
           <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.path}</span>
         </div>
       ))}
     </div>
   );
+}
+
+function SearchResultFileIcon({ path }: { path: string }) {
+  // Same extension → icon mapping as the tree. Search rows used to hard-code a grey
+  // FileOutlined, so a `.png` looked identical to a `.ts` on both surfaces.
+  const { Icon, className } = fileIcon(path);
+  return <Icon className={className} />;
 }
 
 function findNode(nodes: DataNode[], key: string): DataNode | null {

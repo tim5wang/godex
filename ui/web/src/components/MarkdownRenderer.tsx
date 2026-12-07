@@ -8,6 +8,7 @@ import rehypeSanitize from "rehype-sanitize";
 import "katex/dist/katex.min.css";
 import { buildMarkdownSanitizeSchema } from "../lib/markdownSanitize";
 import { DiagramBlock, type DiagramLanguage } from "./DiagramBlock";
+import { normalizeMathDelimiters } from "./mathDelimiters";
 
 interface MarkdownRendererProps {
   content: string;
@@ -35,9 +36,14 @@ const DIAGRAM_LANG: Record<string, DiagramLanguage> = {
  * Markdown renderer with:
  *   - safe raw-HTML support (rehype-raw + rehype-sanitize GitHub schema)
  *   - math formulas via KaTeX ($...$ inline, $$...$$ display; remark-math + rehype-katex)
+ *     plus the LaTeX native delimiters \(...\) / \[...\], normalised to the `$`
+ *     form before parsing (see mathDelimiters.ts)
  *   - fenced code blocks rendered as diagrams for ```mermaid / ```plantuml
  */
 export function MarkdownRenderer({ content, resolveImageUrl, onOpenLink }: MarkdownRendererProps) {
+  // remark-math only knows `$`, and markdown eats a `\(` escape before any
+  // plugin sees it, so the rewrite has to happen on the raw source.
+  const normalizedContent = normalizeMathDelimiters(content);
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath, remarkBreaks]}
@@ -94,7 +100,7 @@ export function MarkdownRenderer({ content, resolveImageUrl, onOpenLink }: Markd
         },
       }}
     >
-      {content}
+      {normalizedContent}
     </ReactMarkdown>
   );
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, Segmented, Space, Spin, Tooltip, Typography } from "antd";
 import { ReloadOutlined, ExportOutlined, ChromeOutlined } from "@ant-design/icons";
 import { useI18n } from "../../i18n";
+import { previewStaticUrl } from "../../lib/previewUrl";
 
 /**
  * Web App Preview dock panel.
@@ -94,10 +95,17 @@ export function buildPreviewSrc(
   const qs = params.toString();
 
   if (target.kind === "static") {
-    if (opts.workspaceDir) params.set("root", opts.workspaceDir);
-    const path = target.path === "/" ? "" : target.path.replace(/^\//, "");
-    const query = params.toString();
-    return `/api/preview/static/${path}${query ? `?${query}` : ""}`;
+    // The `/api` prefix for this route is owned by lib/previewUrl: it is what pushes
+    // the request past the webui's SPA fallback and onto the API mux.
+    // encodePath: false — the address bar value is already a URL path segment form
+    // (`%20` stays `%20`), so the panel must not re-encode what the user typed.
+    return previewStaticUrl({
+      path: target.path === "/" ? "" : target.path.replace(/^\//, ""),
+      root: opts.workspaceDir,
+      token: opts.token,
+      params: { _: typeof opts.reloadKey === "number" && opts.reloadKey > 0 ? opts.reloadKey : null },
+      encodePath: false,
+    });
   }
   if (target.kind === "url") {
     // External URL: embed directly (server-side /preview/http proxy not

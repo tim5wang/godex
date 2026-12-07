@@ -17,6 +17,7 @@ import { filesViewKey, readFilesView, useRememberFilesView } from "./filesViewSt
 import { NewEntryModal, type NewEntryRequest } from "./NewEntryModal";
 import { isCreatedFile, type NewEntryKind } from "./newEntry";
 import { MarkdownContent } from "../../components/MarkdownContent";
+import { createPreviewImageResolver } from "../../lib/previewUrl";
 import { FileTabStrip } from "./FileTabStrip";
 import {
   activeTab,
@@ -44,20 +45,20 @@ function parentDirOf(path: string): string {
   return idx === -1 ? "." : path.substring(0, idx);
 }
 
-/** Resolve workspace-relative image srcs in a Markdown preview to the authenticated
- *  static route. `<img>` cannot send an Authorization header, so the token rides in the
- *  query string — the same model the Files dock preview uses. */
-function makeImageResolver(filePath: string | null, workspaceRoot: string, token: string | null) {
-  if (!filePath || !token) return undefined;
-  const dir = parentDirOf(filePath);
-  return (src: string) => {
-    if (/^(https?:|data:|mailto:|#|\/\/)/i.test(src)) return src;
-    const rel = src.startsWith("/") ? src.slice(1) : dir === "." ? src : `${dir}/${src}`;
-    const params = new URLSearchParams({ token });
-    if (workspaceRoot && workspaceRoot !== ".") params.set("root", workspaceRoot);
-    const encoded = rel.split("/").map(encodeURIComponent).join("/");
-    return `/api/preview/static/${encoded}?${params.toString()}`;
-  };
+/** Resolve workspace-relative image srcs in a Markdown preview to the static
+ *  preview route. `<img>` cannot send an Authorization header, so the token rides in
+ *  the query string — the same model the Files dock preview uses, built by the same
+ *  helper so the `/api` prefix cannot go missing on one surface only.
+ *
+ *  The token is NOT required: a server without a web token serves that route as
+ *  operator (fail-open), so bailing out here only broke images on tokenless setups. */
+export function makeImageResolver(filePath: string | null, workspaceRoot: string, token: string | null) {
+  if (!filePath) return undefined;
+  return createPreviewImageResolver({
+    baseDir: parentDirOf(filePath),
+    root: workspaceRoot && workspaceRoot !== "." ? workspaceRoot : null,
+    token,
+  });
 }
 
 function useWorkspaceMeta(node: string | null) {

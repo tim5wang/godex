@@ -256,6 +256,22 @@ export interface FileReadResponse {
   size: number;
 }
 
+/**
+ * Metadata for ONE workspace path, from the lazily-called GET /files/stat.
+ *
+ * Deliberately separate from FileEntry: /files/list never stats its entries
+ * (one stat per entry is what made folder expansion feel stuck, and each stat is
+ * a remote round-trip on SSH-backed workspaces), so size/mtime only arrive for
+ * the single row the user actually hovers.
+ */
+export interface FileStat {
+  path: string;
+  isDir: boolean;
+  size: number;
+  /** RFC3339 instant in UTC, e.g. "2026-12-07T07:28:00Z". */
+  modified: string;
+}
+
 export function listFiles(token: string | null, dir?: string, root?: string, relayNode?: string) {
   const search = new URLSearchParams();
   search.set("dir", dir ?? ".");
@@ -272,6 +288,17 @@ export function readFile(token: string | null, path: string, root?: string, rela
     search.set("root", root.trim());
   }
   return request<FileReadResponse>(`${relayPrefix(relayNode)}/files/read?${search.toString()}`, { method: "GET" }, token);
+}
+
+/** Fetches size/mtime for a single path. Call it only when a tooltip is about to
+ *  show — this is the on-demand counterpart to listFiles, which stays stat-free. */
+export function statFile(token: string | null, path: string, root?: string, relayNode?: string) {
+  const search = new URLSearchParams();
+  search.set("path", path);
+  if (root?.trim()) {
+    search.set("root", root.trim());
+  }
+  return request<FileStat>(`${relayPrefix(relayNode)}/files/stat?${search.toString()}`, { method: "GET" }, token);
 }
 
 export interface GitDiffResponse {

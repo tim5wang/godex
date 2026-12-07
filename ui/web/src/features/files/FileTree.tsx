@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Tree, Spin, message, Menu } from "antd";
+import { Tree, Spin, Tooltip, message, Menu } from "antd";
 import type { MenuProps } from "antd";
 import { FolderOutlined, FolderOpenOutlined, FileOutlined, CopyOutlined, EditOutlined, DeleteOutlined, UploadOutlined } from "@ant-design/icons";
 import type { DataNode } from "antd/es/tree";
 import { useSettingsStore } from "../../store/settings";
-import { listFiles, type FileEntry, type FileSearchResult } from "../../lib/api";
+import { listFiles, statFile, type FileEntry, type FileSearchResult, type FileStat } from "../../lib/api";
 import { writeClipboardText } from "../../lib/clipboard";
 import { useI18n } from "../../i18n";
+import type { Locale } from "../../store/locale";
 import { fileIcon } from "./fileIcon";
+import {
+  FileTooltipBody,
+  fileStatCacheFor,
+  handleTooltipOpenChange,
+  type FileStatCache,
+  type FileTooltipLabels,
+} from "./fileStatTooltip";
 import "./fileTree.css";
 
 interface FileTreeProps {
@@ -37,18 +45,33 @@ interface FileTreeProps {
   revealPath?: string | null;
 }
 
-function buildTreeNodes(entries: FileEntry[], parentPath: string): DataNode[] {
+/** Tree node with the two extra fields the hover tooltip needs. `name` is kept
+ *  separately from `title` because `title` is now a React element: rc-tree copies a
+ *  STRING title onto the row's native `title` attribute, which would show a second,
+ *  name-only browser tooltip next to ours. */
+type FileTreeNode = DataNode & { name?: string; path?: string };
+
+interface TreeTitleContext {
+  cache: FileStatCache;
+  locale: Locale;
+  labels: FileTooltipLabels;
+  workspaceRoot: string;
+}
+
+function buildTreeNodes(entries: FileEntry[], parentPath: string, ctx: TreeTitleContext): FileTreeNode[] {
   const dirs: FileEntry[] = [];
   const files: FileEntry[] = [];
   for (const e of entries) {
     if (e.isDir) dirs.push(e);
     else files.push(e);
   }
-  const nodes: DataNode[] = [];
+  const nodes: FileTreeNode[] = [];
   for (const d of dirs) {
     const fullPath = parentPath === "." ? d.name : `${parentPath}/${d.name}`;
     nodes.push({
-      title: d.name,
+      title: <FileTreeTitle key={fullPath} name={d.name} path={fullPath} isDir ctx={ctx} />,
+      name: d.name,
+      path: fullPath,
       key: fullPath,
       icon: ({ expanded }) =>
         expanded ? (
@@ -63,7 +86,9 @@ function buildTreeNodes(entries: FileEntry[], parentPath: string): DataNode[] {
     const fullPath = parentPath === "." ? f.name : `${parentPath}/${f.name}`;
     const { Icon, className } = fileIcon(f.name);
     nodes.push({
-      title: f.name,
+      title: <FileTreeTitle key={fullPath} name={f.name} path={fullPath} isDir={false} ctx={ctx} />,
+      name: f.name,
+      path: fullPath,
       key: fullPath,
       icon: <Icon className={className} />,
       isLeaf: true,
@@ -92,7 +117,22 @@ export default function FileTree({
   revealPath,
 }: FileTreeProps) {
   const token = useSettingsStore((s) => s.token);
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  // The hover tooltip's metadata is fetched lazily, one path at a time, and cached
+  // per (token, workspace, relay node) so hovering the same row twice is free while
+  // a workspace or node switch cannot serve another workspace's numbers.
+  const statCache = fileStatCacheFor(
+    `${token ?? ""}\u0000${workspaceRoot}\u0000${relayNode ?? ""}`,
+    (path) => statFile(token, path, workspaceRoot, relayNode),
+  );
+  const titleContext: TreeTitleContext = {
+    cache: statCache,
+    locale,
+    labels: { size: t("files.tooltipSize"), modified: t("files.tooltipModified") },
+    workspaceRoot,
+  };
+  const titleContextRef = useRef(titleContext);
+  titleContextRef.current = titleContext;
   const [treeData, setTreeData] = useState<DataNode[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadedDirs, setLoadedDirs] = useState<Set<string>>(new Set());
@@ -139,7 +179,7 @@ export default function FileTree({
       try {
         const res = await listFiles(token, dir, workspaceRoot, relayNode);
         if (epoch !== loadEpochRef.current) return; // tree was reset since this load started
-        const nodes = buildTreeNodes(res.items, dir);
+        const nodes = buildTreeNodes(res.items, dir, titleContextRef.current);
         const prev = treeDataRef.current;
         // A child's nodes only exist INSIDE their parent's node, so a response that
         // lands before its parent is in the tree has nowhere to be merged.
@@ -253,7 +293,7 @@ export default function FileTree({
       x: info.event.clientX,
       y: info.event.clientY,
       path: info.node.key as string,
-      title: info.node.title as string,
+      title: (info.node as FileTreeNode).name ?? String(info.node.key),
       isLeaf: info.node.isLeaf as boolean,
     });
   };
@@ -368,6 +408,49 @@ export default function FileTree({
   );
 }
 
+/** One tree row's label plus its hover tooltip.
+ *
+ *  The stat is requested on the tooltip's OPEN transition only (see
+ *  handleTooltipOpenChange), so a tree with hundreds of rows costs nothing until the
+ *  user actually hovers one. The row keeps rendering its name immediately; the
+ *  metadata lines simply appear when they arrive, and stay absent if the request
+ *  fails — the tooltip degrades to "path only" instead of breaking.
+ *
+ *  The element carries `key={path}`: without it React reuses the instance for a
+ *  DIFFERENT row that lands in the same position after a rename or refresh, and the
+ *  tooltip would show the previous file's size for the cache TTL. */
+function FileTreeTitle(props: { name: string; path: string; isDir: boolean; ctx: TreeTitleContext }) {
+  const { name, path, isDir, ctx } = props;
+  const [stat, setStat] = useState<FileStat | null>(null);
+  return (
+    <Tooltip
+      mouseEnterDelay={0.4}
+      title={
+        <FileTooltipBody
+          path={path}
+          isDir={isDir}
+          stat={stat}
+          locale={ctx.locale}
+          labels={ctx.labels}
+          workspaceRoot={ctx.workspaceRoot}
+        />
+      }
+      onOpenChange={(open) =>
+        handleTooltipOpenChange({
+          open,
+          path,
+          cache: ctx.cache,
+          // Each row owns its own state, so a late response can only ever update the
+          // row that asked for it — a sibling's tooltip cannot inherit this size.
+          onStat: setStat,
+        })
+      }
+    >
+      <span>{name}</span>
+    </Tooltip>
+  );
+}
+
 function parentPath(path: string): string {
   const idx = path.lastIndexOf("/");
   return idx === -1 ? "." : path.substring(0, idx);
@@ -406,7 +489,9 @@ function filterTree(nodes: DataNode[], query: string): DataNode[] {
   if (!query) return nodes;
   const q = query.toLowerCase();
   return nodes.reduce<DataNode[]>((acc, node) => {
-    const title = String(node.title).toLowerCase();
+    // The node NAME, not `title`: title is a React element now, and String(element)
+    // is "[object Object]", which made in-tree search stop matching anything.
+    const title = String((node as FileTreeNode).name ?? "").toLowerCase();
     const children = node.children ? filterTree(node.children, query) : [];
     if (title.includes(q) || children.length > 0) {
       acc.push({ ...node, children: children.length > 0 ? children : node.children });

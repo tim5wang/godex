@@ -17,6 +17,7 @@ import { useSettingsStore } from "../../store/settings";
 import { useI18n } from "../../i18n";
 import { mkdirFile, readFile, writeFile, deleteFile, renameFile, searchFiles, type FileSearchResult } from "../../lib/api";
 import { NewEntryModal, type NewEntryRequest } from "./NewEntryModal";
+import { apiUrl, createPreviewImageResolver, previewStaticUrl } from "../../lib/previewUrl";
 import { isCreatedFile, type NewEntryKind } from "./newEntry";
 import { FileTabStrip } from "./FileTabStrip";
 import {
@@ -360,7 +361,10 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
       const dir = storedDir ?? (selectedPath && !selectedPath.endsWith("/") ? parentDir(selectedPath) : (selectedPath || "."));
       const form = new FormData();
       form.append("file", file);
-      const url = `${relayProxyPrefix(relayNode)}/files/upload?token=${encodeURIComponent(token || "")}&path=${encodeURIComponent(dir)}&root=${encodeURIComponent(cwd)}`;
+      // Prefix comes from the shared helper: local needs /api (only /api/* reaches
+      // the API mux), relay needs the center-proxy prefix. A hand-written
+      // "/files/upload" would be served index.html by the SPA fallback.
+      const url = `${apiUrl({ path: "/files/upload", relayNode })}?token=${encodeURIComponent(token || "")}&path=${encodeURIComponent(dir)}&root=${encodeURIComponent(cwd)}`;
       const resp = await fetch(url, { method: "POST", body: form });
       if (!resp.ok) throw new Error(await resp.text());
       setRefreshKey((k) => k + 1);
@@ -807,13 +811,6 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
   );
 }
 
-/** Center-proxy prefix for node-scoped file ops (exec_mode=relay:<node>).
- * The center strips /control/nodes/{id}/proxy before forwarding, so the
- * remainder must match the node's own httpapi routes (no /api prefix). */
-function relayProxyPrefix(relayNode?: string): string {
-  return relayNode ? `/api/control/nodes/${encodeURIComponent(relayNode)}/proxy` : "";
-}
-
 function parentDir(path: string): string {
   const idx = path.lastIndexOf("/");
   return idx === -1 ? "." : path.substring(0, idx);
@@ -847,17 +844,21 @@ function FilePreview(props: {
   // images render with auth (img tags cannot attach an Authorization header,
   // so the token is passed as a query param). Relay sessions route through
   // the center proxy to the remote node.
+  //
+  // No token required: a deployment without a web token serves the preview
+  // route as operator (fail-open), so skipping the resolver there used to break
+  // every relative image for no security gain. The token is simply left out.
   const resolveImageUrl = useMemo(() => {
-    if (!props.token || !props.selectedPath) return undefined;
-    const dir = parentDir(props.selectedPath);
-    const root = props.cwd || ".";
-    return (src: string) => {
-      if (/^(https?:|data:|mailto:|#|\/\/)/i.test(src)) return src;
-      const rel = src.startsWith("/") ? src.slice(1) : dir === "." ? src : `${dir}/${src}`;
-      const params = new URLSearchParams({ token: props.token ?? "", root });
-      const encoded = rel.split("/").map(encodeURIComponent).join("/");
-      return `${relayProxyPrefix(props.relayNode)}/preview/static/${encoded}${params.toString() ? `?${params.toString()}` : ""}`;
-    };
+    if (!props.selectedPath) return undefined;
+    return createPreviewImageResolver({
+      baseDir: parentDir(props.selectedPath),
+      // Unchanged from the original hand-written resolver: this surface always sent
+      // a root (`props.cwd || "."`), and `root=.` (process cwd) is not the same as
+      // omitting the parameter (server's configured workspace).
+      root: props.cwd || ".",
+      token: props.token,
+      relayNode: props.relayNode,
+    });
   }, [props.token, props.selectedPath, props.cwd, props.relayNode]);
   const diffText =
     props.editedContent != null && props.editedContent !== props.previewContent
@@ -995,12 +996,8 @@ function getBinaryPreviewKind(path?: string): BinaryPreviewKind | null {
   return BINARY_PREVIEW_EXTENSIONS[ext] ?? null;
 }
 
-/** Build a token-authenticated URL for the /api/preview/static route. */
-function buildPreviewStaticUrl(path: string, cwd: string, token?: string | null, relayNode?: string): string {
-  const rel = path.split("/").map(encodeURIComponent).join("/");
-  const params = new URLSearchParams();
-  if (token) params.set("token", token);
-  if (cwd && cwd !== ".") params.set("root", cwd);
-  const qs = params.toString();
-  return `${relayProxyPrefix(relayNode)}/preview/static/${rel}${qs ? `?${qs}` : ""}`;
+/** Build a token-authenticated URL for the preview static route.
+ *  The prefix shape (local `/api` vs center-proxy) lives in lib/previewUrl. */
+export function buildPreviewStaticUrl(path: string, cwd: string, token?: string | null, relayNode?: string): string {
+  return previewStaticUrl({ path, root: cwd && cwd !== "." ? cwd : null, token, relayNode });
 }

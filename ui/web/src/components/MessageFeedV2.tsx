@@ -26,6 +26,7 @@ import { ToolDetails } from "./ToolDetails";
 import { TTSPlayButton } from "./TTSPlayButton";
 import { UiCardView, type UiCardData } from "./UiCardView";
 import { useI18n } from "../i18n";
+import { createPreviewImageResolver } from "../lib/previewUrl";
 import { writeClipboardText } from "../lib/clipboard";
 import { formatDurationMs, shortTurnId } from "../lib/timelineUtils";
 import { splitTurnSegments } from "../store/chatFeedUtils";
@@ -115,6 +116,22 @@ export function MessageFeedV2({ items, onToggleTool, onSaveToNote, savingToNote 
     [items],
   );
 
+  // Prose in the feed can point at workspace images ("![fix](docs/fix.png)").
+  // Without a resolver those srcs stay relative and never load, so route them
+  // through the same preview static helper the Files surfaces use. The base is
+  // the session workspace root (that is what `workspaceDir` is), not the
+  // directory of any one file; absent it, the resolver still builds `/api/...`
+  // and lets the server pick the default workspace.
+  const resolveImageUrl = useMemo(
+    () =>
+      createPreviewImageResolver({
+        baseDir: ".",
+        root: workspaceDir && workspaceDir !== "." ? workspaceDir : null,
+        token,
+      }),
+    [workspaceDir, token],
+  );
+
   // Rebuild the bubble list only when the feed or a rendering-relevant prop
   // actually changes; a re-render caused by unrelated props (e.g. `running`
   // flipping) no longer recreates every bubble element.
@@ -136,6 +153,7 @@ export function MessageFeedV2({ items, onToggleTool, onSaveToNote, savingToNote 
           savingToNote={savingToNote}
           workspaceDir={workspaceDir}
           token={token}
+          resolveImageUrl={resolveImageUrl}
           onOpenInFiles={stableOnOpenInFiles}
           onOpenLink={stableOnOpenLink}
           onSubmitCard={stableOnSubmitCard}
@@ -153,7 +171,7 @@ export function MessageFeedV2({ items, onToggleTool, onSaveToNote, savingToNote 
       variant: item.kind === "user" ? "filled" : "borderless",
       shape: "corner",
     }));
-  }, [items, stableOnToggleTool, stableOnSaveToNote, stableOnOpenInFiles, stableOnOpenLink, stableOnSubmitCard, stableOnForkTurn, stableOnEditMessage, hasSaveHandler, hasForkHandler, hasEditHandler, copyItem, savingToNote, hasNoteContext, workspaceDir, token, voiceEnabled, running, activeTurnId, botName, botAvatar, botColor, t, latestTurnItemID]);
+  }, [items, stableOnToggleTool, stableOnSaveToNote, stableOnOpenInFiles, stableOnOpenLink, stableOnSubmitCard, stableOnForkTurn, stableOnEditMessage, hasSaveHandler, hasForkHandler, hasEditHandler, copyItem, savingToNote, hasNoteContext, workspaceDir, token, resolveImageUrl, voiceEnabled, running, activeTurnId, botName, botAvatar, botColor, t, latestTurnItemID]);
 
   if (items.length === 0) {
     return <Empty description="No messages yet" image={Empty.PRESENTED_IMAGE_SIMPLE} />;
@@ -184,6 +202,7 @@ const FeedItemBody = memo(function FeedItemBody({
   savingToNote,
   workspaceDir,
   token,
+  resolveImageUrl,
   onOpenInFiles,
   onOpenLink,
   onSubmitCard,
@@ -203,6 +222,8 @@ const FeedItemBody = memo(function FeedItemBody({
   savingToNote: boolean;
   workspaceDir?: string;
   token?: string | null;
+  /** Rewrites workspace-relative markdown image srcs; see MessageFeedV2. */
+  resolveImageUrl?: (src: string) => string;
   onOpenInFiles?: (path: string) => void;
   onOpenLink?: (href: string) => boolean | void;
   onSubmitCard?: (value: string) => void;
@@ -242,7 +263,7 @@ const FeedItemBody = memo(function FeedItemBody({
           {visible.map((segment, index) => (
             <Fragment key={segmentKey(segment, index)}>
               {shouldShowTurnDivider(visible, index) ? <hr className="chat-feed-v2-divider" /> : null}
-              <TurnSegment segment={segment} onToggleTool={onToggleTool} onOpenLink={onOpenLink} onSubmitCard={onSubmitCardForItem} />
+              <TurnSegment segment={segment} onToggleTool={onToggleTool} onOpenLink={onOpenLink} onSubmitCard={onSubmitCardForItem} resolveImageUrl={resolveImageUrl} />
             </Fragment>
           ))}
           {item.attachments?.length ? <AttachmentList attachments={item.attachments} /> : null}
@@ -265,12 +286,13 @@ const FeedItemBody = memo(function FeedItemBody({
           onToggleTool={onToggleTool}
           onOpenLink={onOpenLink}
           onSubmitCard={onSubmitCardForItem}
+          resolveImageUrl={resolveImageUrl}
         />
         {answerSegments.length > 0 ? (
           <>
             <hr className="chat-feed-v2-divider" />
             {answerSegments.map((segment, index) => (
-              <TurnSegment key={segmentKey(segment, index)} segment={segment} onToggleTool={onToggleTool} onOpenLink={onOpenLink} onSubmitCard={onSubmitCardForItem} />
+              <TurnSegment key={segmentKey(segment, index)} segment={segment} onToggleTool={onToggleTool} onOpenLink={onOpenLink} onSubmitCard={onSubmitCardForItem} resolveImageUrl={resolveImageUrl} />
             ))}
           </>
         ) : null}
@@ -312,7 +334,7 @@ const FeedItemBody = memo(function FeedItemBody({
   return (
     <div className="message-copy-frame chat-feed-v2-plain">
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
-        {item.body ? <MarkdownContent content={item.body} forceMarkdown={item.kind === "user"} onOpenLink={onOpenLink} /> : null}
+        {item.body ? <MarkdownContent content={item.body} forceMarkdown={item.kind === "user"} resolveImageUrl={resolveImageUrl} onOpenLink={onOpenLink} /> : null}
         {item.attachments?.length ? <AttachmentList attachments={item.attachments} /> : null}
         {inFlight ? (
           <Space size={6}>
@@ -489,7 +511,7 @@ export const SideQuestionFeedCard = memo(function SideQuestionFeedCard({ item }:
   );
 });
 
-const TurnSegment = memo(function TurnSegment({ segment, onToggleTool, onOpenLink, onSubmitCard }: { segment: FeedSegment; onToggleTool: (id: string) => void; onOpenLink?: (href: string) => boolean | void; onSubmitCard?: (value: string) => void }) {
+const TurnSegment = memo(function TurnSegment({ segment, onToggleTool, onOpenLink, onSubmitCard, resolveImageUrl }: { segment: FeedSegment; onToggleTool: (id: string) => void; onOpenLink?: (href: string) => boolean | void; onSubmitCard?: (value: string) => void; resolveImageUrl?: (src: string) => string }) {
   if (segment.type === "text") {
     if (!segment.text?.trim()) {
       return null;
@@ -499,7 +521,7 @@ const TurnSegment = memo(function TurnSegment({ segment, onToggleTool, onOpenLin
     }
     return (
       <div className="chat-feed-v2-text">
-        <MarkdownContent content={segment.text} onOpenLink={onOpenLink} />
+        <MarkdownContent content={segment.text} resolveImageUrl={resolveImageUrl} onOpenLink={onOpenLink} />
       </div>
     );
   }
@@ -546,6 +568,7 @@ const TurnProcess = memo(function TurnProcess({
   onToggleTool,
   onOpenLink,
   onSubmitCard,
+  resolveImageUrl,
 }: {
   segments: FeedSegment[];
   toolCount: number;
@@ -554,6 +577,7 @@ const TurnProcess = memo(function TurnProcess({
   onToggleTool: (id: string) => void;
   onOpenLink?: (href: string) => boolean | void;
   onSubmitCard?: (value: string) => void;
+  resolveImageUrl?: (src: string) => string;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState<boolean | null>(null);
@@ -570,7 +594,7 @@ const TurnProcess = memo(function TurnProcess({
       {expanded ? (
         <div className="chat-feed-v2-process-body">
           {segments.map((segment, index) => (
-            <TurnSegment key={segmentKey(segment, index)} segment={segment} onToggleTool={onToggleTool} onOpenLink={onOpenLink} onSubmitCard={onSubmitCard} />
+            <TurnSegment key={segmentKey(segment, index)} segment={segment} onToggleTool={onToggleTool} onOpenLink={onOpenLink} onSubmitCard={onSubmitCard} resolveImageUrl={resolveImageUrl} />
           ))}
         </div>
       ) : null}

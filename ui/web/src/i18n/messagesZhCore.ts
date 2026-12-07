@@ -476,6 +476,8 @@ export const zhCoreMessages = {
       relativePathCopied: "已复制相对路径",
       absolutePathCopied: "已复制绝对路径",
       loadDirFailed: "加载目录失败",
+      tooltipSize: "大小",
+      tooltipModified: "修改时间",
       noResults: "没有匹配结果。",
       newDirectory: "新建目录",
       saveFile: "保存文件",

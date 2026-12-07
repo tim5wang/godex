@@ -477,6 +477,8 @@ export const enCoreMessages = {
       relativePathCopied: "Relative path copied",
       absolutePathCopied: "Absolute path copied",
       loadDirFailed: "Failed to load directory",
+      tooltipSize: "Size",
+      tooltipModified: "Modified",
       noResults: "No results found.",
       newDirectory: "New directory",
       saveFile: "Save file",

@@ -3,14 +3,31 @@ package httpapi
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/platform/workspacefs"
+)
+
+// Upload bounds. workspacefs.FS has no streaming write API (WriteFile takes a
+// []byte), so the whole part is buffered before it is written; these constants
+// are what keep a single request from exhausting the agent's heap.
+const (
+	// maxUploadFileBytes caps one uploaded file.
+	maxUploadFileBytes int64 = 32 << 20 // 32 MiB
+	// maxUploadRequestBytes caps the entire multipart body: the file plus the
+	// boundary/framing/field overhead. Kept above the file cap so a file that is
+	// exactly at the limit still parses.
+	maxUploadRequestBytes = maxUploadFileBytes + (1 << 20)
+	// uploadFormField is the FormData field name the Web UI sends; see
+	// ui/web/src/features/files/FilesPanel.tsx (form.append("file", file)).
+	uploadFormField = "file"
 )
 
 func registerFileRoutes(mux *http.ServeMux, protected func(http.Handler) http.Handler, manager *config.Manager) {
@@ -69,6 +86,38 @@ func registerFileRoutes(mux *http.ServeMux, protected func(http.Handler) http.Ha
 			"path":    path,
 			"content": string(data),
 			"size":    len(data),
+		})
+	})))
+
+	mux.Handle("GET /files/stat", protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fsys, err := resolveFileRoot(r, manager)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		defer fsys.Close()
+		path := r.URL.Query().Get("path")
+		if path == "" {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("path is required"))
+			return
+		}
+		// One stat for ONE path, on demand. This is the deliberate counterpart to
+		// /files/list: the tree's hover tooltip needs size/mtime, but paying that
+		// cost per entry is what made folder expansion feel stuck on large and
+		// SSH/SFTP-backed workspaces, so the metadata is fetched only for the row
+		// the user actually hovers.
+		info, err := fsys.Stat(path)
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"path":  path,
+			"isDir": info.IsDir(),
+			"size":  info.Size(),
+			// RFC3339 UTC: the browser renders it in the user's own timezone, and a
+			// fixed zone keeps the payload unambiguous regardless of server locale.
+			"modified": info.ModTime().UTC().Format(time.RFC3339),
 		})
 	})))
 
@@ -175,6 +224,94 @@ func registerFileRoutes(mux *http.ServeMux, protected func(http.Handler) http.Ha
 		writeJSON(w, http.StatusOK, map[string]string{"from": req.From, "to": req.To})
 	})))
 
+	// POST /files/upload?path=<dest dir>&root=<workspace>&token=<web token>
+	//
+	// multipart/form-data with the file in the "file" field. The Web UI builds
+	// this URL with apiUrl(), so in relay mode the same handler is reached through
+	// /api/control/nodes/{id}/proxy/files/upload and writes into the TARGET node's
+	// workspace (the node strips the proxy prefix, then the center bridge
+	// forwards the raw body with its Content-Type boundary intact).
+	mux.Handle("POST /files/upload", protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Validate the destination directory BEFORE touching the body: a rejected
+		// path should not cost a 32 MiB read.
+		dir, err := normalizeUploadDir(r.URL.Query().Get("path"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxUploadRequestBytes)
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			if isRequestTooLarge(err) {
+				writeError(w, http.StatusRequestEntityTooLarge, fmt.Errorf("upload exceeds the %d byte limit", maxUploadFileBytes))
+				return
+			}
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+		}
+		file, header, err := r.FormFile(uploadFormField)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("multipart field %q is required: %w", uploadFormField, err))
+			return
+		}
+		defer file.Close()
+		// The client-supplied filename is only a leaf name; anything that could
+		// address another directory is rejected instead of being rewritten, so the
+		// caller learns the name was refused rather than silently getting a
+		// different file.
+		name, err := normalizeUploadName(header.Filename)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		target := name
+		if dir != "." {
+			target = dir + "/" + name
+		}
+		if header.Size > maxUploadFileBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, fmt.Errorf("upload exceeds the %d byte limit", maxUploadFileBytes))
+			return
+		}
+		fsys, err := resolveFileRoot(r, manager)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		defer fsys.Close()
+		// Never overwrite a user file. workspacefs.FS exposes no O_EXCL write, so
+		// the check-then-write window is inherent; it is narrow (this surface is
+		// operator-gated) and the alternative — silently truncating — loses data.
+		exists, err := uploadTargetExists(fsys, dir, name)
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
+		if exists {
+			writeError(w, http.StatusConflict, fmt.Errorf("%s already exists", target))
+			return
+		}
+		data, err := readUploadLimited(file, maxUploadFileBytes)
+		if err != nil {
+			if errors.Is(err, errUploadTooLarge) {
+				writeError(w, http.StatusRequestEntityTooLarge, fmt.Errorf("upload exceeds the %d byte limit", maxUploadFileBytes))
+				return
+			}
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := fsys.WriteFile(target, data, 0644); err != nil {
+			writeFileError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"path": target,
+			"name": name,
+			"size": len(data),
+		})
+	})))
+
 	// GET /files/search?q=...&mode=name|content&root=...
 	mux.Handle("GET /files/search", protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fsys, err := resolveFileRoot(r, manager)
@@ -204,6 +341,116 @@ func registerFileRoutes(mux *http.ServeMux, protected func(http.Handler) http.Ha
 func resolveFileRoot(r *http.Request, manager *config.Manager) (workspacefs.FS, error) {
 	root := r.URL.Query().Get("root")
 	return resolveFileRootFromParam(r, manager, root)
+}
+
+// uploadTargetExists reports whether something already occupies dir/name.
+//
+// A parent ReadDir is used rather than Stat(name) on purpose: Stat's ENOENT is
+// rewritten by workspacefs' error normalisation into an "escapes workspace"
+// error whenever the FILE NAME merely contains the word "escape" (or "outside"),
+// which would turn a first upload of escape.txt into a 500. The directory
+// listing answers the same question without going through that path.
+func uploadTargetExists(fsys workspacefs.FS, dir, name string) (bool, error) {
+	entries, err := fsys.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) || errors.Is(err, fs.ErrNotExist) {
+			// The destination directory does not exist yet; WriteFile creates it.
+			return false, nil
+		}
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.Name() == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// errUploadTooLarge reports a part that grew past the per-file cap while it was
+// being read, i.e. a file whose declared size lied (a chunked upload).
+var errUploadTooLarge = errors.New("upload too large")
+
+// isRequestTooLarge reports whether a multipart parse error means the body hit
+// http.MaxBytesReader's limit, as opposed to malformed framing.
+func isRequestTooLarge(err error) bool {
+	var maxErr *http.MaxBytesError
+	return errors.As(err, &maxErr)
+}
+
+// normalizeUploadDir turns the ?path= destination directory into a
+// slash-separated workspace-relative path. "" and "." both mean the workspace
+// root. Absolute paths, drive letters and any `..` segment are REJECTED rather
+// than cleaned: the whole point of the check is that a caller cannot address
+// anything outside the workspace, and silently rewriting "../x" to "x" would
+// hide a bad request behind a successful write somewhere else.
+func normalizeUploadDir(dir string) (string, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" || dir == "." {
+		return ".", nil
+	}
+	// Accept a leading "./" the tree sends for the workspace root.
+	dir = strings.TrimPrefix(dir, "./")
+	dir = strings.TrimSuffix(dir, "/")
+	return checkUploadRelPath(dir, "path")
+}
+
+// normalizeUploadName validates the client-supplied filename. Only a leaf name
+// is accepted: a browser normally sends just the base name, so a value carrying
+// a separator is either a hand-written request or a path-traversal attempt, and
+// both are refused.
+func normalizeUploadName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("uploaded file has no name")
+	}
+	if strings.ContainsAny(name, "/\\") {
+		return "", fmt.Errorf("filename must not contain a path separator: %s", name)
+	}
+	if _, err := checkUploadRelPath(name, "filename"); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// checkUploadRelPath rejects the forms that could escape the workspace or name
+// a non-entry. It is deliberately stricter than filepath.Clean: an empty
+// segment ("a//b") is rejected instead of collapsed, because collapsing hides
+// exactly the malformed input this exists to catch.
+func checkUploadRelPath(rel, field string) (string, error) {
+	if rel == "" || rel == "." {
+		return "", fmt.Errorf("%s is empty", field)
+	}
+	if filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "\\") {
+		return "", fmt.Errorf("%s must be a workspace-relative path: %s", field, rel)
+	}
+	// Windows drive letters and UNC prefixes have no meaning on the workspace
+	// FS, but accepting them would make the check platform-dependent.
+	if len(rel) >= 2 && rel[1] == ':' {
+		return "", fmt.Errorf("%s must be a workspace-relative path: %s", field, rel)
+	}
+	for _, segment := range strings.Split(rel, "/") {
+		if segment == "" {
+			return "", fmt.Errorf("%s contains an empty path segment: %s", field, rel)
+		}
+		if segment == "." || segment == ".." {
+			return "", fmt.Errorf("%s must not contain %q segments: %s", field, segment, rel)
+		}
+	}
+	return rel, nil
+}
+
+// readUploadLimited buffers the part, refusing to grow past limit. The extra
+// byte read is what distinguishes "exactly at the limit" from "over it".
+func readUploadLimited(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errUploadTooLarge
+	}
+	return data, nil
 }
 
 func resolveFileRootFromParam(r *http.Request, manager *config.Manager, root string) (workspacefs.FS, error) {

@@ -345,11 +345,12 @@ func resolveFileRoot(r *http.Request, manager *config.Manager) (workspacefs.FS, 
 
 // uploadTargetExists reports whether something already occupies dir/name.
 //
-// A parent ReadDir is used rather than Stat(name) on purpose: Stat's ENOENT is
-// rewritten by workspacefs' error normalisation into an "escapes workspace"
-// error whenever the FILE NAME merely contains the word "escape" (or "outside"),
-// which would turn a first upload of escape.txt into a 500. The directory
-// listing answers the same question without going through that path.
+// Implemented with a parent-directory listing rather than Stat(name). Both are
+// correct now that workspacefs classifies escapes on the inner os.Root error
+// instead of the whole message text, but the listing keeps this check immune to
+// any future change in how a per-path error is worded, and it costs one readdir
+// regardless of how the filesystem backend reports a missing entry. A missing
+// directory is not an error here: WriteFile creates it.
 func uploadTargetExists(fsys workspacefs.FS, dir, name string) (bool, error) {
 	entries, err := fsys.ReadDir(dir)
 	if err != nil {
@@ -487,8 +488,16 @@ func writeFileError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, err)
 		return
 	}
+	// Escape is an explicit sentinel now, so a file NAMED "escape.txt" cannot be
+	// mistaken for a traversal attempt. The text fallback stays for the SFTP /
+	// afero backend, whose error strings are produced elsewhere; it is checked
+	// after the sentinel so the osFS path never depends on message text.
+	if errors.Is(err, workspacefs.ErrEscape) {
+		writeError(w, http.StatusForbidden, err)
+		return
+	}
 	text := strings.ToLower(err.Error())
-	if strings.Contains(text, "escape") || strings.Contains(text, "outside") {
+	if strings.Contains(text, "escapes workspace") {
 		writeError(w, http.StatusForbidden, err)
 		return
 	}

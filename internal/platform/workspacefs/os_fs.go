@@ -137,7 +137,7 @@ func (f *osFS) Abs(name string) (string, error) {
 			return "", relErr
 		}
 		if !inside {
-			return "", fmt.Errorf("path escapes workspace (outside workspace): %s", name)
+			return "", escapeError(name)
 		}
 	}
 	return abs, nil
@@ -291,7 +291,7 @@ func (f *osFS) resolve(name string) (string, error) {
 		return rel, nil
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("path escapes workspace (outside workspace): %s", name)
+		return "", escapeError(name)
 	}
 	return rel, nil
 }

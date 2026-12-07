@@ -140,7 +140,7 @@ func (f *aferoFS) checkPath(name string) error {
 	}
 	clean := filepath.Clean(name)
 	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("path escapes workspace (outside workspace): %s", name)
+		return escapeError(name)
 	}
 	return nil
 }

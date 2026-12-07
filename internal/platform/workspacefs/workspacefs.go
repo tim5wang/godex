@@ -139,13 +139,66 @@ func inside(root, target string) (bool, error) {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel), nil
 }
 
+// ErrEscape marks an error caused by a path that leaves the workspace. It is
+// exported so upper layers can map it to 403 without parsing error text, the
+// way they previously had to.
+var ErrEscape = errors.New("path escapes workspace")
+
+// escapePathError is the concrete error returned for a path leaving the
+// workspace. It reproduces the historical message verbatim — callers still
+// match on "escapes workspace", and users see the same wording as before —
+// while remaining checkable with errors.Is(err, ErrEscape). Wrapping the
+// sentinel with %w instead would append its own text and print the phrase twice.
+type escapePathError struct{ name string }
+
+func (e *escapePathError) Error() string {
+	return fmt.Sprintf("path escapes workspace (outside workspace): %s", e.name)
+}
+
+// Is reports escapePathError as ErrEscape so upper layers can map it to 403
+// without inspecting message text.
+func (e *escapePathError) Is(target error) bool { return target == ErrEscape }
+
+// escapeError builds an ErrEscape for the given path.
+func escapeError(name string) error {
+	return &escapePathError{name: name}
+}
+
+// escapeErrText is the message of the os package's unexported errPathEscapes
+// sentinel (GOROOT/src/os/file.go). os does not export it, so it can only be
+// recognised by text.
+const escapeErrText = "path escapes from parent"
+
+// isEscapeErr reports whether err is os.Root rejecting a path that leaves the
+// root (via "..", an absolute path, or a symlink pointing outside).
+//
+// The match is deliberately restricted to the INNER error of the *fs.PathError.
+// That inner error is built by the os package and never interpolates the
+// caller's file name, so a file merely NAMED "escape.txt" cannot trigger it.
+func isEscapeErr(err error) bool {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) && pathErr.Err != nil {
+		return strings.Contains(pathErr.Err.Error(), escapeErrText)
+	}
+	return false
+}
+
+// wrapEscape classifies an error returned by an os.Root operation.
+//
+// It must NOT inspect the whole error text. os.Root embeds the caller's file
+// name in the PathError message, so the previous full-text match turned every
+// ENOENT for a file named "escape.txt" / "outside.md" into a bogus path-escape
+// error (reported to the user as 403 instead of 404), and swallowed genuine
+// EINVAL errors through the "invalid argument" clause as well.
+//
+// Now only a real escape is rewritten, and everything else is returned
+// untouched so errors.Is(err, fs.ErrNotExist) / fs.ErrPermission still work.
 func wrapEscape(name string, err error) error {
 	if err == nil {
 		return nil
 	}
-	text := strings.ToLower(err.Error())
-	if strings.Contains(text, "escape") || strings.Contains(text, "outside") || strings.Contains(text, "invalid argument") {
-		return fmt.Errorf("path escapes workspace (outside workspace): %s", name)
+	if isEscapeErr(err) {
+		return escapeError(name)
 	}
 	return err
 }

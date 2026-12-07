@@ -330,6 +330,11 @@
 .wd-todo-delete { margin-left: auto; opacity: 0.5; }
 .wd-todo-delete:hover { opacity: 1; }
 .wd-todo-add { width: 100%; }
+/* The status filter spans the dock width. Five short labels (2-3 glyphs each)
+   still fit on one line at dock width, so the bar stays a single row; the label
+   padding is trimmed to buy the margin. */
+.wd-todo-filter { width: 100%; font-size: 12px; }
+.wd-todo-filter .ant-segmented-item-label { padding: 0 4px; }
 
 @media (max-width: 760px) {
   .wd-chip-title { max-width: 120px; }

@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { Button, DatePicker, Empty, Input, Space, Tag, Tooltip } from "antd";
+import { Button, DatePicker, Empty, Input, Segmented, Space, Tag, Tooltip } from "antd";
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { useI18n } from "../../i18n";
 import { InlineEdit, InlineSelect } from "./workDesktopInline";
+import { TODO_STATUS_FILTERS, filterTodosByStatus, sortTodosNewestFirst } from "./todoBoardModel";
+import type { TodoStatusFilter } from "./todoBoardModel";
 import type { WorkTodo, WorkTodoInput, WorkTodoStatus } from "../../lib/apiWorkContext";
 
 const STATUS_COLOR: Record<WorkTodoStatus, string> = { todo: "default", doing: "processing", done: "success", blocked: "error" };
@@ -27,6 +29,14 @@ const STATUS_COLOR: Record<WorkTodoStatus, string> = { todo: "default", doing: "
  * A done item is marked by colour rather than a strikethrough: line-through
  * measurably hurts readability at this size, and the status pill already says
  * "Done" — the colour is the reinforcement, not the only signal.
+ *
+ * Order and filters are client-side only. The API lists items in creation order
+ * (position ascending), which reads backwards in a dock — the item you just
+ * created would appear at the bottom — so the list is re-sorted newest-first
+ * here and the query is left untouched for its other consumers. The status
+ * filter is transient UI state: it resets to "all" on every mount, and creating
+ * an item while a filter hides it flips back to "all" so the new item can never
+ * silently vanish.
  */
 export function TodoBoard(props: {
   todos: WorkTodo[];
@@ -40,6 +50,9 @@ export function TodoBoard(props: {
   const tr = (key: string) => t(`workDesktop.${key}`);
   const [newText, setNewText] = useState("");
   const [adding, setAdding] = useState(false);
+  // Not persisted on purpose: which slice you last looked at is not a property of
+  // the plan, so reloading the dock should show the whole plan again.
+  const [statusFilter, setStatusFilter] = useState<TodoStatusFilter>("all");
 
   const submitNew = async () => {
     const text = newText.trim();
@@ -48,6 +61,10 @@ export function TodoBoard(props: {
     try {
       await onCreate({ text });
       setNewText("");
+      // A new item starts as "todo"; under any other filter it would be created
+      // out of sight. Widening the filter is the least surprising repair — the
+      // user keeps their action and immediately sees its result.
+      if (statusFilter !== "all") setStatusFilter("all");
     } finally {
       setAdding(false);
     }
@@ -58,10 +75,50 @@ export function TodoBoard(props: {
     label: tr(`todoStatus.${value}`),
   }));
 
+  const ordered = sortTodosNewestFirst(todos);
+  const visible = filterTodosByStatus(ordered, statusFilter);
+
   return (
     <div className="wd-todos">
+      {/* The composer and the filter sit above the list: the top of the dock is
+          where the eye and the cursor land, and appending at the bottom meant
+          scrolling past every plan item just to add one. */}
+      {!readOnly ? (
+        <Space.Compact className="wd-todo-add">
+          <Input
+            aria-label={tr("todoText")}
+            placeholder={tr("todoAdd")}
+            value={newText}
+            onChange={(event) => setNewText(event.target.value)}
+            onPressEnter={() => void submitNew()}
+            disabled={adding}
+          />
+          <Button icon={<PlusOutlined aria-hidden="true" />} loading={adding} onClick={() => void submitNew()}>
+            {tr("todoAdd")}
+          </Button>
+        </Space.Compact>
+      ) : null}
+      {todos.length > 0 ? (
+        <Segmented<TodoStatusFilter>
+          className="wd-todo-filter"
+          size="small"
+          block
+          aria-label={tr("todoFilterLabel")}
+          value={statusFilter}
+          onChange={setStatusFilter}
+          options={TODO_STATUS_FILTERS.map((value) => ({
+            value,
+            label: value === "all" ? tr("todoFilterAll") : tr(`todoStatus.${value}`),
+          }))}
+        />
+      ) : null}
       {todos.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tr("todoEmpty")} /> : null}
-      {todos.map((todo) => (
+      {/* A filtered-out list must not look like an empty plan: the message names
+          the filter as the cause, so nobody goes hunting for lost items. */}
+      {todos.length > 0 && visible.length === 0 ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tr("todoFilterEmpty")} />
+      ) : null}
+      {visible.map((todo) => (
         <div key={todo.id} className={`wd-todo wd-todo-${todo.status}`}>
           {/* Line 1: the plan text on its own row, so the bubble reads top-down as
               "what" then "who / when" — the order it is actually scanned. */}
@@ -127,21 +184,6 @@ export function TodoBoard(props: {
           </div>
         </div>
       ))}
-      {!readOnly ? (
-        <Space.Compact className="wd-todo-add">
-          <Input
-            aria-label={tr("todoText")}
-            placeholder={tr("todoAdd")}
-            value={newText}
-            onChange={(event) => setNewText(event.target.value)}
-            onPressEnter={() => void submitNew()}
-            disabled={adding}
-          />
-          <Button icon={<PlusOutlined aria-hidden="true" />} loading={adding} onClick={() => void submitNew()}>
-            {tr("todoAdd")}
-          </Button>
-        </Space.Compact>
-      ) : null}
     </div>
   );
 }

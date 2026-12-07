@@ -1,4 +1,4 @@
-import { useCallback, useState, useRef, useEffect, useMemo } from "react";
+import { useCallback, useState, useRef, useEffect, useMemo, lazy, Suspense } from "react";
 import { Input, Button, Modal, message, Tag, Select, Segmented, Spin } from "antd";
 import { SaveOutlined, FolderOpenOutlined, MenuFoldOutlined, MenuUnfoldOutlined, ReloadOutlined, CloseOutlined } from "@ant-design/icons";
 import { useSettingsStore } from "../../store/settings";
@@ -17,7 +17,9 @@ import { filesViewKey, readFilesView, useRememberFilesView } from "./filesViewSt
 import { NewEntryModal, type NewEntryRequest } from "./NewEntryModal";
 import { isCreatedFile, type NewEntryKind } from "./newEntry";
 import { MarkdownContent } from "../../components/MarkdownContent";
-import { createPreviewImageResolver } from "../../lib/previewUrl";
+import { createPreviewImageResolver, previewStaticUrl } from "../../lib/previewUrl";
+import { getSpreadsheetKind } from "./spreadsheetKind";
+import { getOfficeKind, isRenderableOfficeKind } from "./officeKind";
 import { FileTabStrip } from "./FileTabStrip";
 import {
   activeTab,
@@ -40,6 +42,13 @@ const DEFAULT_SIDEBAR_WIDTH = 280;
 const MIN_SIDEBAR_WIDTH = 150;
 const MAX_SIDEBAR_WIDTH = 600;
 
+// Lazy for the same reason as the dock panel: this page is its own deferred chunk, but the
+// tokenizer and SheetJS must still not join it. Only the extension switch is eager.
+const LazySpreadsheetPreview = lazy(async () => ({ default: (await import("./SpreadsheetPreview")).SpreadsheetPreview }));
+// Office previews are lazy for the same reason: this page is its own deferred chunk, but
+// docx-preview/pptx-preview (and JSZip) must still not join it until a document is opened.
+const LazyOfficePreview = lazy(async () => ({ default: (await import("./OfficePreview")).OfficePreview }));
+
 function parentDirOf(path: string): string {
   const idx = path.lastIndexOf("/");
   return idx === -1 ? "." : path.substring(0, idx);
@@ -56,6 +65,36 @@ export function makeImageResolver(filePath: string | null, workspaceRoot: string
   if (!filePath) return undefined;
   return createPreviewImageResolver({
     baseDir: parentDirOf(filePath),
+    root: workspaceRoot && workspaceRoot !== "." ? workspaceRoot : null,
+    token,
+  });
+}
+
+/** Raw-bytes URL for a table preview on this surface.
+ *
+ *  Same `/preview/static` route (and the same `previewStaticUrl` builder) the image
+ *  resolver uses, because `<img>`/`fetch` cannot send an Authorization header and a
+ *  spreadsheet is read as bytes, not as text. This page has no relay target, matching
+ *  the rest of its API calls. */
+export function makeSpreadsheetUrl(filePath: string | null, workspaceRoot: string, token: string | null): string {
+  if (!filePath) return "";
+  return previewStaticUrl({
+    path: filePath,
+    root: workspaceRoot && workspaceRoot !== "." ? workspaceRoot : null,
+    token,
+  });
+}
+
+/** Raw-bytes URL for an Office preview on this surface.
+ *
+ *  A .docx/.pptx is a zip container, so it must be fetched as bytes from the same
+ *  `/preview/static` route — `readFile` decodes to text and corrupts it. Kept as its own
+ *  named export (rather than reusing makeSpreadsheetUrl) so the two call sites stay
+ *  individually greppable and the test can assert each one uses the raw route. */
+export function makeOfficeUrl(filePath: string | null, workspaceRoot: string, token: string | null): string {
+  if (!filePath) return "";
+  return previewStaticUrl({
+    path: filePath,
     root: workspaceRoot && workspaceRoot !== "." ? workspaceRoot : null,
     token,
   });
@@ -480,7 +519,7 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
           {isLargeFile && <Tag color="warning">Large File (Read Only)</Tag>}
           {/* Markdown opens rendered; source is one click away. The choice is stored per
               tab, so flipping one file does not change the default for the next. */}
-          {isMarkdownPath(selectedFile) && !isDeletedSelection ? (
+          {isMarkdownPath(selectedFile) || getSpreadsheetKind(selectedFile) || isRenderableOfficeKind(getOfficeKind(selectedFile)) ? (
             <Segmented
               size="small"
               value={tab?.view ?? "preview"}
@@ -630,6 +669,42 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
                   resolveImageUrl={makeImageResolver(selectedFile, workspaceRoot, token)}
                 />
               </div>
+            ) : tab?.view === "preview" && getSpreadsheetKind(selectedFile) ? (
+              /* CSV / TSV / XLSX as a real table, read from the raw-bytes route. The
+                 source view stays one click away (the Preview/Source toggle below), so
+                 inline text editing of a CSV is not lost. */
+              <Suspense
+                fallback={
+                  <div style={{ display: "grid", height: "100%", placeItems: "center" }}>
+                    <Spin size="small" />
+                  </div>
+                }
+              >
+                <LazySpreadsheetPreview
+                  path={selectedFile}
+                  url={makeSpreadsheetUrl(selectedFile, workspaceRoot, token)}
+                  t={t}
+                  reloadKey={refreshKey}
+                />
+              </Suspense>
+            ) : tab?.view === "preview" && getOfficeKind(selectedFile) ? (
+              /* DOCX / PPTX rendered as a real document, from the raw-bytes route. Legacy
+                 .doc/.ppt also land here and get an explicit "unsupported" notice instead
+                 of their bytes rendered as text. */
+              <Suspense
+                fallback={
+                  <div style={{ display: "grid", height: "100%", placeItems: "center" }}>
+                    <Spin size="small" />
+                  </div>
+                }
+              >
+                <LazyOfficePreview
+                  path={selectedFile}
+                  url={makeOfficeUrl(selectedFile, workspaceRoot, token)}
+                  t={t}
+                  reloadKey={refreshKey}
+                />
+              </Suspense>
             ) : (
               <CodeEditor
                 content={editorContent}

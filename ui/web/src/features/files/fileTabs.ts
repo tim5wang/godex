@@ -11,6 +11,9 @@
  *  has to ask "save / discard / cancel" before it can proceed.
  */
 
+import { getSpreadsheetKind } from "./spreadsheetKind";
+import { getOfficeKind, isRenderableOfficeKind } from "./officeKind";
+
 export interface FileTab {
   /** Workspace-relative path; also the tab's identity (a file is open at most once). */
   path: string;
@@ -167,12 +170,22 @@ export function isMarkdownPath(path: string | null | undefined): boolean {
  *
  * Markdown opens as a rendered preview because that is what the document IS — opening
  * raw `# Heading` markers and asking for a toggle every time is the wrong default.
- * Source stays one click away.
+ * Spreadsheets are the same case (a CSV is a table, not a list of comma-separated
+ * characters), and so are .docx/.pptx (a document, not a zip of XML). Source stays one
+ * click away for all of them.
+ *
+ * Only the RENDERABLE Office kinds count: a legacy .doc/.ppt has no renderer here, so
+ * defaulting it to "preview" would open it on a "cannot be previewed" message instead
+ * of its text.
  */
 export type FileViewMode = "preview" | "source";
 
 export function defaultViewMode(path: string | null | undefined): FileViewMode {
-  return isMarkdownPath(path) ? "preview" : "source";
+  return isMarkdownPath(path) ||
+    getSpreadsheetKind(path) !== null ||
+    isRenderableOfficeKind(getOfficeKind(path))
+    ? "preview"
+    : "source";
 }
 
 /** Switch one tab between rendered preview and raw source. */

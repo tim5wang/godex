@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Dropdown, Input, Segmented, Space, Spin, Typography, message, Modal, Select } from "antd";
 import { MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, UploadOutlined, FolderOpenOutlined, SaveOutlined, ReloadOutlined, FileAddOutlined, FolderAddOutlined } from "@ant-design/icons";
 import FileTree from "./FileTree";
@@ -12,6 +12,8 @@ import type { GitDiffBase } from "../../lib/api";
 import { DiffView } from "../../components/DiffView";
 import { computeLineDiff } from "./diffLines";
 import { MarkdownContent } from "../../components/MarkdownContent";
+import { getSpreadsheetKind } from "./spreadsheetKind";
+import { getOfficeKind, isRenderableOfficeKind } from "./officeKind";
 import { useLayoutStore } from "../../store/layout";
 import { useSettingsStore } from "../../store/settings";
 import { useI18n } from "../../i18n";
@@ -33,6 +35,20 @@ import {
   setTabContent,
   type TabsState,
 } from "./fileTabs";
+
+// The spreadsheet wrapper is itself a lazy chunk. Its own weight is small, but it is
+// statically reachable from this panel, which is part of the ChatPage chunk — so an
+// eager import would put spreadsheet JSX into the chunk every chat session downloads.
+// Only `getSpreadsheetKind` (a pure extension switch) is imported eagerly: the panel must
+// be able to decide whether a file is a table without loading anything.
+const LazySpreadsheetPreview = lazy(async () => ({ default: (await import("./SpreadsheetPreview")).SpreadsheetPreview }));
+
+// Same reasoning for the Office previews: the wrapper is tiny, but it is statically
+// reachable from this panel (which the ChatPage chunk owns), so importing it eagerly
+// would put its JSX — and its eager `getOfficeKind` — into every chat session. Only the
+// pure extension switch is imported eagerly, because the panel must decide whether a
+// file is a Word/PowerPoint document without loading a renderer.
+const LazyOfficePreview = lazy(async () => ({ default: (await import("./OfficePreview")).OfficePreview }));
 
 // P2 / T6 (SPEC §4.3): the files panel is now mountable in two
 // surfaces:
@@ -216,9 +232,20 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
   // Markdown still opens rendered, everything else as source.
   const [viewMode, setViewMode] = useState<PreviewViewMode>("source");
   const isActiveMarkdown = isMarkdownPath(selectedPath);
+  const isActiveSpreadsheet = getSpreadsheetKind(selectedPath) !== null;
+  // Only renderable Office kinds advertise a Render mode: legacy .doc/.ppt has no
+  // renderer, so a Render/Source toggle for them would offer a mode that only shows an
+  // "unsupported" notice.
+  const isActiveOffice = isRenderableOfficeKind(getOfficeKind(selectedPath));
   useEffect(() => {
-    setViewMode(selectedIsDeleted ? "git" : isActiveMarkdown ? "render" : "source");
-  }, [selectedPath, selectedIsDeleted, isActiveMarkdown]);
+    // Spreadsheets open as the rendered table, exactly as markdown opens rendered: the
+    // table is what the file IS. "Source" stays one click away in the toolbar, so the
+    // raw text view (and, for CSV/TSV, inline editing) that existed before this preview
+    // is still reachable rather than removed.
+    setViewMode(
+      selectedIsDeleted ? "git" : isActiveMarkdown || isActiveSpreadsheet || isActiveOffice ? "render" : "source",
+    );
+  }, [selectedPath, selectedIsDeleted, isActiveMarkdown, isActiveSpreadsheet, isActiveOffice]);
 
   // Half-controlled selection: external focusPath (e.g. “open in Files” from a
   // Changes card) drives the internal selectedPath when it changes.
@@ -579,13 +606,13 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
             has room for the path, so the toggles wrapped and cost a whole line. */}
         {selectedPath ? (
           <>
-            {isActiveMarkdown || viewMode === "git" || viewMode === "diff" ? (
+            {isActiveMarkdown || isActiveSpreadsheet || isActiveOffice || viewMode === "git" || viewMode === "diff" ? (
               <Segmented
                 size="small"
                 value={viewMode}
                 onChange={(value) => setViewMode(value as PreviewViewMode)}
                 options={[
-                  ...(isActiveMarkdown
+                  ...(isActiveMarkdown || isActiveSpreadsheet || isActiveOffice
                     ? [
                         { value: "source", label: t("files.viewSource") || "Source" },
                         { value: "render", label: t("files.viewRender") || "Render" },
@@ -878,6 +905,27 @@ function FilePreview(props: {
     setBinaryFailed(false);
   }, [binaryUrl]);
 
+  // Spreadsheet previews (CSV / TSV / XLSX) read the RAW bytes through the same static
+  // route as images and PDFs, not through `readFile`: readFile is a TEXT read, so an
+  // xlsx would arrive as a mangled string and a large CSV would hit the text editor's
+  // 500 KiB read-only threshold. The URL shape is shared with the binary preview above
+  // so the `/api` prefix (or the relay proxy prefix) cannot go missing on one surface.
+  const spreadsheetKind = getSpreadsheetKind(props.selectedPath);
+  const spreadsheetUrl = useMemo(() => {
+    if (!spreadsheetKind || !props.selectedPath) return "";
+    return buildPreviewStaticUrl(props.selectedPath, props.cwd ?? ".", props.token, props.relayNode);
+  }, [spreadsheetKind, props.selectedPath, props.cwd, props.token, props.relayNode]);
+
+  // Office previews (DOCX / PPTX) follow the same raw-bytes rule and the same URL builder
+  // as the spreadsheets above: `readFile` decodes, and a zip container cannot survive
+  // decoding. `officeKind` stays eager (a pure extension switch) so the branch can be
+  // chosen without loading a renderer.
+  const officeKind = getOfficeKind(props.selectedPath);
+  const officeUrl = useMemo(() => {
+    if (!officeKind || !props.selectedPath) return "";
+    return buildPreviewStaticUrl(props.selectedPath, props.cwd ?? ".", props.token, props.relayNode);
+  }, [officeKind, props.selectedPath, props.cwd, props.token, props.relayNode]);
+
   return (
     <div data-testid="files-panel-preview-pane" style={{ display: "flex", height: "100%", minWidth: 0, minHeight: 0, flexDirection: "column" }}>
       <div
@@ -946,6 +994,33 @@ function FilePreview(props: {
             onFailed={() => setBinaryFailed(true)}
             t={props.t}
           />
+        ) : spreadsheetKind && viewMode === "render" ? (
+          // CSV / TSV / XLSX become a real table instead of the source view. The branch
+          // sits after the Git/diff/markdown/binary cases and before the code editor, so
+          // every existing preview keeps its precedence: a markdown file containing
+          // comma-separated text still renders as markdown.
+          <Suspense fallback={<div style={{ display: "grid", height: "100%", placeItems: "center" }}><Spin size="small" /></div>}>
+            <LazySpreadsheetPreview
+              path={props.selectedPath ?? ""}
+              url={spreadsheetUrl}
+              t={props.t}
+              reloadKey={props.refreshKey}
+            />
+          </Suspense>
+        ) : officeKind && viewMode === "render" ? (
+          // DOCX / PPTX as a real rendered document. Placed AFTER the spreadsheet branch so
+          // the two extension lists stay siblings rather than one shadowing the other
+          // (they are disjoint by construction, but the order is what makes that visible).
+          // Legacy .doc/.ppt reach this branch too and render an "unsupported" message
+          // rather than falling through to the code editor, where their bytes are mojibake.
+          <Suspense fallback={<div style={{ display: "grid", height: "100%", placeItems: "center" }}><Spin size="small" /></div>}>
+            <LazyOfficePreview
+              path={props.selectedPath ?? ""}
+              url={officeUrl}
+              t={props.t}
+              reloadKey={props.refreshKey}
+            />
+          </Suspense>
         ) : (
           <CodeEditor
             content={props.editedContent ?? props.previewContent}

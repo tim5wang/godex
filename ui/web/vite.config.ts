@@ -1,8 +1,19 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { fileURLToPath } from "node:url";
+
+// `pptx-preview` imports echarts STATICALLY and declares it as a plain dependency, so
+// nothing tree-shakes it out: a build with the real package is 1353 KB raw / 433 KB
+// gzip, of which 1044 KB raw is a charting engine this preview does not need. The alias
+// redirects that ONE specifier to a no-op stub. It is safe app-wide because nothing else
+// in this project imports echarts (the usage charts use recharts).
+const ECHARTS_STUB = fileURLToPath(new URL("./src/vendor/echartsStub.ts", import.meta.url));
 
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    alias: [{ find: /^echarts$/, replacement: ECHARTS_STUB }],
+  },
   test: {
     exclude: ["e2e/**", "node_modules/**"],
   },

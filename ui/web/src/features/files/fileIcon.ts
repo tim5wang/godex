@@ -95,6 +95,9 @@ const EXTENSION_CATEGORIES: Record<string, FileIconCategory> = {
   // Prose.
   md: "markdown", markdown: "markdown", mdx: "markdown",
   txt: "doc", text: "doc", rst: "doc", log: "doc",
+  // Word / PowerPoint documents. They share the prose glyph because they are documents,
+  // not data: the tree only needs to say "this is a document", the preview says which.
+  docx: "doc", doc: "doc", pptx: "doc", ppt: "doc",
   // Media.
   png: "image", jpg: "image", jpeg: "image", gif: "image", svg: "image",
   webp: "image", ico: "image", bmp: "image", avif: "image", tif: "image", tiff: "image",

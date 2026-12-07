@@ -1,0 +1,182 @@
+/* ---------------------------------------------------------------------------
+   Files tree — FileTree.tsx (tree + search-result list)
+
+   Two things live here:
+
+   1. Icon colours per file category. `fileIcon.ts` decides the SHAPE (code, style,
+      data, archive, …); this file decides the tint. Colours are derived from the
+      --godex-* theme variables with color-mix so dark mode follows the OS, which is
+      what the previous hard-coded #60a5fa / #94a3b8 pair could not do.
+
+   2. Horizontal density. antd's Tree defaults were never overridden, and they leave
+      dead space around the icon and label, plus a wide per-level indent:
+
+        .ant-tree-switcher        width 24px (switcherSize = titleHeight) — now REMOVED
+        .ant-tree-switcher        margin-inline-end 4px
+                                  = (switcherSize - controlInteractiveSize) / 2
+                                  = (24 - 16) / 2, controlInteractiveSize = controlHeight / 2
+        .ant-tree-node-content-wrapper  padding-inline 8px (paddingXS)
+        .ant-tree-iconEle         width 24px, the icon glyph is ~1em (13px here),
+                                  so 5.5px of slack sits on each side of it
+        .ant-tree-indent-unit     width 24px per level (indentSize = titleHeight)
+
+      There is no expand/collapse caret any more: the folder glyph itself flips between
+      FolderOutlined and FolderOpenOutlined, so the caret was redundant decoration.
+      That is a component-level change (`switcherIcon={() => false}`), not CSS — see
+      FileTree.tsx. It also removes the 24px empty switcher box that every FILE row
+      used to carry.
+
+      What CSS still does, by shrinking boxes rather than using negative margins:
+
+        switcher                  display: none (dirs already render no span; this
+                                  catches the leaf noop holder and the per-node
+                                  spinner, both covered by the wrapping <Spin>)
+        wrapper padding-inline    8px → 2px left / 6px right (the directory style's
+                                  hover/selection band is an absolutely positioned
+                                  ::before with inset 0, so the clickable row does
+                                  NOT shrink with it)
+        iconEle width             24px → 16px (13px glyph → 1.5px slack per side)
+        iconEle margin-end        — → 2px
+        indent-unit               24px → 14px per level (aria-hidden spacer, not a
+                                  click target, so no mis-tap risk)
+
+      Measured in Chromium on the real Files page (1440x900, fontSize 13):
+
+                                before      after
+        row left edge → icon     24.5px      2px    (no caret column at all)
+        icon glyph  → label       5.5px      3.5px
+        indent per level           24px       14px
+        row height                 24px       24px   unchanged
+        icon box width             24px       16px
+        wrapper padding         8px|8px    2px|6px
+
+      Row height is untouched: titleHeight = controlHeightSM = controlHeight * 0.75
+      = 32 * 0.75 = 24px, and the 4px gap between rows is treeNodePadding (untouched).
+      Expanding a folder is unaffected: DirectoryTree defaults to expandAction='click',
+      so clicking the row itself toggles it.
+
+   Selectors are prefixed with `.files-tree` and repeat antd's full nesting so they
+   win on specificity alone — antd v6 registers with hashPriority "low", i.e. the CSS
+   hash sits in :where(), so the class chain is what counts and no !important is needed.
+   Nothing here targets global selectors outside this feature.
+   --------------------------------------------------------------------------- */
+
+.files-tree {
+  /* Category tints.
+
+     Built as a chain of TWO-colour color-mix() calls, on purpose: CSS Color 5 defines
+     color-mix() with exactly two <color> arguments, so a three-colour call is an
+     invalid declaration. It is dropped silently and the icon inherits the label
+     colour — which is exactly what a first attempt here did (markdown/style/image/
+     archive icons all rendered as plain text colour in Chromium, measured, not guessed).
+
+     Second constraint: --godex-accent / --godex-warning / --godex-error are declared
+     once and do NOT flip with prefers-color-scheme, so tinting straight from them
+     gives dark-teal-on-dark-panel in dark mode. Every tint is therefore mixed against
+     --godex-text, which is near-black in light mode and near-white in dark mode: the
+     hue survives, the contrast follows the theme.
+
+     Step 1 (--ft-*): the hue. Step 2 (--files-tree-*): that hue weighted against the
+     theme's text colour. Ratios differ per category so the tints are separable even
+     where two categories share the accent hue. */
+  --ft-code: var(--godex-accent);
+  --ft-style: color-mix(in oklab, var(--godex-accent) 45%, var(--godex-warning));
+  --ft-data: var(--godex-warning);
+  --ft-doc: var(--godex-muted);
+  --ft-markdown: color-mix(in oklab, var(--godex-accent) 60%, var(--godex-muted));
+  --ft-image: color-mix(in oklab, var(--godex-warning) 45%, var(--godex-accent));
+  --ft-archive: color-mix(in oklab, var(--godex-warning) 60%, var(--godex-muted));
+  --ft-build: color-mix(in oklab, var(--godex-warning) 70%, var(--godex-error));
+  --ft-lock: var(--godex-error);
+  --ft-license: color-mix(in oklab, var(--godex-muted) 55%, var(--godex-text));
+
+  --files-tree-dir: color-mix(in oklab, var(--godex-accent) 62%, var(--godex-text));
+  --files-tree-code: color-mix(in oklab, var(--ft-code) 55%, var(--godex-text));
+  --files-tree-style: color-mix(in oklab, var(--ft-style) 58%, var(--godex-text));
+  --files-tree-data: color-mix(in oklab, var(--ft-data) 62%, var(--godex-text));
+  --files-tree-doc: color-mix(in oklab, var(--ft-doc) 78%, var(--godex-text));
+  --files-tree-markdown: color-mix(in oklab, var(--ft-markdown) 50%, var(--godex-text));
+  --files-tree-image: color-mix(in oklab, var(--ft-image) 52%, var(--godex-text));
+  --files-tree-archive: color-mix(in oklab, var(--ft-archive) 55%, var(--godex-text));
+  --files-tree-build: color-mix(in oklab, var(--ft-build) 58%, var(--godex-text));
+  --files-tree-lock: color-mix(in oklab, var(--ft-lock) 50%, var(--godex-text));
+  --files-tree-license: color-mix(in oklab, var(--ft-license) 70%, var(--godex-text));
+}
+
+.files-tree-icon--dir { color: var(--files-tree-dir); }
+.files-tree-icon--code { color: var(--files-tree-code); }
+.files-tree-icon--style { color: var(--files-tree-style); }
+.files-tree-icon--data { color: var(--files-tree-data); }
+.files-tree-icon--doc { color: var(--files-tree-doc); }
+.files-tree-icon--markdown { color: var(--files-tree-markdown); }
+.files-tree-icon--image { color: var(--files-tree-image); }
+.files-tree-icon--archive { color: var(--files-tree-archive); }
+.files-tree-icon--build { color: var(--files-tree-build); }
+.files-tree-icon--lock { color: var(--files-tree-lock); }
+.files-tree-icon--license { color: var(--files-tree-license); }
+.files-tree-icon--generic { color: var(--files-tree-doc); }
+
+/* A selected row paints the whole line with directoryNodeSelectedBg and switches
+   the text to directoryNodeSelectedColor (white on the accent). Category tints must
+   step aside there, otherwise a folder glyph stays dark teal on the accent fill. */
+.files-tree .ant-tree-directory .ant-tree-treenode-selected .ant-tree-iconEle .files-tree-icon,
+.files-tree .ant-tree-directory .ant-tree-treenode-selected .ant-tree-switcher .files-tree-icon {
+  color: inherit;
+}
+
+/* ---- horizontal density (see the arithmetic in the header comment) ---- */
+
+/* The expand caret is gone: FileTree.tsx passes `switcherIcon={() => false}`, so a
+   directory renders no switcher span at all. Leaves still get an empty
+   .ant-tree-switcher-noop holder from rc-tree, and a loading directory still gets a
+   span carrying the lazy-load spinner. Hiding the interceptor outright removes the
+   24px dead space in front of every row AND keeps files aligned with the folders
+   beside them. No loading feedback is lost: the tree is already wrapped in
+   <Spin spinning={loading}> for exactly that. */
+.files-tree .ant-tree.ant-tree-directory .ant-tree-treenode .ant-tree-switcher {
+  display: none;
+}
+
+/* Per-level indent. antd uses indentSize = titleHeight = 24px per level, which eats
+   the width of a deep path fast; 14px still reads as a hierarchy but gives back 10px
+   per level (level 5: 120px → 70px). The indent units are aria-hidden spacers, not
+   click targets, so shrinking them cannot cause mis-taps. */
+.files-tree .ant-tree.ant-tree-directory .ant-tree-indent-unit {
+  width: 14px;
+}
+
+.files-tree .ant-tree.ant-tree-directory .ant-tree-treenode .ant-tree-node-content-wrapper {
+  padding-inline: 2px 6px;
+}
+
+.files-tree .ant-tree.ant-tree-directory .ant-tree-treenode .ant-tree-node-content-wrapper .ant-tree-iconEle {
+  width: 16px;
+  margin-inline-end: 2px;
+  /* Keep antd's height (titleHeight = 24px) so the glyph keeps its baseline. */
+}
+
+/* The inline block also holds the title; make ellipsis work for long names now that
+   the icon column is narrower. */
+.files-tree .ant-tree.ant-tree-directory .ant-tree-treenode .ant-tree-node-content-wrapper {
+  min-width: 0;
+}
+
+/* Long names must NEVER wrap. antd v6 leaves .ant-tree-title at white-space: normal,
+   so a name without a break opportunity that does not fit is pushed to a second line
+   while its icon stays alone on the first — the reported "icon on one line, name on
+   the next" bug. The title is clipped with an ellipsis instead, the same treatment the
+   Git-changes list and the preview header already use for paths. */
+.files-tree .ant-tree.ant-tree-directory .ant-tree-treenode .ant-tree-node-content-wrapper {
+  white-space: nowrap;
+}
+
+.files-tree .ant-tree.ant-tree-directory .ant-tree-treenode .ant-tree-node-content-wrapper .ant-tree-title {
+  display: inline-block;
+  /* 16px icon box + 2px gap, so icon + name always fit on one line. */
+  max-width: calc(100% - 18px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* Keep the glyph on the same baseline as the name. */
+  vertical-align: top;
+}

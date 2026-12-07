@@ -4,6 +4,7 @@ import {
   CheckCircleFilled,
   CheckSquareOutlined,
   CloseCircleFilled,
+  CommentOutlined,
   CopyOutlined,
   DownOutlined,
   EditOutlined,
@@ -138,7 +139,7 @@ export function MessageFeedV2({ items, onToggleTool, onSaveToNote, savingToNote 
           activeTurnId={activeTurnId}
         />
       ),
-      header: item.kind === "subagent" || item.kind === "todo" || item.kind === "tool" ? undefined : renderHeader(item, botName, t),
+      header: item.kind === "subagent" || item.kind === "todo" || item.kind === "tool" || item.kind === "side_question" ? undefined : renderHeader(item, botName, t),
       avatar: renderAvatar(item, { name: botName, avatar: botAvatar, color: botColor }),
       rootClassName: `chat-feed-v2-bubble chat-feed-v2-bubble-${item.kind}${item.segments ? " chat-feed-v2-bubble-turn" : ""}`,
       variant: item.kind === "user" ? "filled" : "borderless",
@@ -289,6 +290,9 @@ const FeedItemBody = memo(function FeedItemBody({
   if (item.kind === "summary") {
     return <CompactionSummary item={item} />;
   }
+  if (item.kind === "side_question") {
+    return <SideQuestionFeedCard item={item} />;
+  }
 
   const copyable = Boolean(copyTextForItem(item));
   const canSaveToNote = Boolean(onSaveToNote && item.kind === "assistant" && item.body.trim());
@@ -391,6 +395,85 @@ const CompactionSummary = memo(function CompactionSummary({ item }: { item: Feed
           <MarkdownContent content={item.body} />
         </div>
       ) : null}
+    </div>
+  );
+});
+
+/** SideQuestionFeedCard renders a /btw side question inside the main feed.
+ *
+ *  Why this chrome instead of plain assistant text: a side question leaves no
+ *  trace. The backend refuses to journal it, so it is not in the timeline, not in
+ *  the conversation messages and not in the next model request. Showing it inline
+ *  where the user asked for keeps the answer visible, while the dashed border,
+ *  the muted surface and the explicit "side question" label keep it from reading
+ *  as something the model said in this conversation.
+ *
+ *  Derived from the in-memory store (lib/sideQuestionFeed.ts): after a reload the
+ *  item is simply gone. Do not persist it.
+ */
+export const SideQuestionFeedCard = memo(function SideQuestionFeedCard({ item }: { item: FeedItem }) {
+  const { t } = useI18n();
+  // Long answers start collapsed; while streaming the card is open so deltas are visible.
+  const running = item.status === "running";
+  const [open, setOpen] = useState(running);
+  const body = item.body || "";
+  const failed = item.status === "failed";
+  const preview = body.trim().split("\n").find(Boolean) ?? "";
+  return (
+    <div className="chat-feed-v2-side-question" data-status={item.status ?? "completed"} data-testid="feed-side-question">
+      <div className="chat-feed-v2-side-question-head">
+        <Tag color="purple" variant="filled" className="chat-feed-v2-side-question-tag">
+          {t("chat.sideQuestionFeedTag", undefined, "侧问")}
+        </Tag>
+        <Typography.Text className="chat-feed-v2-side-question-question" strong>
+          {item.title}
+        </Typography.Text>
+        {running ? <LoadingOutlined spin className="chat-feed-v2-side-question-spin" /> : null}
+        {typeof item.durationMs === "number" && item.durationMs > 0 ? (
+          <Typography.Text type="secondary" className="chat-feed-v2-side-question-meta">
+            {`${item.durationMs} ms`}
+          </Typography.Text>
+        ) : null}
+        <button
+          aria-expanded={open}
+          className="chat-feed-v2-process-toggle chat-feed-v2-side-question-toggle"
+          onClick={() => setOpen((value) => !value)}
+          type="button"
+        >
+          <span className="chat-feed-v2-process-chevron">{open ? <DownOutlined /> : <RightOutlined />}</span>
+          <span className="chat-feed-v2-process-summary">
+            {open
+              ? t("chat.sideQuestionFeedCollapse", undefined, "收起")
+              : t("chat.sideQuestionFeedExpand", undefined, "展开回答")}
+          </span>
+        </button>
+      </div>
+      {running && !body ? (
+        <Typography.Text type="secondary" className="chat-feed-v2-side-question-status">
+          {t("chat.sideQuestionRunning", undefined, "正在侧问…")}
+        </Typography.Text>
+      ) : null}
+      {open ? (
+        <div className="chat-feed-v2-side-question-body">
+          {body ? <MarkdownContent content={body} /> : null}
+          {failed ? (
+            <Typography.Text type="danger" className="chat-feed-v2-side-question-error">
+              {item.error || t("chat.sideQuestionFailed", undefined, "失败")}
+            </Typography.Text>
+          ) : null}
+        </div>
+      ) : (body || failed) ? (
+        <Typography.Text type="secondary" ellipsis className="chat-feed-v2-side-question-preview">
+          {failed ? item.error || t("chat.sideQuestionFailed", undefined, "失败") : preview}
+        </Typography.Text>
+      ) : null}
+      <Typography.Text type="secondary" className="chat-feed-v2-side-question-footnote">
+        {t(
+          "chat.sideQuestionFeedFootnote",
+          undefined,
+          "一次性侧问：不写入历史，模型下一轮不会记得；刷新后消失。",
+        )}
+      </Typography.Text>
     </div>
   );
 });
@@ -786,6 +869,11 @@ function renderAvatar(item: FeedItem, bot?: { name?: string; avatar?: string; co
   }
   if (item.kind === "warning" || item.kind === "error") {
     return <Avatar icon={<WarningOutlined />} style={{ background: item.kind === "error" ? "#b42318" : "#b45309" }} />;
+  }
+  if (item.kind === "side_question") {
+    // Visually distinct from the agent: a side question is not an answer the
+    // model produced for this conversation and will not be remembered.
+    return <Avatar icon={<CommentOutlined />} style={{ background: "#6d28d9" }} />;
   }
   // Assistant messages carry the agent template identity (talent market):
   // emoji or image URL avatar from the selected template, falling back to

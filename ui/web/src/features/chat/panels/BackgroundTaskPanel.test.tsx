@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BackgroundTaskList, formatDuration, secondsSince, secondsUntil } from "./BackgroundTaskPanel";
+import {
+  BackgroundTaskList,
+  formatDuration,
+  mergeOutputChunk,
+  outputViewState,
+  secondsSince,
+  secondsUntil,
+} from "./BackgroundTaskPanel";
 import type { BackgroundTaskView } from "../../../lib/types";
 
 vi.mock("../../../i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -126,5 +133,43 @@ describe("background task duration helpers", () => {
     expect(secondsUntil("2026-01-01T00:01:00Z", now)).toBe(0);
     expect(secondsUntil(undefined, now)).toBeNull();
     expect(secondsUntil("not-a-time", now)).toBeNull();
+  });
+});
+
+describe("background task output viewer helpers", () => {
+  // The DOM must stay bounded: the server caps each read, not the total, so an
+  // hour-long task would otherwise grow one text node without limit.
+  it("appends chunks and keeps the viewer bounded", () => {
+    expect(mergeOutputChunk("a\n", "b\n", 100)).toEqual({ text: "a\nb\n", trimmed: false });
+    // An empty chunk must not count as a trim, or a poll with no new bytes would
+    // raise the "earlier output was dropped" warning spuriously.
+    expect(mergeOutputChunk("a\n", "", 100)).toEqual({ text: "a\n", trimmed: false });
+
+    const big = mergeOutputChunk("", `${"x".repeat(50)}\n${"y".repeat(80)}`, 40);
+    expect(big.trimmed).toBe(true);
+    expect(big.text.length).toBeLessThanOrEqual(40);
+    expect(big.text).toContain("y");
+    // Cutting at the newline keeps the first visible line from being a fragment.
+    expect(big.text.startsWith("y")).toBe(true);
+  });
+
+  // A log with no newlines at all must still render rather than be emptied by the
+  // line-boundary preference.
+  it("keeps a single-line log readable when trimming", () => {
+    const merged = mergeOutputChunk("", "z".repeat(200), 50);
+    expect(merged.trimmed).toBe(true);
+    expect(merged.text).toBe("z".repeat(50));
+  });
+
+  // The three states the panel must not confuse: a silent task is healthy, a
+  // failed read is not, and neither may render as the other.
+  it("distinguishes empty, loading and error states", () => {
+    expect(outputViewState({ loading: true, totalBytes: 0, text: "" })).toBe("loading");
+    expect(outputViewState({ loading: false, totalBytes: 0, text: "" })).toBe("empty");
+    expect(outputViewState({ loading: false, totalBytes: 0, text: "", error: "boom" })).toBe("error");
+    expect(outputViewState({ loading: false, totalBytes: 12, text: "hi" })).toBe("ready");
+    // An error with a stale body still reports the error: the operator must not
+    // read old text as current output.
+    expect(outputViewState({ loading: false, totalBytes: 12, text: "hi", error: "boom" })).toBe("error");
   });
 });

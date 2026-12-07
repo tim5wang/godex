@@ -8,6 +8,8 @@ import { buildTaskOutcomes } from "./taskCenterOutcome";
 import { locatorMatchesRoute } from "../../lib/chatRoutes";
 import { writeClipboardText } from "../../lib/clipboard";
 import { mergeChronologicalFeedItems, pendingSendToFeedItem, pendingSendsForFeed, mergeSubagentItems, subagentJobToFeedItem, collectSubagentJobs, collectToolCalls, collectThinkingDeltas, collectTextDeltas, buildContextStatusSummary, alignAssistantTextTurnIds, dropSnapshotDuplicateTools, dropOverlayDuplicateTools } from "../../lib/timelineUtils";
+import { sideQuestionsForFeed } from "../../lib/sideQuestionFeed";
+import { useSideQuestionStore } from "./sideQuestionStore";
 import { compactWorkspaceName } from "./panels/NoteContextBanner";
 import type { useChatLayoutState } from "./useChatLayoutState";
 import type { useChatSessionState } from "./useChatSessionState";
@@ -246,6 +248,10 @@ const activeHistorySessionID = openQuery.data?.session_id ?? "";
   );
   // V2 groups the flat feed into per-turn items (text + tool + todo segments).
   const v2Items = useMemo(() => groupFeedItemsIntoTurns(items, snapshotQuery.data?.turns), [items, snapshotQuery.data?.turns]);
+  // Side questions are NOT timeline items: the backend never journals them, so
+  // they are derived from the in-memory store next to the pending sends. They
+  // disappear on reload by design (see lib/sideQuestionFeed.ts).
+  const sideQuestionEntries = useSideQuestionStore((state) => state.entries);
   // User messages sitting in the send queue (pending, not yet accepted by the
   // server) are intentionally NOT rendered as bubbles in the history feed:
   // they only appear once actually sent, when user_message_accepted fires or
@@ -254,11 +260,12 @@ const activeHistorySessionID = openQuery.data?.session_id ?? "";
   // "running" status bubble for feedback.
   const v2ItemsWithPending = useMemo(() => {
     const feedPends = pendingSendsForFeed(pendingSends);
-    if (feedPends.length === 0) {
+    const feedSideQuestions = sideQuestionsForFeed(sideQuestionEntries, sessionId);
+    if (feedPends.length === 0 && feedSideQuestions.length === 0) {
       return v2Items;
     }
-    return [...v2Items, ...feedPends.map(pendingSendToFeedItem)];
-  }, [pendingSends, v2Items]);
+    return [...v2Items, ...feedPends.map(pendingSendToFeedItem), ...feedSideQuestions];
+  }, [pendingSends, sideQuestionEntries, sessionId, v2Items]);
   // T15: derive the list of longtask reflux bubbles from the
   // chat feed. We pick the last 5 reflux items (newest first) and
   // hide the ones the user has dismissed. The strict authority is

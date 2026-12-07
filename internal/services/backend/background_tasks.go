@@ -106,6 +106,82 @@ func (s *Service) CancelBackgroundTask(ctx context.Context, sessionID, taskID st
 	return manager.CancelForSession(session.id, taskID)
 }
 
+// BackgroundTaskOutput is what one output read carries to a client.
+//
+// It is the manager's OutputReadResult verbatim: the fields a browser needs to
+// decide "is there more I have not seen" (offset/total_bytes/truncated) and
+// "where is the whole log" (output_path) are already part of that contract, and
+// re-deriving them here would give the endpoint a second, drifting set of
+// semantics.
+type BackgroundTaskOutput struct {
+	TaskID     string `json:"task_id"`
+	Status     string `json:"status"`
+	Output     string `json:"output"`
+	OutputPath string `json:"output_path,omitempty"`
+	Offset     int64  `json:"offset"`
+	Bytes      int64  `json:"bytes"`
+	TotalBytes int64  `json:"total_bytes"`
+	Truncated  bool   `json:"truncated"`
+	Query      string `json:"query,omitempty"`
+	MatchCount int    `json:"match_count,omitempty"`
+	// ExitCode is the child's exit status, reported only once the task is no
+	// longer running: a running task has no exit code yet, and a 0 there would
+	// read as "it succeeded" in the panel. Pointer so "absent" and "exited 0"
+	// stay distinguishable through JSON.
+	ExitCode *int `json:"exit_code,omitempty"`
+}
+
+// ReadBackgroundTaskOutput reads the captured stdout/stderr of one task of this
+// session, bounded by the manager's existing limits (32 KiB default, 512 KiB
+// ceiling).
+//
+// Isolation is the point of this method: the manager is process-wide and
+// ReadOutput takes only a task id, so the owner check happens in
+// ReadOutputForSession and a task of another session reports not-found. The read
+// is deliberately not restricted to running tasks — an interrupted or finished
+// task's output.log survives a restart, and reading a dead task's last words is
+// the main reason this surface exists.
+func (s *Service) ReadBackgroundTaskOutput(ctx context.Context, sessionID, taskID string, opts background.OutputReadOptions) (BackgroundTaskOutput, error) {
+	session, err := s.requireSessionFor(ctx, sessionID)
+	if err != nil {
+		return BackgroundTaskOutput{}, err
+	}
+	manager := s.backgroundManager()
+	if manager == nil {
+		return BackgroundTaskOutput{}, background.ErrTaskNotFound
+	}
+	if strings.TrimSpace(taskID) == "" {
+		return BackgroundTaskOutput{}, background.ErrTaskNotFound
+	}
+	result, err := manager.ReadOutputForSession(session.id, taskID, opts)
+	if err != nil {
+		return BackgroundTaskOutput{}, err
+	}
+	output := BackgroundTaskOutput{
+		TaskID:     result.TaskID,
+		Status:     result.Status,
+		Output:     result.Output,
+		OutputPath: result.OutputPath,
+		Offset:     result.Offset,
+		Bytes:      result.Bytes,
+		TotalBytes: result.TotalBytes,
+		Truncated:  result.Truncated,
+		Query:      result.Query,
+		MatchCount: result.MatchCount,
+	}
+	// The exit status lives on the Task, not in the read result. It is only
+	// meaningful once the process is gone ("how did it end" is a different
+	// question from "is it still going"), and the owner check is repeated here
+	// because Get, like ReadOutput, takes a bare id.
+	if task, taskErr := manager.Get(taskID); taskErr == nil && strings.TrimSpace(task.SessionID) == session.id {
+		if task.Status != background.StatusRunning {
+			code := task.ExitCode
+			output.ExitCode = &code
+		}
+	}
+	return output, nil
+}
+
 // backgroundManager returns the shared background task manager, or nil when the
 // dependency set is not assembled (tests, relays).
 func (s *Service) backgroundManager() *background.Manager {

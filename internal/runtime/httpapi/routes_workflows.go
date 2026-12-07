@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/tim5wang/godex/internal/agent"
@@ -280,8 +281,83 @@ func registerWorkflowRoutes(mux *http.ServeMux, service *backend.Service, protec
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"canceled": true})
 	})))
+	// Captured stdout/stderr of one task of this session.
+	//
+	// Without this the panel could show that a long task is running but not what
+	// it printed, which is the question the owner actually has ("is it stuck, or
+	// working?"). Query parameters follow the manager's existing read contract:
+	// tail_lines / offset / limit_bytes / query, with no offset and no tail_lines
+	// defaulting to the manager's bounded head read.
+	//
+	// A task owned by another session reports 404 through
+	// statusForBackgroundTaskError, for the same enumeration reason as cancel —
+	// and here the response body would additionally have been the other
+	// conversation's output, so the isolation check is load-bearing, not tidy.
+	mux.Handle("GET /sessions/{id}/background-tasks/{taskID}/output", gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		opts := background.OutputReadOptions{
+			LimitBytes: backgroundOutputLimitBytes(query.Get("limit_bytes")),
+			TailLines:  backgroundOutputInt(query.Get("tail_lines")),
+			Query:      strings.TrimSpace(query.Get("query")),
+		}
+		if raw, ok := backgroundOutputOffset(query.Get("offset")); ok {
+			opts.Offset = raw
+		}
+		output, err := service.ReadBackgroundTaskOutput(r.Context(), r.PathValue("id"), r.PathValue("taskID"), opts)
+		if err != nil {
+			writeError(w, statusForBackgroundTaskError(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, output)
+	})))
 	// Agent templates (talent market): CRUD over builtin/user/package-derived
 	// presets selected at session creation time.
+}
+
+// backgroundOutputLimitBytes parses limit_bytes, clamping rather than rejecting.
+//
+// The manager already clamps to 32 KiB default / 512 KiB ceiling, so a client
+// asking for 10 MiB gets the ceiling instead of an error: the panel's "read more"
+// must not fail because it guessed higher than the server allows. A malformed
+// value is treated as absent for the same reason — the poll then still returns a
+// bounded tail instead of an empty screen.
+func backgroundOutputLimitBytes(raw string) int64 {
+	value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || value <= 0 {
+		return 0
+	}
+	return value
+}
+
+// backgroundOutputInt parses a non-negative int query parameter, returning 0
+// (meaning "unset") for anything malformed.
+func backgroundOutputInt(raw string) int {
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || value <= 0 {
+		return 0
+	}
+	return value
+}
+
+// backgroundOutputOffset parses offset and reports whether it was present.
+//
+// The distinction matters: offset=0 is a meaningful request ("read from the
+// start") and must not be confused with "no offset given", which the manager
+// answers with a bounded head read. Negative values clamp to zero rather than
+// erroring, matching readTaskOutput's own handling.
+func backgroundOutputOffset(raw string) (int64, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, false
+	}
+	value, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	if value < 0 {
+		value = 0
+	}
+	return value, true
 }
 
 // statusForBackgroundTaskError maps a background cancel failure to its HTTP form.

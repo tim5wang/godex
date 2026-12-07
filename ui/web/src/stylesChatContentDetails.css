@@ -810,3 +810,94 @@
   color: var(--godex-muted);
   font-size: 0.86rem;
 }
+
+/* Side question (/btw) inside the main feed.
+   A side question leaves no trace: it is never journaled, never enters the
+   conversation messages and is not in the next model request. It is shown
+   inline because the user asked for it there, so the chrome must say "this is
+   not something the model said in this conversation": dashed border, muted
+   surface, purple accent. Keep it visually distinct from the assistant turn
+   (which is transparent and borderless). */
+.chat-feed-v2-side-question {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(720px, 100%);
+  padding: 8px 12px;
+  border: 1px dashed var(--godex-border);
+  border-radius: 10px;
+  background: var(--godex-panel-muted);
+}
+
+.chat-feed-v2-side-question[data-status="running"] {
+  border-color: #6d28d9;
+}
+
+.chat-feed-v2-side-question[data-status="failed"] {
+  border-color: var(--godex-error);
+}
+
+.chat-feed-v2-side-question-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.chat-feed-v2-side-question-tag {
+  flex: 0 0 auto;
+  margin: 0;
+  font-size: 11px;
+}
+
+.chat-feed-v2-side-question-question {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}
+
+.chat-feed-v2-side-question-spin {
+  flex: 0 0 auto;
+  color: #6d28d9;
+  font-size: 11px;
+}
+
+.chat-feed-v2-side-question-meta {
+  flex: 0 0 auto;
+  font-size: 0.74rem;
+}
+
+.chat-feed-v2-side-question-toggle {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.chat-feed-v2-side-question-status {
+  font-size: 0.84rem;
+}
+
+.chat-feed-v2-side-question-body {
+  min-width: 0;
+  padding-left: 2px;
+  font-size: 0.88rem;
+}
+
+.chat-feed-v2-side-question-error {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.84rem;
+}
+
+.chat-feed-v2-side-question-preview {
+  display: block;
+  min-width: 0;
+  font-size: 0.84rem;
+}
+
+.chat-feed-v2-side-question-footnote {
+  font-size: 0.72rem;
+  opacity: 0.72;
+}

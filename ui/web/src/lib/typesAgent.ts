@@ -226,6 +226,27 @@ export interface BackgroundTaskView {
   idle_warning_enabled?: boolean;
 }
 
+/** BackgroundTaskOutput is one bounded read of a task's captured stdout/stderr.
+ *  offset/bytes/total_bytes/truncated are what let the panel poll incrementally
+ *  ("read the bytes I have not seen yet") instead of re-fetching the whole log,
+ *  and output_path is where the complete log lives when truncated is true. */
+export interface BackgroundTaskOutput {
+  task_id: string;
+  status: string;
+  output: string;
+  output_path?: string;
+  offset: number;
+  bytes: number;
+  total_bytes: number;
+  truncated?: boolean;
+  query?: string;
+  match_count?: number;
+  /** The child's exit status, present only once the task is no longer running:
+   *  a running task has no exit code, and rendering 0 there would read as
+   *  "it succeeded". Absent is distinct from 0. */
+  exit_code?: number;
+}
+
 export interface TurnRecord {
   id: string;
   status: string;
@@ -308,7 +329,7 @@ export interface ProtocolMessage {
   };
 }
 
-export type FeedItemKind = "user" | "assistant" | "background" | "summary" | "tool" | "todo" | "subagent" | "command" | "warning" | "error";
+export type FeedItemKind = "user" | "assistant" | "background" | "summary" | "tool" | "todo" | "subagent" | "command" | "warning" | "error" | "side_question";
 
 export type FeedSegmentType = "text" | "tool" | "todo" | "subagent";
 

@@ -329,6 +329,9 @@ export function useChatSessionState(layout: ChatLayoutState) {
   useEffect(() => {
     if (openQuery.data) {
       setSession(openQuery.data.session_id, sessionKey);
+      // A side question belongs to one conversation; drop the others so the
+      // panel and the feed cannot show another session's answers.
+      useSideQuestionStore.getState().retainSession(openQuery.data.session_id);
     }
   }, [openQuery.data, sessionKey, setSession]);
 
@@ -624,17 +627,17 @@ export function useChatSessionState(layout: ChatLayoutState) {
               if (id) {
                 const store = useSideQuestionStore.getState();
                 if (event.type === "side_query_started") {
-                  store.begin(id, payload.question ?? "");
+                  store.begin(id, currentSessionId || sessionId, payload.question ?? "");
                 } else if (event.type === "side_query_delta") {
-                  if (payload.delta) store.applyDelta(id, payload.delta);
+                  if (payload.delta) store.applyDelta(id, currentSessionId || sessionId, payload.delta);
                 } else if (event.type === "side_query_completed") {
-                  store.complete(id, payload.answer ?? "", {
+                  store.complete(id, currentSessionId || sessionId, payload.answer ?? "", {
                     model: payload.model,
                     suppressedToolCalls: payload.suppressed_tool_calls,
                     durationMs: payload.duration_ms,
                   });
                 } else {
-                  store.fail(id, payload.error || "side query failed");
+                  store.fail(id, currentSessionId || sessionId, payload.error || "side query failed");
                 }
               }
               return;

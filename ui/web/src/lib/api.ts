@@ -1,5 +1,6 @@
 import type {
   AttachmentRef,
+  BackgroundTaskOutput,
   BackgroundTaskView,
   ChannelStatusReport,
   CommandMetadata,
@@ -827,6 +828,40 @@ export function cancelSessionBackgroundTask(token: string | null, sessionId: str
   return request<{ canceled: boolean }>(
     `/sessions/${encodeURIComponent(sessionId)}/background-tasks/${encodeURIComponent(taskId)}/cancel`,
     { method: "POST", body: JSON.stringify({}) },
+    token,
+  );
+}
+
+/** Captured stdout/stderr of one task of this session, bounded by the server
+ *  (32 KiB default, 512 KiB ceiling).
+ *
+ *  The panel polls with `offset` so each tick only transfers bytes it has not
+ *  seen; `tail_lines` is used for the first read so a long log opens at its end
+ *  rather than at byte 0. The server answers 404 for a task owned by another
+ *  session, so no ownership check is repeated here. */
+export function readSessionBackgroundTaskOutput(
+  token: string | null,
+  sessionId: string,
+  taskId: string,
+  options: { offset?: number; tail_lines?: number; limit_bytes?: number; query?: string } = {},
+) {
+  const search = new URLSearchParams();
+  if (typeof options.offset === "number" && options.offset >= 0) {
+    search.set("offset", String(options.offset));
+  }
+  if (options.tail_lines && options.tail_lines > 0) {
+    search.set("tail_lines", String(options.tail_lines));
+  }
+  if (options.limit_bytes && options.limit_bytes > 0) {
+    search.set("limit_bytes", String(options.limit_bytes));
+  }
+  if (options.query?.trim()) {
+    search.set("query", options.query.trim());
+  }
+  const suffix = search.toString() ? `?${search.toString()}` : "";
+  return request<BackgroundTaskOutput>(
+    `/sessions/${encodeURIComponent(sessionId)}/background-tasks/${encodeURIComponent(taskId)}/output${suffix}`,
+    { method: "GET" },
     token,
   );
 }

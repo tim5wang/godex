@@ -2,6 +2,7 @@ package background
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -286,5 +287,60 @@ func TestCancelKillsChildProcessesInTheSameProcessGroup(t *testing.T) {
 		t.Fatal("expected child process output file to stay absent")
 	} else if !os.IsNotExist(err) {
 		t.Fatalf("check child output after cancellation: %v", err)
+	}
+}
+
+// TestReadOutputForSessionRequiresTheOwningSession pins the read-side isolation:
+// the manager is process-wide and ReadOutput takes only a task id, so without
+// this check a per-session route would hand one conversation's stdout to another.
+// The failure mode is not "empty result" — it is the other task's output, so the
+// assertion covers the content, not just the error.
+func TestReadOutputForSessionRequiresTheOwningSession(t *testing.T) {
+	storeDir := t.TempDir()
+	manager := NewManagerWithStore(storeDir)
+	task, err := manager.StartWithOptions(
+		"task-owned",
+		exec.Command("sh", "-c", "printf 'secret-token-42\\n'"),
+		0,
+		OutputOptions{SessionID: "session-a", Command: "printf secret"},
+	)
+	if err != nil {
+		t.Fatalf("start owned task: %v", err)
+	}
+	<-task.Done
+
+	// The owner reads its own task, including after it finished: output.log
+	// outlives the process, and reading a dead task's last words is the point.
+	own, err := manager.ReadOutputForSession("session-a", "task-owned", OutputReadOptions{TailLines: 10})
+	if err != nil {
+		t.Fatalf("owner read must succeed: %v", err)
+	}
+	if !strings.Contains(own.Output, "secret-token-42") {
+		t.Fatalf("owner read returned no output: %+v", own)
+	}
+	if own.Status != string(StatusCompleted) {
+		t.Fatalf("status = %q, want %q", own.Status, StatusCompleted)
+	}
+	if own.OutputPath == "" || own.TotalBytes == 0 {
+		t.Fatalf("a read must report where the log lives and how big it is: %+v", own)
+	}
+
+	// Another session reports not-found, and the result carries no output at all:
+	// a handler that echoed the result would still leak nothing.
+	foreign, err := manager.ReadOutputForSession("session-b", "task-owned", OutputReadOptions{TailLines: 10})
+	if !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("foreign session read error = %v, want ErrTaskNotFound", err)
+	}
+	if foreign.Output != "" || foreign.TotalBytes != 0 || foreign.OutputPath != "" {
+		t.Fatalf("a refused read must not carry the other task's data: %+v", foreign)
+	}
+
+	// An empty session id is not a wildcard.
+	if _, err := manager.ReadOutputForSession("   ", "task-owned", OutputReadOptions{}); !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("empty session error = %v, want ErrTaskNotFound", err)
+	}
+	// A task the manager never saw is not-found for its nominal owner either.
+	if _, err := manager.ReadOutputForSession("session-a", "task-missing", OutputReadOptions{}); !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("unknown task error = %v, want ErrTaskNotFound", err)
 	}
 }

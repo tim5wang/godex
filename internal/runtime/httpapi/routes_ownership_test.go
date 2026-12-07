@@ -112,6 +112,7 @@ func TestStaticRoutePatternsHaveSingleOwner(t *testing.T) {
 			"POST /sessions/{id}/longtasks/{workflowID}/lookup", "POST /sessions/{id}/longtasks/{workflowID}/rollback",
 			"POST /sessions/{id}/longtasks/{workflowID}/gc", "GET /sessions/{id}/permissions",
 			"GET /sessions/{id}/background-tasks", "POST /sessions/{id}/background-tasks/{taskID}/cancel",
+			"GET /sessions/{id}/background-tasks/{taskID}/output",
 			"POST /sessions/{id}/permissions/{requestID}/approve", "POST /sessions/{id}/permissions/{requestID}/deny",
 		},
 		"routes_templates.go": {

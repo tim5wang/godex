@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { App as AntApp, Button, Empty, Input, Space, Spin, Tag, Tooltip, Typography } from "antd";
 import { CommentOutlined, DeleteOutlined, SendOutlined } from "@ant-design/icons";
-import { useSideQuestionStore, type SideQuestionEntry } from "../sideQuestionStore";
+import { entriesForSession, useSideQuestionStore, type SideQuestionEntry } from "../sideQuestionStore";
 import { submitSideQuestion } from "../../../lib/api";
 import { useI18n } from "../../../i18n";
 
@@ -16,11 +16,18 @@ import { useI18n } from "../../../i18n";
  *  Answers arrive as side_query_* events on the session stream (routed by
  *  useChatSessionState) or are re-fetched by id after a reload, because nothing
  *  is persisted and the timeline cannot be the source of truth here.
+ *
+ *  The main feed also renders these entries (lib/sideQuestionFeed.ts) with a
+ *  distinct "side question" chrome: the UX contract adjusted deliberately — the
+ *  answer is visible inline, but it is marked as not part of what the model
+ *  remembers. Both surfaces filter by session: an entry belongs to exactly one
+ *  conversation.
  */
 export function SideQuestionPanel({ sessionId, token, enabled }: { sessionId?: string; token: string | null; enabled: boolean }) {
   const { t } = useI18n();
   const { message } = AntApp.useApp();
-  const entries = useSideQuestionStore((state) => state.entries);
+  const allEntries = useSideQuestionStore((state) => state.entries);
+  const entries = entriesForSession(allEntries, sessionId);
   const begin = useSideQuestionStore((state) => state.begin);
   const clear = useSideQuestionStore((state) => state.clear);
   const [question, setQuestion] = useState("");
@@ -49,7 +56,7 @@ export function SideQuestionPanel({ sessionId, token, enabled }: { sessionId?: s
       const result = await submitSideQuestion(token, sessionId, text);
       // Record the submission immediately: the model call may take seconds and
       // an empty panel would look like the click did nothing.
-      begin(result.side_query_id, text);
+      begin(result.side_query_id, sessionId, text);
       setQuestion("");
     } catch (caught) {
       message.error(caught instanceof Error ? caught.message : String(caught));
@@ -101,7 +108,7 @@ export function SideQuestionPanel({ sessionId, token, enabled }: { sessionId?: s
             .map((entry) => (
               <SideQuestionCard key={entry.id} entry={entry} />
             ))}
-          <Button size="small" type="text" icon={<DeleteOutlined />} onClick={clear}>
+          <Button size="small" type="text" icon={<DeleteOutlined />} onClick={() => clear(sessionId)}>
             {t("chat.sideQuestionClear", undefined, "清空侧问")}
           </Button>
         </Space>

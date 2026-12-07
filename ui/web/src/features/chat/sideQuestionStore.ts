@@ -4,11 +4,15 @@ import { create } from "zustand";
  *
  *  The backend never journals a side question (recordableEvent returns false for
  *  all four side_query_* types), so this store is the only place the answer
- *  exists in the browser. It is intentionally NOT the chat timeline: a side
- *  question must not read as main-conversation output, and it must disappear
- *  when the panel is cleared. */
+ *  exists in the browser. It is intentionally NOT part of the chat timeline
+ *  history: the feed renders it from this store (see sideQuestionFeed.ts) with a
+ *  distinct "side question" chrome, so it never reads as main-conversation
+ *  output and never survives a reload. */
 export interface SideQuestionEntry {
   id: string;
+  /** Owning conversation. The backend registry is already per-session; without
+   *  this the panel (and the feed) would show another conversation's questions. */
+  sessionId: string;
   question: string;
   /** Accumulated text: deltas append, completion replaces with the final answer. */
   answer: string;
@@ -27,13 +31,24 @@ export const SIDE_QUESTION_LIMIT = 10;
 
 interface SideQuestionStore {
   entries: SideQuestionEntry[];
-  /** setQuestion records the question the moment the user submits, so the card
-   *  shows before the first event arrives (the model call may take seconds). */
-  begin: (id: string, question: string) => void;
-  applyDelta: (id: string, delta: string) => void;
-  complete: (id: string, answer: string, meta?: { model?: string; suppressedToolCalls?: number; durationMs?: number }) => void;
-  fail: (id: string, error: string) => void;
-  clear: () => void;
+  /** begin records the question the moment the user submits, so the card shows
+   *  before the first event arrives (the model call may take seconds). */
+  begin: (id: string, sessionId: string, question: string) => void;
+  applyDelta: (id: string, sessionId: string, delta: string) => void;
+  complete: (
+    id: string,
+    sessionId: string,
+    answer: string,
+    meta?: { model?: string; suppressedToolCalls?: number; durationMs?: number },
+  ) => void;
+  fail: (id: string, sessionId: string, error: string) => void;
+  /** retainSession drops every entry that belongs to another conversation; the
+   *  chat store clears its own per-session state on a switch for the same
+   *  reason. */
+  retainSession: (sessionId: string) => void;
+  /** clear drops every entry when no sessionId is given, otherwise only the
+   *  entries of that conversation. */
+  clear: (sessionId?: string) => void;
 }
 
 function trim(entries: SideQuestionEntry[]): SideQuestionEntry[] {
@@ -50,6 +65,7 @@ function upsert(entries: SideQuestionEntry[], id: string, patch: Partial<SideQue
       ...entries,
       {
         id,
+        sessionId: patch.sessionId ?? "",
         question: patch.question ?? "",
         answer: patch.answer ?? "",
         status: patch.status ?? "running",
@@ -64,18 +80,30 @@ function upsert(entries: SideQuestionEntry[], id: string, patch: Partial<SideQue
   return next;
 }
 
+/** entriesForSession is the only read path: a side question belongs to exactly
+ *  one conversation, so the panel and the feed both filter before rendering. */
+export function entriesForSession(entries: SideQuestionEntry[], sessionId: string | undefined): SideQuestionEntry[] {
+  if (!sessionId) {
+    return [];
+  }
+  return entries.filter((entry) => entry.sessionId === sessionId);
+}
+
 export const useSideQuestionStore = create<SideQuestionStore>((set) => ({
   entries: [],
-  begin: (id, question) =>
-    set((state) => ({ entries: upsert(state.entries, id, { question, answer: "", status: "running", error: undefined }) })),
-  applyDelta: (id, delta) =>
+  begin: (id, sessionId, question) =>
+    set((state) => ({
+      entries: upsert(state.entries, id, { sessionId, question, answer: "", status: "running", error: undefined }),
+    })),
+  applyDelta: (id, sessionId, delta) =>
     set((state) => {
       const existing = state.entries.find((entry) => entry.id === id);
-      return { entries: upsert(state.entries, id, { answer: (existing?.answer ?? "") + delta, status: "running" }) };
+      return { entries: upsert(state.entries, id, { sessionId, answer: (existing?.answer ?? "") + delta, status: "running" }) };
     }),
-  complete: (id, answer, meta) =>
+  complete: (id, sessionId, answer, meta) =>
     set((state) => ({
       entries: upsert(state.entries, id, {
+        sessionId,
         answer,
         status: "completed",
         error: undefined,
@@ -84,6 +112,12 @@ export const useSideQuestionStore = create<SideQuestionStore>((set) => ({
         durationMs: meta?.durationMs,
       }),
     })),
-  fail: (id, error) => set((state) => ({ entries: upsert(state.entries, id, { status: "failed", error }) })),
-  clear: () => set({ entries: [] }),
+  fail: (id, sessionId, error) => set((state) => ({ entries: upsert(state.entries, id, { sessionId, status: "failed", error }) })),
+  retainSession: (sessionId) =>
+    set((state) => {
+      const kept = state.entries.filter((entry) => entry.sessionId === sessionId);
+      return kept.length === state.entries.length ? state : { entries: kept };
+    }),
+  clear: (sessionId) =>
+    set((state) => (sessionId ? { entries: state.entries.filter((entry) => entry.sessionId !== sessionId) } : { entries: [] })),
 }));

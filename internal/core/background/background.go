@@ -641,6 +641,71 @@ func (m *Manager) IsRunning(id string) bool {
 	return ok && task.Status == StatusRunning
 }
 
+// ReadOutputForSession reads output only when the task belongs to sessionID.
+//
+// It exists for the same reason as CancelForSession: ReadOutput takes a bare task
+// id, and the manager is process-wide, so a per-session HTTP route that called it
+// directly would let any conversation read any other conversation's stdout —
+// which carries far more than a command line (paths, tokens a script echoed,
+// model prompts). A task owned by another session reports ErrTaskNotFound rather
+// than a forbidden error, so the endpoint cannot be used to enumerate ids.
+//
+// The read itself is ReadOutput unchanged: a finished task stays readable,
+// because its output.log survives on disk and "what did it print before it died"
+// is the question the owner asks after the fact.
+func (m *Manager) ReadOutputForSession(sessionID, id string, opts OutputReadOptions) (OutputReadResult, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return OutputReadResult{}, ErrTaskNotFound
+	}
+	m.mu.RLock()
+	task, ok := m.tasks[id]
+	owned := ok && strings.TrimSpace(task.SessionID) == sessionID
+	m.mu.RUnlock()
+	if !owned {
+		return OutputReadResult{}, ErrTaskNotFound
+	}
+	result, err := m.ReadOutput(id, opts)
+	if err != nil {
+		// Get's not-found is a plain fmt error, so a task canceled between the
+		// ownership check and the read would surface as a 500. Report it through
+		// the sentinel the HTTP layer already maps to 404.
+		if _, getErr := m.Get(id); getErr != nil {
+			return OutputReadResult{}, ErrTaskNotFound
+		}
+		// A running task that has not written anything yet has an output.log path
+		// recorded but no file on disk, so reading it reports ENOENT. That is the
+		// "no output yet" state, not a failure: surfacing it as an error would make
+		// a perfectly healthy but quiet task look broken in the panel, which is the
+		// opposite of what this surface is for. ReadOutput keeps its own behaviour;
+		// only this session-scoped entry point interprets the missing file.
+		if os.IsNotExist(err) {
+			if current, getErr := m.Get(id); getErr == nil {
+				task = current
+			}
+			return OutputReadResult{
+				TaskID:     id,
+				Status:     string(task.Status),
+				OutputPath: outputLogPathOf(task),
+			}, nil
+		}
+		return OutputReadResult{}, err
+	}
+	return result, nil
+}
+
+// outputLogPathOf reports the log file a task writes to, preferring the capture
+// path and falling back to the spill/summary path recorded at start.
+func outputLogPathOf(task *Task) string {
+	if task == nil {
+		return ""
+	}
+	if path := strings.TrimSpace(task.OutputLogPath); path != "" {
+		return path
+	}
+	return strings.TrimSpace(task.OutputPath)
+}
+
 func (m *Manager) ReadOutput(id string, opts OutputReadOptions) (OutputReadResult, error) {
 	task, err := m.Get(id)
 	if err != nil {

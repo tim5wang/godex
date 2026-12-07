@@ -163,6 +163,9 @@ export function useChatLayoutState() {
   const v2ToggleRight = useConversationLayoutStore((s) => s.toggleRight);
   const v2CloseRight = useConversationLayoutStore((s) => s.closeRight);
   const v2SetActiveDockTab = useConversationLayoutStore((s) => s.setActiveDockTab);
+  // Programmatic activation (never collapses an already-active tab) for the dock
+  // switches a link click triggers: clicking a link is not a tab click.
+  const v2ActivateDockTab = useConversationLayoutStore((s) => s.activateDockTab);
   const v2SetLeftWidth = useConversationLayoutStore((s) => s.setLeftWidth);
   const v2SetRightWidth = useConversationLayoutStore((s) => s.setRightWidth);
 
@@ -170,6 +173,13 @@ export function useChatLayoutState() {
 
   // File the user asked to open in the Files dock (from a Changes card).
   const [filesFocusPath, setFilesFocusPath] = useState<string | null>(null);
+
+  // Address a link in the conversation asked the Preview dock to show, plus a
+  // monotonic request id. The id is what lets the SAME url be re-opened after
+  // the user typed something else into the panel's address bar: an address
+  // string alone cannot distinguish "new request" from "re-render".
+  const [previewAddress, setPreviewAddress] = useState<string | undefined>(undefined);
+  const [previewAddressRequestID, setPreviewAddressRequestID] = useState(0);
 
   // Dock panels are lazily mounted on first activation and then kept
   // mounted (hidden via CSS) so switching tabs preserves panel state
@@ -388,6 +398,11 @@ export function useChatLayoutState() {
     setV2SessionSearch,
     filesFocusPath,
     setFilesFocusPath,
+    previewAddress,
+    setPreviewAddress,
+    previewAddressRequestID,
+    setPreviewAddressRequestID,
+    v2ActivateDockTab,
     mountedDockTabs,
     setMountedDockTabs,
     toggleNotifyMe,

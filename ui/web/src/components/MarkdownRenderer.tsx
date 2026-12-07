@@ -13,6 +13,16 @@ interface MarkdownRendererProps {
   content: string;
   /** Optional resolver for image `src` URLs (e.g. workspace-relative paths in the Files panel). */
   resolveImageUrl?: (url: string) => string;
+  /**
+   * Optional link handler. Return true when the link was handled in place (the
+   * conversation feed routes workspace files to the Files dock and http(s)
+   * URLs to the Preview dock); return false/undefined and the anchor keeps its
+   * default "open in a new window" behaviour.
+   *
+   * An injected handler owns the decision, so the anchor must not also open a
+   * new window — otherwise one click would do both.
+   */
+  onOpenLink?: (href: string) => boolean | void;
 }
 
 const DIAGRAM_LANG: Record<string, DiagramLanguage> = {
@@ -27,7 +37,7 @@ const DIAGRAM_LANG: Record<string, DiagramLanguage> = {
  *   - math formulas via KaTeX ($...$ inline, $$...$$ display; remark-math + rehype-katex)
  *   - fenced code blocks rendered as diagrams for ```mermaid / ```plantuml
  */
-export function MarkdownRenderer({ content, resolveImageUrl }: MarkdownRendererProps) {
+export function MarkdownRenderer({ content, resolveImageUrl, onOpenLink }: MarkdownRendererProps) {
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath, remarkBreaks]}
@@ -38,13 +48,39 @@ export function MarkdownRenderer({ content, resolveImageUrl }: MarkdownRendererP
           : undefined
       }
       components={{
-        a: ({ node: _node, ...props }) => (
-          <a
-            {...props}
-            target="_blank"
-            rel="noreferrer"
-          />
-        ),
+        a: ({ node: _node, href, onClick, ...props }) => {
+          if (onOpenLink) {
+            return (
+              <a
+                {...props}
+                href={href}
+                onClick={(event) => {
+                  onClick?.(event);
+                  if (event.defaultPrevented || !href) {
+                    return;
+                  }
+                  // Modified clicks stay with the browser: a user asking for a new
+                  // tab/window must not be hijacked into the in-app dock.
+                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+                    return;
+                  }
+                  if (onOpenLink(href)) {
+                    event.preventDefault();
+                  }
+                }}
+              />
+            );
+          }
+          return (
+            <a
+              {...props}
+              href={href}
+              onClick={onClick}
+              target="_blank"
+              rel="noreferrer"
+            />
+          );
+        },
         code: ({ node: _node, className, children, ...props }) => {
           const lang = extractDiagramLanguage(className);
           if (lang) {

@@ -10,9 +10,11 @@ interface MarkdownContentProps {
   forcePlain?: boolean;
   /** Optional resolver for image `src` URLs (forwarded to MarkdownRenderer). */
   resolveImageUrl?: (url: string) => string;
+  /** Optional link handler (forwarded to MarkdownRenderer); see its docs. */
+  onOpenLink?: (href: string) => boolean | void;
 }
 
-export const MarkdownContent = memo(function MarkdownContent({ content, className, forceMarkdown = false, forcePlain = false, resolveImageUrl }: MarkdownContentProps) {
+export const MarkdownContent = memo(function MarkdownContent({ content, className, forceMarkdown = false, forcePlain = false, resolveImageUrl, onOpenLink }: MarkdownContentProps) {
   const shouldRender = !forcePlain && (forceMarkdown || needsMarkdownRendering(content));
   if (!shouldRender) {
     return (
@@ -25,7 +27,7 @@ export const MarkdownContent = memo(function MarkdownContent({ content, classNam
   return (
     <div className={["markdown-body", className].filter(Boolean).join(" ")}>
       <Suspense fallback={<div className="whitespace-pre-wrap break-words">{content}</div>}>
-        <MarkdownRenderer content={content} resolveImageUrl={resolveImageUrl} />
+        <MarkdownRenderer content={content} resolveImageUrl={resolveImageUrl} onOpenLink={onOpenLink} />
       </Suspense>
     </div>
   );

@@ -264,4 +264,13 @@ export const zhCoreExtraMessages = {
       // 何时恢复。服务端原文是英文且不带数字，所以这里不转发而是重写。
       exceeded: "今日流量额度已用尽：{used} / {limit}，将于 {reset} 重置。可提高额度或等待重置——你自己的设备直连不受影响。",
     },
+    preview: {
+      // Preview 抽屉面板。外部站点可以拒绝被内嵌（X-Frame-Options / CSP frame-ancestors），
+      // 而浏览器不会给宿主页面任何错误事件，所以面板必须自己说明，不能留一块空白。
+      openInNewWindow: "在新窗口打开",
+      loading: "预览加载中…",
+      embedFailedTitle: "该页面未能加载完成",
+      embedFailedHint: "该站点很可能拒绝被内嵌（X-Frame-Options 或 Content-Security-Policy）。请改用新窗口打开。",
+      externalHint: "外部站点可能拒绝被内嵌。",
+    },
 } as const;

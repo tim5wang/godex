@@ -43,6 +43,12 @@ interface MessageFeedV2Props {
   token?: string | null;
   /** Opens a changed file in the Files dock panel. */
   onOpenInFiles?: (path: string) => void;
+  /**
+   * Handles a link clicked in message prose (URL -> Preview dock, workspace
+   * file -> Files dock). Returning false leaves the anchor's new-window
+   * behaviour untouched. Absent, every link keeps opening a new window.
+   */
+  onOpenLink?: (href: string) => boolean | void;
   /** Submit a ui_card interaction value back to the running session. */
   onSubmitCard?: (value: string) => void;
   /** 语音已启用（meta.voice_enabled），控制消息 TTS 播放按钮显隐。 */
@@ -67,7 +73,7 @@ interface MessageFeedV2Props {
  * rows and todo cards in chronological order. Tool calls render as single-line
  * rows that expand in place, keeping the conversation scannable.
  */
-export function MessageFeedV2({ items, onToggleTool, onSaveToNote, savingToNote = false, hasNoteContext = false, workspaceDir, token, onOpenInFiles, onSubmitCard, voiceEnabled = false, onForkTurn, onEditMessage, botName, botAvatar, botColor, running = false, activeTurnId }: MessageFeedV2Props) {
+export function MessageFeedV2({ items, onToggleTool, onSaveToNote, savingToNote = false, hasNoteContext = false, workspaceDir, token, onOpenInFiles, onOpenLink, onSubmitCard, voiceEnabled = false, onForkTurn, onEditMessage, botName, botAvatar, botColor, running = false, activeTurnId }: MessageFeedV2Props) {
   const { message } = AntApp.useApp();
   const { t } = useI18n();
 
@@ -91,11 +97,12 @@ export function MessageFeedV2({ items, onToggleTool, onSaveToNote, savingToNote 
   // render. Exposing stable references lets the memoized FeedItemBody/turn
   // subtrees skip re-rendering for unchanged items, while every call still
   // reads the newest closure through the ref (behavior stays identical).
-  const latestCallbacks = useRef({ onToggleTool, onSaveToNote, onOpenInFiles, onSubmitCard, onForkTurn, onEditMessage });
-  latestCallbacks.current = { onToggleTool, onSaveToNote, onOpenInFiles, onSubmitCard, onForkTurn, onEditMessage };
+  const latestCallbacks = useRef({ onToggleTool, onSaveToNote, onOpenInFiles, onOpenLink, onSubmitCard, onForkTurn, onEditMessage });
+  latestCallbacks.current = { onToggleTool, onSaveToNote, onOpenInFiles, onOpenLink, onSubmitCard, onForkTurn, onEditMessage };
   const stableOnToggleTool = useCallback((id: string) => latestCallbacks.current.onToggleTool(id), []);
   const stableOnSaveToNote = useCallback((item: FeedItem) => latestCallbacks.current.onSaveToNote?.(item), []);
   const stableOnOpenInFiles = useCallback((path: string) => latestCallbacks.current.onOpenInFiles?.(path), []);
+  const stableOnOpenLink = useCallback((href: string) => latestCallbacks.current.onOpenLink?.(href), []);
   const stableOnSubmitCard = useCallback((value: string) => latestCallbacks.current.onSubmitCard?.(value), []);
   const stableOnForkTurn = useCallback((item: FeedItem) => latestCallbacks.current.onForkTurn?.(item), []);
   const stableOnEditMessage = useCallback((item: FeedItem) => latestCallbacks.current.onEditMessage?.(item), []);
@@ -130,6 +137,7 @@ export function MessageFeedV2({ items, onToggleTool, onSaveToNote, savingToNote 
           workspaceDir={workspaceDir}
           token={token}
           onOpenInFiles={stableOnOpenInFiles}
+          onOpenLink={stableOnOpenLink}
           onSubmitCard={stableOnSubmitCard}
           voiceEnabled={voiceEnabled}
           onForkTurn={hasForkHandler ? stableOnForkTurn : undefined}
@@ -145,7 +153,7 @@ export function MessageFeedV2({ items, onToggleTool, onSaveToNote, savingToNote 
       variant: item.kind === "user" ? "filled" : "borderless",
       shape: "corner",
     }));
-  }, [items, stableOnToggleTool, stableOnSaveToNote, stableOnOpenInFiles, stableOnSubmitCard, stableOnForkTurn, stableOnEditMessage, hasSaveHandler, hasForkHandler, hasEditHandler, copyItem, savingToNote, hasNoteContext, workspaceDir, token, voiceEnabled, running, activeTurnId, botName, botAvatar, botColor, t, latestTurnItemID]);
+  }, [items, stableOnToggleTool, stableOnSaveToNote, stableOnOpenInFiles, stableOnOpenLink, stableOnSubmitCard, stableOnForkTurn, stableOnEditMessage, hasSaveHandler, hasForkHandler, hasEditHandler, copyItem, savingToNote, hasNoteContext, workspaceDir, token, voiceEnabled, running, activeTurnId, botName, botAvatar, botColor, t, latestTurnItemID]);
 
   if (items.length === 0) {
     return <Empty description="No messages yet" image={Empty.PRESENTED_IMAGE_SIMPLE} />;
@@ -177,6 +185,7 @@ const FeedItemBody = memo(function FeedItemBody({
   workspaceDir,
   token,
   onOpenInFiles,
+  onOpenLink,
   onSubmitCard,
   voiceEnabled,
   onForkTurn,
@@ -195,6 +204,7 @@ const FeedItemBody = memo(function FeedItemBody({
   workspaceDir?: string;
   token?: string | null;
   onOpenInFiles?: (path: string) => void;
+  onOpenLink?: (href: string) => boolean | void;
   onSubmitCard?: (value: string) => void;
   voiceEnabled?: boolean;
   onForkTurn?: (item: FeedItem) => void;
@@ -232,7 +242,7 @@ const FeedItemBody = memo(function FeedItemBody({
           {visible.map((segment, index) => (
             <Fragment key={segmentKey(segment, index)}>
               {shouldShowTurnDivider(visible, index) ? <hr className="chat-feed-v2-divider" /> : null}
-              <TurnSegment segment={segment} onToggleTool={onToggleTool} onSubmitCard={onSubmitCardForItem} />
+              <TurnSegment segment={segment} onToggleTool={onToggleTool} onOpenLink={onOpenLink} onSubmitCard={onSubmitCardForItem} />
             </Fragment>
           ))}
           {item.attachments?.length ? <AttachmentList attachments={item.attachments} /> : null}
@@ -253,13 +263,14 @@ const FeedItemBody = memo(function FeedItemBody({
           messageCount={messageCount}
           isActive={Boolean(running && activeTurnId && item.turnId && item.turnId === activeTurnId)}
           onToggleTool={onToggleTool}
+          onOpenLink={onOpenLink}
           onSubmitCard={onSubmitCardForItem}
         />
         {answerSegments.length > 0 ? (
           <>
             <hr className="chat-feed-v2-divider" />
             {answerSegments.map((segment, index) => (
-              <TurnSegment key={segmentKey(segment, index)} segment={segment} onToggleTool={onToggleTool} onSubmitCard={onSubmitCardForItem} />
+              <TurnSegment key={segmentKey(segment, index)} segment={segment} onToggleTool={onToggleTool} onOpenLink={onOpenLink} onSubmitCard={onSubmitCardForItem} />
             ))}
           </>
         ) : null}
@@ -301,7 +312,7 @@ const FeedItemBody = memo(function FeedItemBody({
   return (
     <div className="message-copy-frame chat-feed-v2-plain">
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
-        {item.body ? <MarkdownContent content={item.body} forceMarkdown={item.kind === "user"} /> : null}
+        {item.body ? <MarkdownContent content={item.body} forceMarkdown={item.kind === "user"} onOpenLink={onOpenLink} /> : null}
         {item.attachments?.length ? <AttachmentList attachments={item.attachments} /> : null}
         {inFlight ? (
           <Space size={6}>
@@ -478,7 +489,7 @@ export const SideQuestionFeedCard = memo(function SideQuestionFeedCard({ item }:
   );
 });
 
-const TurnSegment = memo(function TurnSegment({ segment, onToggleTool, onSubmitCard }: { segment: FeedSegment; onToggleTool: (id: string) => void; onSubmitCard?: (value: string) => void }) {
+const TurnSegment = memo(function TurnSegment({ segment, onToggleTool, onOpenLink, onSubmitCard }: { segment: FeedSegment; onToggleTool: (id: string) => void; onOpenLink?: (href: string) => boolean | void; onSubmitCard?: (value: string) => void }) {
   if (segment.type === "text") {
     if (!segment.text?.trim()) {
       return null;
@@ -488,7 +499,7 @@ const TurnSegment = memo(function TurnSegment({ segment, onToggleTool, onSubmitC
     }
     return (
       <div className="chat-feed-v2-text">
-        <MarkdownContent content={segment.text} />
+        <MarkdownContent content={segment.text} onOpenLink={onOpenLink} />
       </div>
     );
   }
@@ -533,6 +544,7 @@ const TurnProcess = memo(function TurnProcess({
   messageCount,
   isActive,
   onToggleTool,
+  onOpenLink,
   onSubmitCard,
 }: {
   segments: FeedSegment[];
@@ -540,6 +552,7 @@ const TurnProcess = memo(function TurnProcess({
   messageCount: number;
   isActive: boolean;
   onToggleTool: (id: string) => void;
+  onOpenLink?: (href: string) => boolean | void;
   onSubmitCard?: (value: string) => void;
 }) {
   const { t } = useI18n();
@@ -557,7 +570,7 @@ const TurnProcess = memo(function TurnProcess({
       {expanded ? (
         <div className="chat-feed-v2-process-body">
           {segments.map((segment, index) => (
-            <TurnSegment key={segmentKey(segment, index)} segment={segment} onToggleTool={onToggleTool} onSubmitCard={onSubmitCard} />
+            <TurnSegment key={segmentKey(segment, index)} segment={segment} onToggleTool={onToggleTool} onOpenLink={onOpenLink} onSubmitCard={onSubmitCard} />
           ))}
         </div>
       ) : null}

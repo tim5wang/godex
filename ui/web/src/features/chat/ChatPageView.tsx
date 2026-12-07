@@ -10,6 +10,7 @@ import { useLayoutStore } from "../../store/layout";
 import type { SessionTimelineEntry, DurableSubagentReview, DurableSubagentMerge, FeedItem, ListedSession } from "../../lib/types";
 import { type ReviewMergeFilter, buildReviewMergeSummary, defaultReviewMergeJobId, shouldAutoLoadReview } from "./reviewMergeCenter";
 import { useConversationLayoutStore, type DockTab, DOCK_TABS } from "./layout/layoutStore";
+import { classifyChatLink } from "../../lib/chatLinks";
 import { getMeta, openSession, getNote, saveNote, getSnapshot, getSessionTimeline, getSessionTimelinePage, getSessionCompactions, listSessionSubagents, listSessionLongTasks, listPackageCommands, listCommands, listPackageRoles, getSessionContextInspector, getActiveSessionSkills, getModels, listSessions, approveSessionPermission, denySessionPermission, deleteSession, renameSession, APIError, cancelSessionTurn, cancelQueuedTurn, steerQueuedTurn, retrySessionTurn, resumeSessionTurn, setSessionModel, unloadSessionSkill, forkSession, reviewSessionSubagent, cancelSessionSubagent, resumeSessionSubagent, mergeSessionSubagent, runSessionLongTask, cancelSessionLongTask, finalizeSessionLongTaskStory, executeCommand, uploadAttachments, submitMessage, listSkillsCatalog, listAgentTemplates } from "../../lib/api";
 import type { SkillCatalogEntry } from "../../lib/types";
 import type { TerminalExecutionConfig } from "../../lib/terminalClient";
@@ -166,6 +167,11 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
     setV2SessionSearch,
     filesFocusPath,
     setFilesFocusPath,
+    previewAddress,
+    setPreviewAddress,
+    previewAddressRequestID,
+    setPreviewAddressRequestID,
+    v2ActivateDockTab,
     mountedDockTabs,
     setMountedDockTabs,
     toggleNotifyMe,
@@ -300,6 +306,51 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
     setStickToBottom(false);
     void loadEarlierHistory();
   }, [loadEarlierHistory, setStickToBottom, stickToBottomRef]);
+
+  // Opening a link from the conversation must not TOGGLE the dock. A tab click
+  // is a user toggling, a link click is an instruction to show something, so it
+  // uses activateDockTab (which never collapses the tab it just opened).
+  const openPreviewLink = useCallback(
+    (url: string) => {
+      setPreviewAddress(url);
+      // Bump the request id even for a repeated url: the panel may have been
+      // manually pointed elsewhere since the last click.
+      setPreviewAddressRequestID((id) => id + 1);
+      v2ActivateDockTab("preview");
+    },
+    [setPreviewAddress, setPreviewAddressRequestID, v2ActivateDockTab],
+  );
+
+  // Reuses the established Files focus channel (the same one the Changes card
+  // uses), so the tree expands the ancestor chain and the file is previewed.
+  // A path that turns out not to exist is NOT silently swallowed: FilesPanel
+  // already renders its read error in place (previewError alert), which is the
+  // error branch this hand-off relies on.
+  const openFileInFiles = useCallback(
+    (path: string) => {
+      setFilesFocusPath(path);
+      v2ActivateDockTab("files");
+    },
+    [setFilesFocusPath, v2ActivateDockTab],
+  );
+
+  /** Decide where one clicked conversation link goes. false = leave the default
+   *  new-window behaviour alone (external scheme, or a path outside the workspace). */
+  const handleOpenLink = useCallback(
+    (href: string) => {
+      const target = classifyChatLink(href, sessionWorkspaceDir);
+      if (!target) {
+        return false;
+      }
+      if (target.kind === "web") {
+        openPreviewLink(target.url);
+        return true;
+      }
+      openFileInFiles(target.path);
+      return true;
+    },
+    [openFileInFiles, openPreviewLink, sessionWorkspaceDir],
+  );
   const handleChatFeedScroll = useCallback(() => {
     handleFeedScroll();
     const scroller = scrollerRef.current;
@@ -539,6 +590,7 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
                           setFilesFocusPath(path);
                           v2SetActiveDockTab("files");
                         }}
+                        onOpenLink={handleOpenLink}
                         onSubmitCard={(value) => void onSend({ text: value, files: [] })}
                       />
                     </div>
@@ -799,7 +851,13 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
                 ) : null}
                 {mountedDockTabs.has("preview") ? (
                   <div className="chat-v2-dock-tab-pane" data-active={v2ActiveDockTab === "preview" ? "true" : "false"}>
-                    <PreviewPanel workspaceDir={sessionWorkspaceDir} token={token} />
+                    <PreviewPanel
+                      workspaceDir={sessionWorkspaceDir}
+                      token={token}
+                      address={previewAddress}
+                      addressRequestId={previewAddressRequestID}
+                      onAddressChange={setPreviewAddress}
+                    />
                   </div>
                 ) : null}
                 {mountedDockTabs.has("browser") ? (

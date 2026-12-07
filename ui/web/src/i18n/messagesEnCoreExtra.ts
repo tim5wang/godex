@@ -263,4 +263,15 @@ export const enCoreExtraMessages = {
       // the numbers, which is why this key exists rather than being forwarded.
       exceeded: "Daily traffic allowance used up: {used} of {limit}. It resets at {reset}. Raise the allowance or wait for the reset — your own devices keep working directly.",
     },
+    preview: {
+      // Preview dock panel. An external site can refuse to be embedded
+      // (X-Frame-Options / CSP frame-ancestors), and the browser gives the host
+      // page no error event for it — so the panel must say so itself instead of
+      // sitting on a blank rectangle.
+      openInNewWindow: "Open in new window",
+      loading: "Loading preview…",
+      embedFailedTitle: "This page did not finish loading",
+      embedFailedHint: "The site likely refuses to be embedded in a frame (X-Frame-Options or Content-Security-Policy). Open it in a new window instead.",
+      externalHint: "External sites may refuse to be embedded.",
+    },
 } as const;

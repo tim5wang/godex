@@ -144,3 +144,97 @@ describe("delegation card fold CSS contract", () => {
     expect(css).toMatch(/\.wd-status-filter \.ant-segmented-item-selected[^{]*\{[^}]*background:\s*var\(--godex-accent\)/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 取消执行 / 接管恢复
+//
+// A stuck run is the one case the user reported as "找不到能操作的地方", so the card
+// must offer the two controls the task board already has, under the SAME rule. The
+// rendered markup is asserted rather than a click because this suite has no DOM; the
+// decision logic itself is unit-tested in src/lib/taskboardExecution.test.ts.
+// ---------------------------------------------------------------------------
+describe("DelegationCard rescue actions", () => {
+  const running = (host?: { session_id?: string; turn_id?: string }, extra: Record<string, unknown> = {}) => [
+    { id: "exec-1", status: "running", host, ...extra },
+  ];
+
+  function rescue(props: Partial<Parameters<typeof DelegationCard>[0]> = {}) {
+    return render({
+      defaultOpen: true,
+      onCancelExecution: () => undefined,
+      onRecoverExecution: () => undefined,
+      ...props,
+    });
+  }
+
+  it("shows 取消执行 for the bound-but-stuck card (running, turn_id, no delivery)", () => {
+    const html = rescue({ card: { id: "c", status: "in_progress", executions: running({ turn_id: "turn-1" }) } as never });
+    expect(html).toContain("workDesktop.cancelExecution");
+    // Cancel and recover are mutually exclusive states, not two buttons for one run.
+    expect(html).not.toContain("workDesktop.recoverPlaceholder");
+  });
+
+  it("shows the take-over input for the unbound stuck card (running, no turn_id)", () => {
+    const html = rescue({ card: { id: "c", status: "in_progress", executions: running({ session_id: "s1" }) } as never });
+    expect(html).toContain("workDesktop.recoverPlaceholder");
+    expect(html).toContain("workDesktop.recover");
+    expect(html).not.toContain("workDesktop.cancelExecution");
+    // Blank input must not be submittable.
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>[\s\S]*?workDesktop\.recover/);
+  });
+
+  it("never offers cancel for a delivered or finished run", () => {
+    const delivered = rescue({ card: { id: "c", status: "in_review", executions: running({ turn_id: "t" }, { delivery_id: "d1" }) } as never });
+    expect(delivered).not.toContain("workDesktop.cancelExecution");
+    expect(delivered).not.toContain("workDesktop.recoverPlaceholder");
+    const done = rescue({ card: { id: "c", status: "done", executions: running({ turn_id: "t" }) } as never });
+    expect(done).not.toContain("workDesktop.cancelExecution");
+    const noRun = rescue({ card: { id: "c", status: "in_progress", executions: [] } as never });
+    expect(noRun).not.toContain("workDesktop.cancelExecution");
+    expect(noRun).not.toContain("workDesktop.recoverPlaceholder");
+  });
+
+  it("decides from the LATEST execution only", () => {
+    // The first attempt still says running/turn_id, but the card was re-dispatched and
+    // the newest run is delivered: acting on the first one would cancel a dead attempt.
+    const executions = [
+      { id: "exec-old", status: "running", host: { turn_id: "turn-old" } },
+      { id: "exec-new", status: "completed", delivery_id: "d1", host: { turn_id: "turn-new" } },
+    ];
+    const html = rescue({ card: { id: "c", status: "in_review", executions } as never });
+    expect(html).not.toContain("workDesktop.cancelExecution");
+  });
+
+  it("keeps the danger behind the fold: a collapsed row gets one compact entry, not the button", () => {
+    // Folded: the destructive control is absent, and instead there is a single icon
+    // that opens the card — the "stuck and nothing to click" gap the card addresses.
+    const html = render({ card: { id: "c", status: "in_progress", executions: running({ turn_id: "turn-1" }) } as never });
+    expect(html).not.toContain("workDesktop.cancelExecution");
+    // Tooltip renders only its child in static markup, so the entry point is asserted
+    // through the button's accessible name (which must exist anyway) and its class.
+    expect(html).toContain("workDesktop.rescueAction");
+    expect(html).toContain("wd-task-rescue");
+  });
+
+  it("shows no rescue entry once the run needs nothing", () => {
+    const html = render({ card: { id: "c", status: "in_review", executions: [] } as never });
+    expect(html).not.toContain("wd-task-rescue");
+  });
+
+  it("hides both controls in a read-only stream", () => {
+    const html = rescue({ readOnly: true, card: { id: "c", status: "in_progress", executions: running({ turn_id: "turn-1" }) } as never });
+    expect(html).not.toContain("workDesktop.cancelExecution");
+    expect(html).not.toContain("workDesktop.recoverPlaceholder");
+  });
+
+  it("does not fold the card higher: the rescue entry is icon-only, sized like the tag", () => {
+    const css = readFileSync(new URL("./workDesktop.css", import.meta.url), "utf8");
+    const rule = css.match(/\.wd-task-rescue\.ant-btn\s*\{([^}]*)\}/);
+    expect(rule).not.toBeNull();
+    expect(rule![1]).toMatch(/height:\s*20px/);
+    expect(rule![1]).toMatch(/padding:\s*0/);
+    // The previous card got rid of invented height; a negative margin would be the
+    // fake version of the same fix.
+    expect(css).not.toMatch(/\.wd-task-rescue[^{]*\{[^}]*margin[^:]*:\s*-/);
+  });
+});

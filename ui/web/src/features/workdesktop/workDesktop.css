@@ -172,6 +172,23 @@
 }
 .wd-task-title { min-width: 0; overflow-wrap: anywhere; }
 .wd-task-head:hover .wd-task-title { color: var(--godex-accent); }
+/* The one rescue entry a FOLDED row is allowed to show (see DelegationCard): a stuck
+   run is the case where the user has no reason to open the card at all. It sits in
+   `extra`, next to the status tag, and is capped to the tag's own 20px line box —
+   the previous card's whole point was that a folded row is just its head, so this
+   must not set the row's height. No margin, no secondary text, icon only. */
+.wd-task-rescue.ant-btn {
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0;
+  line-height: 1;
+  color: var(--godex-danger, #cf1322);
+}
+.wd-task-rescue.ant-btn:hover { color: var(--godex-danger, #cf1322); background: var(--godex-panel-muted); }
+/* Recover needs words, so it takes a row of its own under the action buttons — it is
+   only ever visible EXPANDED, where a second row costs nothing. */
+.wd-task-recover { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
 .wd-topic-records { display: flex; flex-direction: column; gap: 12px; }
 .wd-recall-tools { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 12px; }
 .wd-knowledge .ant-card-head-title { white-space: normal; padding: 10px 0; overflow-wrap: anywhere; }

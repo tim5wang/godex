@@ -6,6 +6,9 @@ import { MarkdownContent } from "../../components/MarkdownContent";
 import { buildChatRoute } from "../../lib/chatRoutes";
 import { CronExprInput } from "../../components/CronExprInput";
 import type { TaskboardCard, TaskboardExecution, TaskboardProject, TaskboardStatus, TaskboardUrgency } from "../../lib/types";
+// Shared with the work desktop's delegation card — see the module for why the
+// "may I offer cancel / recover?" rule must exist exactly once.
+import { canCancelExecution, canRecoverExecution, isExecutionRunning } from "../../lib/taskboardExecution";
 import type { TaskBoardController } from "./TaskBoardPage";
 import { COLUMNS, EXECUTION_STATUS_COLORS, STAGE_COLORS, URGENCY_COLORS, urgencyRank } from "./taskboardViewModel";
 
@@ -782,10 +785,11 @@ function ExecutionRow({
 }) {
   const { t } = useI18n();
   const [recoveryText, setRecoveryText] = useState("");
-  const running = execution.status === "running";
-  const bound = !!execution.host?.turn_id;
-  const canCancel = bound && !execution.delivery_id &&
-    (running || (execution.status === "completed" && card.status === "in_review"));
+  // The verdicts live in ../../lib/taskboardExecution and are shared with the work
+  // desktop's delegation card, which shows the same executions: a second copy of this
+  // rule would eventually disagree about whether a destructive 取消 may be offered.
+  const running = isExecutionRunning(execution);
+  const canCancel = canCancelExecution(execution, card.status);
   const error = !!execution.error_type || !!execution.last_error || execution.status === "failed";
 
   const submitRecover = () => {
@@ -832,7 +836,7 @@ function ExecutionRow({
           {t("taskboard.cancelExecution")}
         </Button>
       )}
-      {running && !bound && (
+      {canRecoverExecution(execution) && (
         <div style={{ display: "flex", gap: 6, marginTop: 4, alignItems: "center" }}>
           <Input
             size="small"

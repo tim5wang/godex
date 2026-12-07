@@ -3,6 +3,10 @@ import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App as AntApp } from "antd";
 import { executeTaskboardCard, listAgentTemplates, listSessions, listTaskboardProjects, patchTaskboardCard } from "../../lib/api";
+// Cancel / recover live with the rest of the execution endpoints in apiProduct; the
+// task board calls the same three functions, so the two boards cannot disagree about
+// which route a "cancel this run" click hits.
+import { cancelTaskboardExecution, recoverTaskboardExecution } from "../../lib/apiProduct";
 import { buildChatRouteForSession } from "../../lib/chatRoutes";
 import type { ListedSession } from "../../lib/types";
 import { editWorkFact, type WorkFactEdit } from "../../lib/apiWorkMemoryCuration";
@@ -415,6 +419,25 @@ export function useWorkDesktopData() {
     onError: (error) => fail(error, "saveFailed"),
   });
 
+  // Cancel the LATEST execution of a card. Destructive (it terminates the run), so the
+  // card asks for confirmation first — this mutation only ever fires from that confirm.
+  // Invalidating the detail is what makes the card's status/tag stop lying right after
+  // the click, instead of waiting for the next poll.
+  const cancelExecutionMutation = useMutation({
+    mutationFn: (input: { cardId: string; executionId: string }) => cancelTaskboardExecution(token || null, input.cardId, input.executionId),
+    onSuccess: () => { invalidateDetail(); void message.success(tr("executionCancelled")); },
+    onError: (error) => fail(error, "executionCancelFailed"),
+  });
+
+  // Recover pushes a stuck run forward with a message. Only offered when the execution
+  // is running and has no bound turn (there is nothing to cancel in that state).
+  const recoverExecutionMutation = useMutation({
+    mutationFn: (input: { cardId: string; executionId: string; message: string }) =>
+      recoverTaskboardExecution(token || null, input.cardId, input.executionId, input.message),
+    onSuccess: () => { invalidateDetail(); void message.success(tr("recoverySent")); },
+    onError: (error) => fail(error, "recoveryFailed"),
+  });
+
   const reviewCardMutation = useMutation({
     mutationFn: (input: { cardId: string; version: number; action: "complete" | "reject"; reason?: string }) =>
       patchTaskboardCard(token || null, input.cardId, { action: input.action, version: input.version, reason: input.reason }),
@@ -526,7 +549,7 @@ export function useWorkDesktopData() {
     relationMutation, removeRelationMutation, factMutation, reviewMutation, factEditMutation, promoteMutation,
     organizeMutation, todoCreateMutation, todoPatchMutation, todoDeleteMutation,
     markSeenMutation, attentionActionMutation, attentionUndoMutation, sessionMutation, unlinkSessionMutation, delegationMutation,
-    executeMutation, reviewCardMutation,
+    executeMutation, reviewCardMutation, cancelExecutionMutation, recoverExecutionMutation,
     // helpers
     submitEditor, invalidateAll, invalidateDetail, tr, trLabel, fail, isConflict,
     setContextId, briefOpen, setBriefOpen, recallQuery, recallScope, attentionScope, search,

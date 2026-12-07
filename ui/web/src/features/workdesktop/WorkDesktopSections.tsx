@@ -382,6 +382,14 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
               }
               data.reviewCardMutation.mutate({ cardId: card.id, version: card.version, action: "reject", reason: tr("reviewReject") });
             } : undefined}
+            // Whether either control is even offered is decided INSIDE the card by the
+            // shared gate (lib/taskboardExecution), from the LATEST execution. The
+            // mutations only carry the id the card resolved, so this call site cannot
+            // drift from that rule.
+            onCancelExecution={card ? (executionId) => data.cancelExecutionMutation.mutate({ cardId: card.id, executionId }) : undefined}
+            onRecoverExecution={card ? (executionId, message) => data.recoverExecutionMutation.mutate({ cardId: card.id, executionId, message }) : undefined}
+            cancelling={data.cancelExecutionMutation.isPending}
+            recovering={data.recoverExecutionMutation.isPending}
           />;
         })}
       </>

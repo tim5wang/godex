@@ -7,6 +7,7 @@
 package webui
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -33,6 +34,7 @@ func NewHandler(api http.Handler, distDir string) (http.Handler, error) {
 		api:        api,
 		fs:         fsys,
 		fileServer: http.FileServer(http.FS(fsys)),
+		compressed: newGzipCache(gzipCacheMaxBytes),
 	}, nil
 }
 
@@ -74,6 +76,7 @@ type handler struct {
 	api        http.Handler
 	fs         fs.FS
 	fileServer http.Handler
+	compressed *gzipCache
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -100,14 +103,86 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if info, err := fs.Stat(h.fs, urlPath); err == nil && !info.IsDir() {
-		if strings.HasPrefix(urlPath, "assets/") {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		}
-		h.fileServer.ServeHTTP(w, r)
+		h.serveFile(w, r, urlPath, info, false)
+		return
+	}
+
+	// SPA fallback: unknown routes get index.html.
+	if info, err := fs.Stat(h.fs, "index.html"); err == nil && !info.IsDir() {
+		h.serveFile(w, r, "index.html", info, true)
 		return
 	}
 
 	r2 := r.Clone(r.Context())
 	r2.URL.Path = "/"
 	h.fileServer.ServeHTTP(w, r2)
+}
+
+// serveFile writes one dist file, gzip-compressing text assets when the client
+// accepts it. urlPath is relative to the dist root (no leading slash) and may
+// differ from r.URL.Path during the SPA fallback, which spaFallback signals.
+//
+// Compressed bodies come from a bounded LRU, so a repeat request for vendor-antd
+// (~1.3MB) does no compression work at all.
+func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, urlPath string, info fs.FileInfo, spaFallback bool) {
+	if strings.HasPrefix(urlPath, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+
+	// http.FileServer resolves its argument from r.URL.Path, so the fallback
+	// must point the request at the dist root: FileServer then maps "/" onto
+	// index.html, which is the pre-existing fallback behaviour.
+	fr := r
+	if spaFallback {
+		fr = r.Clone(r.Context())
+		fr.URL.Path = "/"
+	}
+
+	if !isCompressibleName(urlPath) {
+		// Fonts and images are already compressed formats: never re-encode them.
+		h.fileServer.ServeHTTP(w, fr)
+		return
+	}
+
+	// The representation now depends on Accept-Encoding, so every response for
+	// this file must advertise it even when we send the raw bytes.
+	addVary(w.Header())
+
+	// Two cases keep the plain file server path:
+	//   - Byte ranges: a range over a gzip body is legal but surprises download
+	//     clients. Documented limitation.
+	//   - A request that literally ends in /index.html: FileServer answers it with
+	//     a 301 to "./"; answering it inline here would change that.
+	if !acceptsGzip(r) || r.Header.Get("Range") != "" || strings.HasSuffix(r.URL.Path, "/index.html") {
+		h.fileServer.ServeHTTP(w, fr)
+		return
+	}
+
+	key := gzipCacheKey(urlPath, info.Size(), info.ModTime().UnixNano())
+	entry, ok := h.compressed.get(key)
+	if !ok {
+		raw, err := fs.ReadFile(h.fs, urlPath)
+		if err != nil {
+			// Statable but unreadable: let the file server emit the canonical
+			// error response instead of inventing one here.
+			h.fileServer.ServeHTTP(w, fr)
+			return
+		}
+		data, err := gzipCompress(raw)
+		if err != nil {
+			h.fileServer.ServeHTTP(w, fr)
+			return
+		}
+		entry = &gzipEntry{key: key, data: data, contentType: contentTypeFor(urlPath)}
+		h.compressed.put(entry)
+	}
+
+	head := w.Header()
+	head.Set("Content-Encoding", "gzip")
+	head.Set("Content-Type", entry.contentType)
+	// ServeContent derives Content-Length from the compressed bytes (never the raw
+	// length, which would truncate the response) and handles HEAD/
+	// If-Modified-Since. An empty name keeps the Content-Type set above instead of
+	// re-sniffing the gzip stream.
+	http.ServeContent(w, r, "", info.ModTime(), bytes.NewReader(entry.data))
 }

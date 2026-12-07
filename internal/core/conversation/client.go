@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"net/http"
 	"net/url"
@@ -27,13 +28,14 @@ type StreamHandler = turnloop.StreamHandler
 
 // Client sends Anthropic-compatible message requests.
 type Client struct {
-	baseURL        string
-	apiKey         string
-	httpClient     *http.Client
-	maxRetries     int
-	retryBaseDelay time.Duration
-	maxRetryDelay  time.Duration
-	sleep          func(context.Context, time.Duration) error
+	baseURL    string
+	apiKey     string
+	httpClient *http.Client
+	// policies holds the per-failure-class backoff configuration.
+	policies retryPolicies
+	// rnd feeds equal jitter; it is injectable so tests stay deterministic.
+	rnd   func() float64
+	sleep func(context.Context, time.Duration) error
 	// requestGzip gzip-compresses the request body (Content-Encoding: gzip)
 	// for providers known to accept it (such as a godex usage gateway).
 	requestGzip bool
@@ -49,13 +51,12 @@ func NewClient(baseURL, apiKey string, timeout time.Duration) *Client {
 		httpClient.Timeout = timeout
 	}
 	return &Client{
-		baseURL:        strings.TrimRight(baseURL, "/"),
-		apiKey:         apiKey,
-		httpClient:     httpClient,
-		maxRetries:     2,
-		retryBaseDelay: 250 * time.Millisecond,
-		maxRetryDelay:  2 * time.Second,
-		sleep:          sleepContext,
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		apiKey:     apiKey,
+		httpClient: httpClient,
+		policies:   defaultRetryPolicies(),
+		rnd:        rand.Float64,
+		sleep:      sleepContext,
 	}
 }
 
@@ -92,7 +93,8 @@ func (c *Client) Call(ctx context.Context, req protocol.Request) (*protocol.Resp
 	req.AnthropicNative = c.isAnthropicNative()
 	var lastErr error
 	visionFallbackUsed := false
-	for attempt := 0; attempt <= c.maxRetries; attempt++ {
+	retry := newRetryController(c.policies, c.rnd)
+	for {
 		reqBody, err := marshalAnthropicBody(req)
 		if err != nil {
 			return nil, err
@@ -114,11 +116,12 @@ func (c *Client) Call(ctx context.Context, req protocol.Request) (*protocol.Resp
 			logger.Warnf("LLM endpoint rejected image input, retrying once with metadata fallback: %v", err)
 			continue
 		}
-		if attempt == c.maxRetries || !shouldRetryError(err) {
+		delay, ok := retry.next(ctx, err, retryAfter)
+		if !ok {
 			finalErr = err
 			return nil, err
 		}
-		if err := c.sleep(ctx, c.retryDelay(attempt, retryAfter)); err != nil {
+		if err := c.sleep(ctx, delay); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				finalErr = err
 				return nil, err
@@ -127,8 +130,6 @@ func (c *Client) Call(ctx context.Context, req protocol.Request) (*protocol.Resp
 			return nil, lastErr
 		}
 	}
-	finalErr = lastErr
-	return nil, lastErr
 }
 
 // Stream executes the provider request with Anthropic-compatible SSE streaming.
@@ -142,7 +143,8 @@ func (c *Client) Stream(ctx context.Context, req protocol.Request, handler Strea
 	req.AnthropicNative = c.isAnthropicNative()
 	var lastErr error
 	visionFallbackUsed := false
-	for attempt := 0; attempt <= c.maxRetries; attempt++ {
+	retry := newRetryController(c.policies, c.rnd)
+	for {
 		req.Stream = true
 		reqBody, err := marshalAnthropicBody(req)
 		if err != nil {
@@ -169,11 +171,12 @@ func (c *Client) Stream(ctx context.Context, req protocol.Request, handler Strea
 			logger.Warnf("LLM endpoint rejected image input during stream setup, retrying once with metadata fallback: %v", err)
 			continue
 		}
-		if attempt == c.maxRetries || !shouldRetryError(err) {
+		delay, ok := retry.next(ctx, err, retryAfter)
+		if !ok {
 			finalErr = err
 			return nil, err
 		}
-		if err := c.sleep(ctx, c.retryDelay(attempt, retryAfter)); err != nil {
+		if err := c.sleep(ctx, delay); err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				finalErr = err
 				return nil, err
@@ -182,8 +185,6 @@ func (c *Client) Stream(ctx context.Context, req protocol.Request, handler Strea
 			return nil, lastErr
 		}
 	}
-	finalErr = lastErr
-	return nil, lastErr
 }
 
 func (c *Client) callOnce(ctx context.Context, reqBody []byte) (*protocol.Response, string, error) {
@@ -315,21 +316,6 @@ func shouldRetryError(err error) bool {
 	}
 
 	return false
-}
-
-func (c *Client) retryDelay(attempt int, retryAfter string) time.Duration {
-	if retryAfterDelay, ok := parseRetryAfter(retryAfter); ok {
-		return retryAfterDelay
-	}
-
-	delay := c.retryBaseDelay << attempt
-	if delay <= 0 {
-		delay = c.retryBaseDelay
-	}
-	if c.maxRetryDelay > 0 && delay > c.maxRetryDelay {
-		return c.maxRetryDelay
-	}
-	return delay
 }
 
 func parseRetryAfter(value string) (time.Duration, bool) {

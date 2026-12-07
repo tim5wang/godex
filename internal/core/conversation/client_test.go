@@ -32,8 +32,7 @@ func TestClientCallRetriesTransientStatus(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(server.URL, "test-key", 5*time.Second)
-	client.retryBaseDelay = time.Millisecond
-	client.maxRetryDelay = time.Millisecond
+	useFastRetries(client)
 
 	resp, err := client.Call(context.Background(), protocol.Request{
 		Model:     "test-model",
@@ -273,8 +272,7 @@ func TestClientCallDoesNotRetryPermanentStatus(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(server.URL, "test-key", 5*time.Second)
-	client.retryBaseDelay = time.Millisecond
-	client.maxRetryDelay = time.Millisecond
+	useFastRetries(client)
 
 	_, err := client.Call(context.Background(), protocol.Request{Model: "test-model"})
 	if err == nil {
@@ -398,8 +396,7 @@ func TestClientCallHonorsRetryAfterHeader(t *testing.T) {
 
 func TestClientCallRetriesTemporaryNetworkError(t *testing.T) {
 	client := NewClient("http://example.com", "test-key", 5*time.Second)
-	client.retryBaseDelay = time.Millisecond
-	client.maxRetryDelay = time.Millisecond
+	useFastRetries(client)
 	var attempts atomic.Int32
 	client.httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if attempts.Add(1) == 1 {

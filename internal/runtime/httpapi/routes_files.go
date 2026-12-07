@@ -30,7 +30,7 @@ const (
 	uploadFormField = "file"
 )
 
-func registerFileRoutes(mux *http.ServeMux, protected func(http.Handler) http.Handler, manager *config.Manager) {
+func registerFileRoutes(mux *http.ServeMux, protected func(http.Handler) http.Handler, manager *config.Manager, completion fileCompletionProvider) {
 	mux.Handle("GET /files/list", protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fsys, err := resolveFileRoot(r, manager)
 		if err != nil {
@@ -336,6 +336,12 @@ func registerFileRoutes(mux *http.ServeMux, protected func(http.Handler) http.Ha
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"items": results})
 	})))
+
+	// Editor completion. Registered HERE so it inherits the same gate as every other
+	// files route: a surface added later must not land on a weaker one by accident.
+	// The provider is passed through unchanged (nil disables the route, which is what
+	// an embedder without language servers wants).
+	registerFileCompletionRoute(mux, protected, manager, completion)
 }
 
 func resolveFileRoot(r *http.Request, manager *config.Manager) (workspacefs.FS, error) {

@@ -82,6 +82,13 @@ type Dependencies struct {
 	// simply does not meter, which is why a missing store degrades rather than
 	// refusing to start.
 	Metering *metering.Service
+	// FileCompletion optionally injects the editor's completion provider
+	// (POST /files/completion). When nil, one backed by the backend LSP client is
+	// created for this handler, shared by every request it serves — the pooled
+	// clients own language-server PROCESSES, so constructing one per request would
+	// spawn a server per keystroke. Injectable so tests can drive the route without
+	// a real gopls.
+	FileCompletion fileCompletionProvider
 }
 
 func NewHandler(
@@ -132,6 +139,12 @@ func NewHandlerWithDependencies(deps Dependencies) http.Handler {
 	serviceRuntime := deps.ServiceRuntime
 	usageService := deps.Usage
 	meteringService := deps.Metering
+	// One completion provider for the whole handler, because its client pool owns
+	// language-server processes (see Dependencies.FileCompletion).
+	fileCompletion := deps.FileCompletion
+	if fileCompletion == nil {
+		fileCompletion = newLSPCompletionProvider()
+	}
 	// Multi-tenant accounts (design §3.1). Created on demand so email+password
 	// sign-in works out of the box; like the watch registry, a failure to open the
 	// store must not take the whole API down, so it degrades to "sign-in disabled"
@@ -319,7 +332,7 @@ func NewHandlerWithDependencies(deps Dependencies) http.Handler {
 	// gets 401 there. It is left alone rather than wrapped, because the query-token
 	// path iframes depend on installs the principal after that check and an outer
 	// gate would 401 a legitimate iframe.
-	registerFileRoutes(mux, centerLocal, manager)
+	registerFileRoutes(mux, centerLocal, manager, fileCompletion)
 	registerSandboxRoutes(mux, manager, centerLocal)
 	registerTerminalRoutes(mux, centerLocal)
 	registerVoiceRoutes(mux, service, manager, centerLocal, func() string { return manager.Current().WebToken })

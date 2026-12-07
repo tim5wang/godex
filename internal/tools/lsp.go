@@ -71,10 +71,10 @@ type LSPCompletionItem struct {
 
 // LSPSymbol represents a document or workspace symbol.
 type LSPSymbol struct {
-	Name          string     `json:"name"`
-	Kind          int        `json:"kind"`
-	Detail        string     `json:"detail,omitempty"`
-	ContainerName string     `json:"containerName,omitempty"`
+	Name          string      `json:"name"`
+	Kind          int         `json:"kind"`
+	Detail        string      `json:"detail,omitempty"`
+	ContainerName string      `json:"containerName,omitempty"`
 	Location      LSPLocation `json:"location"`
 }
 
@@ -83,26 +83,26 @@ type LSPSymbol struct {
 // ---------------------------------------------------------------------------
 
 type lspServerConfig struct {
-	Language    string   // e.g. "go", "python", "rust", "typescript"
-	Command     string   // e.g. "gopls", "pyright-langserver", "rust-analyzer"
-	Args        []string // e.g. {"--stdio"} for pyright
-	Extensions  []string // file extensions that trigger this server
+	Language   string   // e.g. "go", "python", "rust", "typescript"
+	Command    string   // e.g. "gopls", "pyright-langserver", "rust-analyzer"
+	Args       []string // e.g. {"--stdio"} for pyright
+	Extensions []string // file extensions that trigger this server
 }
 
 // languageIDmaps file extensions to LSP language identifiers.
 var extensionToLanguageID = map[string]string{
-	".go":   "go",
-	".ts":   "typescript",
-	".tsx":  "typescriptreact",
-	".js":   "javascript",
-	".jsx":  "javascriptreact",
-	".mjs":  "javascript",
-	".cjs":  "javascript",
-	".mts":  "typescript",
-	".cts":  "typescript",
-	".py":   "python",
-	".pyi":  "python",
-	".rs":   "rust",
+	".go":  "go",
+	".ts":  "typescript",
+	".tsx": "typescriptreact",
+	".js":  "javascript",
+	".jsx": "javascriptreact",
+	".mjs": "javascript",
+	".cjs": "javascript",
+	".mts": "typescript",
+	".cts": "typescript",
+	".py":  "python",
+	".pyi": "python",
+	".rs":  "rust",
 }
 
 var lspConfigs = []lspServerConfig{
@@ -144,23 +144,23 @@ type openedDoc struct {
 }
 
 type lspServer struct {
-	config       lspServerConfig
-	workspace    string
-	cmd          *exec.Cmd
-	stdin        io.WriteCloser
-	stdout       *bufio.Scanner
-	stderr       io.ReadCloser
-	caps         map[string]interface{} // server capabilities from initialize response
-	mu           sync.Mutex
-	pending      map[int]chan lspRPCResult
-	nextID       int
-	closed       bool
-	termErr      error // non-nil once the server is known to be gone
-	initOnce     sync.Once
-	initErr      error
+	config    lspServerConfig
+	workspace string
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	stdout    *bufio.Scanner
+	stderr    io.ReadCloser
+	caps      map[string]interface{} // server capabilities from initialize response
+	mu        sync.Mutex
+	pending   map[int]chan lspRPCResult
+	nextID    int
+	closed    bool
+	termErr   error // non-nil once the server is known to be gone
+	initOnce  sync.Once
+	initErr   error
 
 	// Track opened documents so we can do didChange/didClose
-	openedDocs  map[string]*openedDoc // uri -> doc state
+	openedDocs map[string]*openedDoc // uri -> doc state
 
 	// Cached diagnostics from textDocument/publishDiagnostics notifications
 	cachedDiags map[string][]LSPDiagnostic // uri -> diagnostics
@@ -170,10 +170,10 @@ type lspServer struct {
 }
 
 type lspRPCRequest struct {
-	JSONRPC string      `json:"jsonrpc"`
-	ID      any         `json:"id"`
-	Method  string      `json:"method"`
-	Params  any         `json:"params,omitempty"`
+	JSONRPC string `json:"jsonrpc"`
+	ID      any    `json:"id"`
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
 }
 
 type lspRPCResponse struct {
@@ -212,6 +212,13 @@ type LSPClient struct {
 	servers   map[string]*lspServer
 	ready     map[string]bool
 	workspace string
+
+	// warmMu guards warming: the languages whose server is currently being
+	// started in the background by EnsureServer. Separate from mu on purpose —
+	// a caller asking "is a start already in flight?" must not contend with
+	// per-request traffic on mu.
+	warmMu  sync.Mutex
+	warming map[string]bool
 }
 
 // NewLSPClient creates a new LSP service for the given workspace.
@@ -282,12 +289,12 @@ func (c *LSPClient) StartServer(ctx context.Context, language string) error {
 	workspaceURI := pathToURI(c.workspace)
 
 	sv := &lspServer{
-		config:       *cfg,
-		workspace:    c.workspace,
-		pending:      make(map[int]chan lspRPCResult),
-		nextID:       1,
-		openedDocs:   make(map[string]*openedDoc),
-		cachedDiags:  make(map[string][]LSPDiagnostic),
+		config:         *cfg,
+		workspace:      c.workspace,
+		pending:        make(map[int]chan lspRPCResult),
+		nextID:         1,
+		openedDocs:     make(map[string]*openedDoc),
+		cachedDiags:    make(map[string][]LSPDiagnostic),
 		callTimeoutDur: 30 * time.Second,
 	}
 
@@ -377,6 +384,126 @@ func (c *LSPClient) CheckServers() map[string]bool {
 		result[cfg.Language] = err == nil
 	}
 	return result
+}
+
+// ---------------------------------------------------------------------------
+// Editor-buffer completion (unsaved content)
+// ---------------------------------------------------------------------------
+//
+// The agent-facing Completion above answers against the file ON DISK: ensureOpen
+// reads it. That is right for a tool call, and wrong for the Files editor, whose
+// buffer may hold unsaved text — completing against the old text is worse than
+// offering nothing, because it silently suggests symbols the user just deleted
+// and misses the ones they just typed.
+//
+// The entry point below therefore takes the caller's text and never touches the
+// disk. It is additive on purpose: Completion and ensureOpen keep their current
+// behaviour, so the lsp tool is unaffected.
+
+// DefaultCompletionLimit caps how many candidates one completion request returns.
+// Language servers routinely answer with thousands of items for a bare prefix
+// (gopls returns the whole prelude), which is useless in a popup and costs the
+// editor a large payload on every keystroke batch.
+const DefaultCompletionLimit = 100
+
+// LanguageForPath returns the LSP language key for a file path, or "" when no
+// configured language server handles that extension.
+func (c *LSPClient) LanguageForPath(path string) string {
+	return c.detectLanguageFromPath(path)
+}
+
+// ServerInstalled reports whether the configured binary for language is on PATH.
+func (c *LSPClient) ServerInstalled(language string) bool {
+	if language == "" {
+		return false
+	}
+	return c.CheckServers()[language]
+}
+
+// ServerReady reports whether a server for language finished initialize.
+func (c *LSPClient) ServerReady(language string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ready[language]
+}
+
+// EnsureServer starts the language server in the BACKGROUND, once.
+//
+// Why background, and why its own context: StartServer passes the context it is
+// given to exec.CommandContext, so that context's lifetime IS the process's
+// lifetime. A first completion request carries a short deadline (≈1.5 s, so an
+// unindexed workspace cannot block typing) — starting gopls on that context
+// would kill gopls the moment the request timed out, so it would never warm up
+// and every later request would fail the same way. context.Background() here
+// means the process lives until CloseAll, which is what a long-lived editor
+// wants.
+//
+// The trade-off: initialize itself is then unbounded, so a server that accepts
+// the process but never answers initialize leaves one goroutine behind. The
+// consequences are bounded — ready stays false, so callers report "not ready"
+// and the editor silently falls back to its local sources.
+func (c *LSPClient) EnsureServer(language string) error {
+	if language == "" {
+		return fmt.Errorf("no language server configured for this file type")
+	}
+	if c.ServerReady(language) {
+		return nil
+	}
+	known := false
+	for _, cfg := range lspConfigs {
+		if cfg.Language == language {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return fmt.Errorf("unsupported language: %s", language)
+	}
+
+	c.warmMu.Lock()
+	if c.warming == nil {
+		c.warming = make(map[string]bool)
+	}
+	if c.warming[language] {
+		// A start is already in flight; do not spawn a second server process.
+		c.warmMu.Unlock()
+		return nil
+	}
+	c.warming[language] = true
+	c.warmMu.Unlock()
+
+	go func() {
+		defer func() {
+			c.warmMu.Lock()
+			delete(c.warming, language)
+			c.warmMu.Unlock()
+		}()
+		_ = c.StartServer(context.Background(), language)
+	}()
+	return nil
+}
+
+// CompleteWithContent answers a completion request for `content`, the caller's
+// current buffer text, without reading the file from disk.
+//
+// Returns an error wrapping ErrLSPServerUnavailable when no server has finished
+// initializing yet; callers are expected to degrade quietly in that case rather
+// than surface an error to a user who is simply typing.
+func (c *LSPClient) CompleteWithContent(ctx context.Context, filePath, language, content string, line, character, limit int) ([]LSPCompletionItem, error) {
+	if language == "" {
+		language = c.detectLanguageFromPath(filePath)
+	}
+	if language == "" {
+		return nil, fmt.Errorf("%w: no language server for this file type", ErrLSPServerUnavailable)
+	}
+	c.mu.Lock()
+	sv := c.servers[language]
+	ready := c.ready[language]
+	c.mu.Unlock()
+	if !ready || sv == nil {
+		return nil, fmt.Errorf("%w: %s server is not ready yet", ErrLSPServerUnavailable, language)
+	}
+	return sv.completionWithContent(ctx, filePath, c.languageID(filePath), content, line, character, limit)
 }
 
 // ---------------------------------------------------------------------------
@@ -632,7 +759,51 @@ func (s *lspServer) completion(ctx context.Context, filePath string, line, chara
 	if err := s.ensureOpen(ctx, filePath); err != nil {
 		return nil, err
 	}
+	return s.requestCompletion(ctx, uri, line, character, 0, false)
+}
 
+// completionWithContent is completion() for a buffer that may not be on disk.
+//
+// It differs in exactly one way: the document text comes from the caller. The
+// file is still used for its URI (the language server keys documents by URI and
+// resolves imports relative to it), but its CONTENT is never read — so didOpen /
+// didChange carry what the editor actually shows.
+func (s *lspServer) completionWithContent(ctx context.Context, filePath, languageID, content string, line, character, limit int) ([]LSPCompletionItem, error) {
+	uri := pathToURI(filePath)
+	if err := s.syncContent(ctx, uri, languageID, content); err != nil {
+		return nil, err
+	}
+	return s.requestCompletion(ctx, uri, line, character, limit, true)
+}
+
+// syncContent brings the server's copy of `uri` in line with `content` using the
+// existing didOpen/didChange notifications, with the same "unchanged" short
+// circuit ensureOpen uses. It never reads the file.
+func (s *lspServer) syncContent(ctx context.Context, uri, languageID, content string) error {
+	s.mu.Lock()
+	doc, exists := s.openedDocs[uri]
+	if exists && doc.content == content {
+		s.mu.Unlock()
+		return nil
+	}
+	version := 1
+	if exists {
+		version = doc.version + 1
+	}
+	s.mu.Unlock()
+
+	if !exists {
+		return s.didOpen(ctx, uri, languageID, content)
+	}
+	return s.didChange(ctx, uri, content, version)
+}
+
+// requestCompletion sends textDocument/completion and parses the reply.
+//
+// limit > 0 caps the returned items; limit <= 0 keeps every item (the agent
+// tool's behaviour). tolerantDocumentation is set by the editor path only — see
+// parseCompletionItems.
+func (s *lspServer) requestCompletion(ctx context.Context, uri string, line, character, limit int, tolerantDocumentation bool) ([]LSPCompletionItem, error) {
 	params := map[string]interface{}{
 		"textDocument": map[string]string{"uri": uri},
 		"position":     map[string]int{"line": line, "character": character},
@@ -647,19 +818,105 @@ func (s *lspServer) completion(ctx context.Context, filePath string, line, chara
 		return nil, nil
 	}
 
+	if tolerantDocumentation {
+		return parseCompletionItemsTolerant(raw, limit)
+	}
+
 	var completionList struct {
 		IsIncomplete bool                `json:"isIncomplete"`
 		Items        []LSPCompletionItem `json:"items"`
 	}
 	if err := json.Unmarshal(raw, &completionList); err == nil && completionList.Items != nil {
-		return completionList.Items, nil
+		return capCompletionItems(completionList.Items, limit), nil
 	}
 
 	var items []LSPCompletionItem
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, fmt.Errorf("parse completion result: %w", err)
 	}
-	return items, nil
+	return capCompletionItems(items, limit), nil
+}
+
+// completionItemWire is LSPCompletionItem with `documentation` left undecoded.
+//
+// Why it exists: the spec allows CompletionItem.documentation to be EITHER a
+// string OR a MarkupContent object, and real servers use the object form. Decoding
+// it straight into LSPCompletionItem.Documentation (a string) fails the whole
+// unmarshal, so a single such item turns an otherwise good completion list into
+// an error — measured against gopls on this repo, which returns
+// {"kind":"markdown","value":"..."} for every item with docs. The editor path
+// decodes tolerantly; the agent tool keeps its existing strict behaviour so this
+// change cannot alter what the lsp tool reports (see the note on Completion).
+type completionItemWire struct {
+	Label         string          `json:"label"`
+	Detail        string          `json:"detail,omitempty"`
+	InsertText    string          `json:"insertText,omitempty"`
+	Documentation json.RawMessage `json:"documentation,omitempty"`
+	TextEdit      *struct {
+		NewText string `json:"newText"`
+	} `json:"textEdit,omitempty"`
+	InsertTextFormat int `json:"insertTextFormat,omitempty"`
+}
+
+// parseCompletionItemsTolerant accepts both CompletionList and plain
+// CompletionItem[], and both documented shapes of `documentation`.
+func parseCompletionItemsTolerant(raw json.RawMessage, limit int) ([]LSPCompletionItem, error) {
+	var list struct {
+		Items []completionItemWire `json:"items"`
+	}
+	items := []completionItemWire{} // non-nil on purpose: an empty CompletionList is a valid answer
+	if err := json.Unmarshal(raw, &list); err == nil && list.Items != nil {
+		items = list.Items
+	} else if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("parse completion result: %w", err)
+	}
+
+	out := make([]LSPCompletionItem, 0, len(items))
+	for _, item := range items {
+		if item.Label == "" {
+			continue
+		}
+		insert := item.InsertText
+		if insert == "" && item.TextEdit != nil {
+			insert = item.TextEdit.NewText
+		}
+		// A snippet's `$1`/`${1:name}` placeholders are meaningless without snippet
+		// support (the client advertises snippetSupport:false), so the text is kept
+		// verbatim and the editor inserts it literally. Dropping the item would lose
+		// a valid candidate; rewriting it would guess at the author's intent.
+		out = append(out, LSPCompletionItem{
+			Label:         item.Label,
+			Detail:        item.Detail,
+			InsertText:    insert,
+			Documentation: documentationText(item.Documentation),
+		})
+	}
+	return capCompletionItems(out, limit), nil
+}
+
+// documentationText flattens either documentation shape to plain text.
+func documentationText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return text
+	}
+	var markup struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &markup); err == nil {
+		return markup.Value
+	}
+	return ""
+}
+
+func capCompletionItems(items []LSPCompletionItem, limit int) []LSPCompletionItem {
+	if limit > 0 && len(items) > limit {
+		return items[:limit]
+	}
+	return items
 }
 
 func (s *lspServer) workspaceSymbol(ctx context.Context, query string) ([]LSPSymbol, error) {

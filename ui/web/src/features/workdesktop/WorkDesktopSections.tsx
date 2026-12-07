@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Button, Empty, Input, Select, Space, Spin, Tag, Timeline, Tooltip, Typography } from "antd";
+import { Button, Empty, Input, Segmented, Select, Space, Spin, Tag, Timeline, Tooltip, Typography } from "antd";
 import {
   ArrowRightOutlined,
   ClockCircleOutlined,
@@ -35,6 +35,7 @@ import { LinkSessionPicker } from "./LinkSessionPicker";
 import { OverviewPanel } from "./OverviewPanel";
 import { ResourceChips } from "./ResourceChips";
 import { TodoBoard } from "./TodoBoard";
+import { DELEGATION_STATUS_FILTERS, filterDelegationsByStatus, type DelegationStatusFilter } from "./delegationFilterModel";
 import { otherSide } from "./workDesktopView";
 import { useWorkDesktopStore, sectionForTarget } from "./workDesktopStore";
 import { useOpenWorkConversation, type WorkDesktopData } from "./useWorkDesktopData";
@@ -70,6 +71,9 @@ function SectionHead(props: { icon: ReactNode; title: string; hint?: ReactNode; 
 export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesktopData }) {
   const [showArchivedFacts, setShowArchivedFacts] = useState(false);
   const [factStatus, setFactStatus] = useState("all");
+  // Transient like the plan filter: which slice you last looked at is not a property
+  // of the delegated cards, so remounting the dock shows every delegation again.
+  const [delegationFilter, setDelegationFilter] = useState<DelegationStatusFilter>("all");
   const [focusedFact, setFocusedFact] = useState<{ contextId: string; id: string }>();
   // The architecture editor edits a whole DOCUMENT, so its open state lives here rather than
   // in the shared store: nothing else opens it, and a store-held modal would survive a stream
@@ -318,6 +322,9 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
   }
 
   function delegationBoard() {
+    // Filtered, never re-sorted: the delegations arrive newest-first from the API and
+    // a status filter must not shuffle that order.
+    const visibleDelegations = filterDelegationsByStatus(delegations, delegationFilter);
     return (
       <>
         <SectionHead
@@ -326,7 +333,30 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
           hint={<InfoHint title={tr("taskBoundary")} text={tr("delegationHint")} />}
           actions={<Button size="small" type="primary" icon={<PlusOutlined aria-hidden="true" />} disabled={readOnly} onClick={() => openEditor("delegate")}>{tr("delegate")}</Button>}
         />
-        {delegations.length ? delegations.map((delegation) => {
+        {/* The filter sits directly under the section head, above the list: the top of
+            the board is where the eye lands, and it is the only place it stays visible
+            while scrolling a long list. Hidden when there is nothing to filter, so an
+            empty board does not spend a row on a useless control. */}
+        {delegations.length > 0 ? (
+          <Segmented<DelegationStatusFilter>
+            className="wd-status-filter"
+            size="small"
+            block
+            aria-label={tr("delegationFilterLabel")}
+            value={delegationFilter}
+            onChange={setDelegationFilter}
+            options={DELEGATION_STATUS_FILTERS.map((value) => ({
+              value,
+              label: value === "all" ? tr("delegationFilterAll") : trLabel("cardStatus", value),
+            }))}
+          />
+        ) : null}
+        {/* Two distinct empty states. "No cards at all" is the existing message; a
+            filtered-out list gets its own text naming the filter as the cause, because
+            an identical message would read as "your cards are gone". */}
+        {delegations.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tr("noTasks")} /> : null}
+        {delegations.length > 0 && visibleDelegations.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tr("delegationFilterEmpty")} /> : null}
+        {visibleDelegations.map((delegation) => {
           const card = delegation.card ?? undefined;
           const executionSession = card?.executions?.at(-1)?.host?.session_id;
           // One row per delegated card, FOLDED by default. The body is the acceptance
@@ -353,7 +383,7 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
               data.reviewCardMutation.mutate({ cardId: card.id, version: card.version, action: "reject", reason: tr("reviewReject") });
             } : undefined}
           />;
-        }) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tr("noTasks")} />}
+        })}
       </>
     );
   }

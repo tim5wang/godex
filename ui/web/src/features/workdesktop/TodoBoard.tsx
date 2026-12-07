@@ -100,7 +100,7 @@ export function TodoBoard(props: {
       ) : null}
       {todos.length > 0 ? (
         <Segmented<TodoStatusFilter>
-          className="wd-todo-filter"
+          className="wd-status-filter"
           size="small"
           block
           aria-label={tr("todoFilterLabel")}

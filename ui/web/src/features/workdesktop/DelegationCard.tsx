@@ -48,9 +48,15 @@ export function DelegationCard(props: {
   onOpenExecution?: () => void;
   onExecute?: () => void;
   onReview?: (action: "complete" | "reject") => void;
+  /**
+   * Initial fold state, closed by default. Only ever set by tests: the expanded
+   * body cannot be reached without a click otherwise, and the runtime has no DOM
+   * in the unit-test environment.
+   */
+  defaultOpen?: boolean;
 }) {
-  const { delegation, card, readOnly, statusColor, executionSession, tr, trLabel, onOpenExecution, onExecute, onReview } = props;
-  const [open, setOpen] = useState(false);
+  const { delegation, card, readOnly, statusColor, executionSession, tr, trLabel, onOpenExecution, onExecute, onReview, defaultOpen = false } = props;
+  const [open, setOpen] = useState(defaultOpen);
   // The label describes what the NEXT click does, matching the other boards.
   const toggleLabel = open ? tr("collapse") : tr("expand");
   // Card status is shown as a tag in `extra` so the state is readable while

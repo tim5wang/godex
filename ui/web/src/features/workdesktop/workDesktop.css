@@ -125,7 +125,31 @@
 .wd-resource-text strong { font-size: 13px; overflow-wrap: anywhere; }
 .wd-relation { border-top: 1px solid var(--godex-border); padding: 14px 0 0; margin-top: 14px; }
 .wd-relation .ant-btn-link { padding: 6px 0; height: auto; white-space: normal; text-align: left; }
-.wd-task { display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--godex-border); border-radius: 8px; background: var(--godex-panel); }
+.wd-task {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  /* The antd card head (12px) and body (12px, size="small") already carry their own
+     inset. The extra 16px of root padding this rule used to add was pure duplication:
+     it made every folded row 32px taller than its own content and pushed the title in
+     from the card edge. Padding now lives in exactly one place — the antd head/body —
+     so a folded row is just the head, and an expanded one keeps antd's comfortable
+     12px inset inside the package. */
+  padding: 0;
+  border: 1px solid var(--godex-border);
+  border-radius: 8px;
+  background: var(--godex-panel);
+}
+/* antd's Card renders `div.ant-card-body` UNCONDITIONALLY (Card.js builds it even when
+   `children` is null), so a folded DelegationCard — whose children really are null —
+   still got a full body box: one empty padded row plus the head's bottom border above
+   it. That pair is exactly the "line with a mystery blank row" the user reported.
+   Selecting on data-expanded (set by DelegationCard, forwarded to the root div by
+   antd's ...rest) removes the box instead of masking it: no negative margin, no height
+   clamp, so nothing is faked and the expanded body is untouched. The head's bottom
+   border only exists to separate it from that body, so it goes with it. */
+.wd-task[data-expanded="false"] > .ant-card-body { display: none; }
+.wd-task[data-expanded="false"] > .ant-card-head { border-bottom: 0; margin-bottom: 0; }
 .wd-topic-select .ant-select { width: 300px; max-width: 100%; }
 .wd-task .ant-card-head-title { white-space: normal; overflow-wrap: anywhere; }
 /* A delegated card is folded by default (see DelegationCard): a lead-agent card
@@ -330,11 +354,49 @@
 .wd-todo-delete { margin-left: auto; opacity: 0.5; }
 .wd-todo-delete:hover { opacity: 1; }
 .wd-todo-add { width: 100%; }
-/* The status filter spans the dock width. Five short labels (2-3 glyphs each)
-   still fit on one line at dock width, so the bar stays a single row; the label
-   padding is trimmed to buy the margin. */
-.wd-todo-filter { width: 100%; font-size: 12px; }
-.wd-todo-filter .ant-segmented-item-label { padding: 0 4px; }
+/* Shared by the plan filter (TodoBoard) and the delegation filter
+   (WorkDesktopSections): one implementation, so the two status filters in this
+   dock cannot drift apart in colour or height.
+
+   Contrast is set EXPLICITLY here because antd's defaults put the selected pill at
+   background colorBgElevated (#f8f8f8) on a track of colorBgLayout (#f6f8fa) —
+   1.00:1, i.e. the pill was invisible and only the label text differed. (The label
+   was never the problem: #172026 on #f8f8f8 is 15.56:1. The user's "foreground and
+   background too close" is about the pill, not the text.) Measured WCAG ratios for
+   the values below, relative-luminance formula, light track #f6f8fa / dark #101518:
+     - selected label #ffffff on accent #0f766e ................ 5.47:1 both (needs 4.5)
+     - selected pill #0f766e vs track ............... 5.14:1 light / 3.36:1 dark (needs 3)
+     - unselected label --godex-text on track ...... 15.52:1 light / 15.68:1 dark
+   Both modes clear the 4.5:1 text floor and the 3:1 non-text floor.
+
+   The track is --godex-bg, NOT --godex-panel-muted: muted (#1e272c) is only 2.78:1
+   against the accent in dark mode — under the non-text floor — so the pill would
+   blend back into the track in exactly the way this rule exists to prevent. */
+.wd-status-filter {
+  width: 100%;
+  font-size: 12px;
+  padding: 2px;
+  background: var(--godex-bg);
+  /* Unselected labels: antd's itemColor is colorTextLabel (#64747d), which lands at
+     4.46:1 on a #f3f6f7 track — under the floor. --godex-text is the token that is
+     guaranteed readable on the track in both themes. */
+  color: var(--godex-text);
+  border: 1px solid var(--godex-border);
+}
+/* The selected slot is painted by TWO different elements: immediately after mount
+   .ant-segmented-thumb is absent and the pill is .ant-segmented-item-selected, but
+   while the thumb animates rc-segmented DROPS -item-selected (index.js: `... &&
+   !thumbShow`). Styling only one of them made the accent blink away mid-switch, so
+   both are set here. */
+.wd-status-filter .ant-segmented-thumb,
+.wd-status-filter .ant-segmented-item-selected {
+  background: var(--godex-accent);
+  color: #fff;
+  box-shadow: none;
+}
+/* Five short labels (2-3 glyphs each) still fit on one line at dock width, so the bar
+   stays a single row; the label padding is trimmed to buy the margin. */
+.wd-status-filter .ant-segmented-item-label { padding: 0 4px; }
 
 @media (max-width: 760px) {
   .wd-chip-title { max-width: 120px; }

@@ -4,6 +4,7 @@ import { NodeCollapseOutlined, NodeExpandOutlined } from "@ant-design/icons";
 import { usePrefersDark } from "../../hooks/usePrefersDark";
 import { detectLanguage, loadLanguageSupport, EDITOR_LANGUAGES, languageLabel, type EditorLanguageId } from "./editorLanguage";
 import { indentationFolding } from "./indentationFolding";
+import { lspCompletion } from "./lspCompletion";
 
 interface CodeEditorProps {
   content: string;
@@ -11,6 +12,16 @@ interface CodeEditorProps {
   readOnly?: boolean;
   onSave?: (content: string) => void;
   onChange?: (content: string) => void;
+  /** Workspace root forwarded as the completion request's `root`. Optional on
+   *  purpose: a caller that cannot supply a root simply gets local completion
+   *  only, which is the same behaviour as before this prop existed. */
+  root?: string;
+  /** Web token for the completion route. `null` means "this deployment has no
+   *  token" (the route fails open for the local operator), so only an OMITTED prop
+   *  disables LSP completion. */
+  token?: string | null;
+  /** Relay target, so the request goes through the center proxy to that node. */
+  relayNode?: string;
 }
 
 export default function CodeEditor({
@@ -19,6 +30,9 @@ export default function CodeEditor({
   readOnly = false,
   onSave,
   onChange,
+  root,
+  token,
+  relayNode,
 }: CodeEditorProps) {
   const editorRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<any>(null);
@@ -114,6 +128,19 @@ export default function CodeEditor({
         extensions.push(indentationFolding);
       }
 
+      // Language-server completion (card B). Appended AFTER the language support,
+      // which already carries `localCompletion(...)`: provider order is extension
+      // order, so this source stays additive and the local ones remain the fallback.
+      //
+      // Gated on the PROPS being supplied, not on a non-empty token: `null` means a
+      // deployment without a web token, where the route deliberately fails open for the
+      // local operator. Disabling completion there would remove the feature from exactly
+      // the loopback setup it is most used in. A caller that passes neither (the
+      // read-only viewers) keeps its local sources and sends nothing.
+      if (token !== undefined && targetFile) {
+        extensions.push(lspCompletion({ root, path: targetFile, token, relayNode }));
+      }
+
       // Save shortcut. Reads from the ref so it always calls the current handler.
       extensions.push(
         keymap.of([
@@ -170,7 +197,7 @@ export default function CodeEditor({
         setLoading(false);
       }
     }
-  }, [filePath, readOnly, prefersDark, language]); // Callback changes never rebuild the editor
+  }, [filePath, readOnly, prefersDark, language, root, token, relayNode]); // Callback changes never rebuild the editor
 
   useEffect(() => {
     setupEditor();

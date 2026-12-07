@@ -712,6 +712,8 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
                 readOnly={isLargeFile}
                 onSave={handleSave}
                 onChange={handleEditorChange}
+                root={workspaceRoot}
+                token={token}
               />
             )
           ) : (

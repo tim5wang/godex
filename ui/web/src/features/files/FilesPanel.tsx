@@ -1027,6 +1027,9 @@ function FilePreview(props: {
             filePath={props.selectedPath ?? "(no file)"}
             readOnly={false}
             onChange={props.onContentChange}
+            root={props.cwd}
+            token={props.token ?? null}
+            relayNode={props.relayNode}
           />
         )}
       </div>

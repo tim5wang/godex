@@ -1,0 +1,152 @@
+/*
+ * highlight.js token colours for fenced code blocks in chat markdown.
+ *
+ * Imported by MarkdownRenderer.tsx, so this stylesheet ships inside the lazy
+ * markdown chunk — never in first-paint CSS and never preloaded.
+ *
+ * The palette mirrors the CodeMirror themes used elsewhere in the app
+ * (components/CodeViewer.tsx and features/files/CodeEditor.tsx): the default
+ * @codemirror/language highlight style in light mode, oneDark in dark mode, so
+ * the same snippet does not change colours between the Files editor and the
+ * chat feed.
+ *
+ * Selectors cover only the token classes the registered grammars actually emit
+ * (census over 12 languages); everything else inherits --godex-text. Only
+ * colours are set — background, border and padding stay with
+ * .markdown-body pre in stylesChatContentDetails.css, so a highlighted block
+ * sits on exactly the same surface as before.
+ */
+
+.hljs {
+  color: var(--godex-text);
+}
+
+/* Light mode: @codemirror/language defaultHighlightStyle */
+.hljs-comment,
+.hljs-quote {
+  color: #940;
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal {
+  color: #708;
+}
+
+.hljs-string,
+.hljs-subst {
+  color: #a11;
+}
+
+.hljs-number,
+.hljs-type,
+.hljs-built_in,
+.hljs-symbol,
+.hljs-bullet {
+  color: #085;
+}
+
+.hljs-title {
+  color: #256;
+}
+
+.hljs-title.class_ {
+  color: #167;
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-selector-class,
+.hljs-selector-pseudo {
+  color: #00c;
+}
+
+.hljs-meta {
+  color: #404740;
+}
+
+.hljs-regexp {
+  color: #e40;
+}
+
+.hljs-link,
+.hljs-section,
+.hljs-tag {
+  color: #00f;
+}
+
+.hljs-link {
+  text-decoration: underline;
+}
+
+.hljs-invalid {
+  color: #f00;
+}
+
+.hljs-strong {
+  font-weight: bold;
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+@media (prefers-color-scheme: dark) {
+  /* Dark mode: oneDark, matching CodeEditor.tsx / CodeViewer.tsx */
+  .hljs-comment,
+  .hljs-quote {
+    color: #7d8799;
+  }
+
+  .hljs-keyword,
+  .hljs-selector-tag,
+  .hljs-literal {
+    color: #c678dd;
+  }
+
+  .hljs-string,
+  .hljs-subst {
+    color: #98c379;
+  }
+
+  .hljs-number,
+  .hljs-type,
+  .hljs-built_in,
+  .hljs-symbol,
+  .hljs-bullet {
+    color: #e5c07b;
+  }
+
+  .hljs-title {
+    color: #61afef;
+  }
+
+  .hljs-title.class_ {
+    color: #e5c07b;
+  }
+
+  .hljs-attr,
+  .hljs-attribute,
+  .hljs-variable,
+  .hljs-selector-class,
+  .hljs-selector-pseudo {
+    color: #e06c75;
+  }
+
+  .hljs-meta {
+    color: #7d8799;
+  }
+
+  .hljs-regexp,
+  .hljs-link,
+  .hljs-section,
+  .hljs-tag {
+    color: #56b6c2;
+  }
+
+  .hljs-invalid {
+    color: #ffffff;
+  }
+}

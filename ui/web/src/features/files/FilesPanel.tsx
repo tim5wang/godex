@@ -18,6 +18,20 @@ import { useI18n } from "../../i18n";
 import { mkdirFile, readFile, writeFile, deleteFile, renameFile, searchFiles, type FileSearchResult } from "../../lib/api";
 import { NewEntryModal, type NewEntryRequest } from "./NewEntryModal";
 import { isCreatedFile, type NewEntryKind } from "./newEntry";
+import { FileTabStrip } from "./FileTabStrip";
+import {
+  activeTab,
+  applyDiskContent,
+  closeAllTabs,
+  closeTab,
+  findTab,
+  markTabSaved,
+  openTab,
+  renameTab,
+  restoreTabs,
+  setTabContent,
+  type TabsState,
+} from "./fileTabs";
 
 // P2 / T6 (SPEC §4.3): the files panel is now mountable in two
 // surfaces:
@@ -65,6 +79,11 @@ export type FilesPanelProps = {
   focusPath?: string | null;
 };
 
+/** How the preview pane renders the active tab.
+ *  "diff" is the UNSAVED-edits comparison and "git" the real Git diff: they stay
+ *  separate modes so an unsaved buffer can never be read as repository history. */
+export type PreviewViewMode = "source" | "render" | "diff" | "git";
+
 export function FilesPanel(props: FilesPanelProps) {
   const { mode } = props;
   if (mode === "page") {
@@ -88,7 +107,6 @@ function FilesPanelDock(props: FilesPanelProps) {
 function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
   const restored = useRef(readFilesView(props.viewKey)).current;
   const initialPath = props.focusPath || props.selectedPath || restored.selectedPath;
-  const restoredDraft = useRef(initialPath === restored.selectedPath ? { path: initialPath, content: restored.draft } : null);
   const { t } = useI18n();
   const token = useSettingsStore((state) => state.token);
   const relayNode = props.relayNode;
@@ -106,13 +124,46 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
   const [searchResults, setSearchResults] = useState<FileSearchResult[] | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [selectedPath, setSelectedPath] = useState<string | undefined>(initialPath);
-  const [previewContent, setPreviewContent] = useState("");
+  // Multi-file tabs, same module the /files page uses. Each tab owns its buffer, so
+  // switching files in the dock no longer has to discard (or prompt about) edits.
+  const [tabs, setTabs] = useState<TabsState>(() =>
+    restoreTabs(
+      restored.tabs ?? (initialPath ? [{ path: initialPath, draft: restored.draft }] : undefined),
+      restored.activePath ?? initialPath ?? null,
+    ),
+  );
+  // Mirrors the tab state for effects that must read the CURRENT tabs without
+  // listing `tabs` as a dependency (that would re-run the reader on every keystroke).
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  // Derived from the tab strip. The preview machinery below is unchanged: it keeps
+  // operating on "the active tab", exposed through the same three values it always used.
+  const currentTab = activeTab(tabs);
+  const selectedPath = tabs.activePath ?? undefined;
+  const previewContent = currentTab?.original ?? "";
+  const editedContent = currentTab?.dirty ? currentTab.content : null;
+  const setSelectedPath = (path: string | undefined) => {
+    if (!path) {
+      // "Nothing selected" now means "close the active tab".
+      setTabs((prev) => (prev.activePath ? closeTab(prev, prev.activePath) : prev));
+      return;
+    }
+    setTabs((prev) => openTab(prev, path));
+  };
+  const setEditedContent = (content: string | null) => {
+    const path = tabsRef.current.activePath;
+    if (!path) return;
+    if (content === null) {
+      // Dropping the draft puts the buffer back to the on-disk text.
+      setTabs((prev) => markTabSaved(prev, path, findTab(prev, path)?.original ?? ""));
+      return;
+    }
+    setTabs((prev) => setTabContent(prev, path, content));
+  };
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [treeWidth, setTreeWidth] = useState(() => Math.max(180, Math.round((layoutWidth ?? 320) * 0.28)));
-  const [editedContent, setEditedContent] = useState<string | null>(restoredDraft.current?.content ?? null);
   const [saving, setSaving] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [previewReloadKey, setPreviewReloadKey] = useState(0);
@@ -130,7 +181,10 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
   const [sidebarView, setSidebarView] = useState<"files" | "changes">(restored.sidebarView ?? "files");
   const [gitBase, setGitBase] = useState<GitDiffBase>(restored.gitBase ?? "head");
   useRememberFilesView(props.viewKey, {
-    selectedPath, draft: editedContent ?? undefined, sidebarView, gitBase,
+    selectedPath,
+    tabs: tabs.tabs.map((tab) => ({ path: tab.path, draft: tab.dirty ? tab.content : undefined, view: "source" as const })),
+    activePath: tabs.activePath ?? undefined,
+    sidebarView, gitBase,
   });
   const uploadRef = useRef<HTMLInputElement | null>(null);
   const resizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -155,6 +209,15 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
   const selectedChangeKind = selectedPath ? changedPaths.get(selectedPath) : undefined;
   // A deleted file cannot be read; the diff is the only thing left to show.
   const selectedIsDeleted = selectedChangeKind === "deleted";
+
+  // View mode is owned HERE, not by FilePreview: its toggle now lives in the toolbar row
+  // next to the (narrowed) search box, so both the toolbar and the pane need it.
+  // Markdown still opens rendered, everything else as source.
+  const [viewMode, setViewMode] = useState<PreviewViewMode>("source");
+  const isActiveMarkdown = isMarkdownPath(selectedPath);
+  useEffect(() => {
+    setViewMode(selectedIsDeleted ? "git" : isActiveMarkdown ? "render" : "source");
+  }, [selectedPath, selectedIsDeleted, isActiveMarkdown]);
 
   // Half-controlled selection: external focusPath (e.g. “open in Files” from a
   // Changes card) drives the internal selectedPath when it changes.
@@ -189,34 +252,36 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
 
   useEffect(() => {
     if (!selectedPath) {
-      setPreviewContent("");
       setPreviewError("");
-      setEditedContent(null);
+      setPreviewLoading(false);
       return;
     }
     // A file git reports as deleted no longer exists on disk, so reading it
     // would only produce a 404. Its diff is the content left to show.
     if (selectedIsDeleted) {
       setPreviewLoading(false);
-      setPreviewContent("");
       setPreviewError("");
-      setEditedContent(null);
+      return;
+    }
+    // Each tab carries its own buffer: only fetch while the ACTIVE tab still has
+    // nothing from disk, so switching back to an open file is instant and cannot
+    // clobber an unsaved draft.
+    const target = findTab(tabsRef.current, selectedPath);
+    if (target?.loaded) {
+      setPreviewLoading(false);
+      setPreviewError("");
       return;
     }
     let cancelled = false;
     setPreviewLoading(true);
     setPreviewError("");
-    if (restoredDraft.current?.path !== selectedPath) restoredDraft.current = null;
-    setEditedContent(restoredDraft.current?.content ?? null);
     readFile(token || null, selectedPath, cwd, relayNode)
       .then((result) => {
         if (cancelled) return;
-        setPreviewContent(result.content);
-        restoredDraft.current = null;
+        setTabs((prev) => applyDiskContent(prev, selectedPath, result.content));
       })
       .catch((error) => {
         if (cancelled) return;
-        setPreviewContent("");
         setPreviewError(error instanceof Error ? error.message : "Failed to read file");
       })
       .finally(() => {
@@ -312,9 +377,7 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
     setSaving(true);
     try {
       await writeFile(token || null, selectedPath, editedContent, cwd, relayNode);
-      restoredDraft.current = null;
-      setPreviewContent(editedContent);
-      setEditedContent(null);
+      setTabs((prev) => markTabSaved(prev, selectedPath, editedContent));
       message.success(t("files.saved") || "Saved");
       // The file's Git state just changed on disk, so the change list and any
       // open diff would otherwise keep showing the pre-save tree.
@@ -326,28 +389,37 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
     }
   };
 
-  /**
-   * Ask before a file switch throws away unsaved edits.
-   *
-   * The dock previously passed `async () => "discard"`, so picking another file
-   * in the tree silently dropped the buffer. Returns true when the caller may
-   * proceed, false when the user cancelled.
-   */
-  const confirmDiscardIfDirty = async (): Promise<boolean> => {
-    if (editedContent === null || editedContent === previewContent) return true;
-    return new Promise((resolve) => {
-      Modal.warning({
-        title: t("files.unsavedSwitchTitle") || "Unsaved changes",
-        content: t("files.unsavedSwitchBody", { path: selectedPath ?? "" }) ||
-          `"${selectedPath}" has unsaved changes. Switching will discard them.`,
-        okText: t("files.switchDiscard") || "Discard and switch",
-        okButtonProps: { danger: true },
-        cancelText: t("files.cancel") || "Cancel",
-        onOk: () => resolve(true),
-        onCancel: () => resolve(false),
-        // Covers the X button and Esc, which fire neither onOk nor onCancel.
-        afterClose: () => resolve(false),
-      });
+  /** Closing a DIRTY tab is where edits are actually lost, so that is what confirms.
+   *  Switching tabs never prompts: each tab keeps its own buffer. */
+  const handleCloseTab = (path: string) => {
+    const target = findTab(tabs, path);
+    if (!target?.dirty) {
+      setTabs((prev) => closeTab(prev, path));
+      return;
+    }
+    Modal.confirm({
+      title: t("files.unsavedSwitchTitle") || "Unsaved changes",
+      content: t("files.closeTabConfirm", { path }) || `"${path}" has unsaved changes. Close it and discard them?`,
+      okText: t("files.closeTab") || "Close",
+      okType: "danger",
+      cancelText: t("files.cancel") || "Cancel",
+      onOk: () => setTabs((prev) => closeTab(prev, path)),
+    });
+  };
+
+  const handleCloseAllTabs = () => {
+    const dirty = tabs.tabs.filter((tab) => tab.dirty).length;
+    if (dirty === 0) {
+      setTabs(closeAllTabs());
+      return;
+    }
+    Modal.confirm({
+      title: t("files.unsavedSwitchTitle") || "Unsaved changes",
+      content: t("files.closeAllConfirm", { count: dirty }) || `${dirty} tab(s) have unsaved changes. Close all and discard their edits?`,
+      okText: t("files.closeAllTabs") || "Close all",
+      okType: "danger",
+      cancelText: t("files.cancel") || "Cancel",
+      onOk: () => setTabs(closeAllTabs()),
     });
   };
 
@@ -361,7 +433,8 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
       onOk: async () => {
         try {
           await deleteFile(token || null, path, cwd, relayNode);
-          if (selectedPath === path) { setSelectedPath(undefined); setPreviewContent(""); setEditedContent(null); }
+          // Close the tab: a deleted file's buffer cannot be saved anywhere.
+          setTabs((prev) => closeTab(prev, path));
           setRefreshKey((k) => k + 1);
         } catch (e: any) {
           message.error(e?.message || "Delete failed");
@@ -474,7 +547,10 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
           onClick={() => setTreeCollapsed((v) => !v)}
           data-testid={treeCollapsed ? "files-panel-tree-expand" : "files-panel-tree-collapse"}
         />
-        <Space.Compact style={{ flex: "1 1 200px", minWidth: 0 }}>
+        {/* Search is deliberately narrow: it shares this row with the preview actions
+            (render / source / attach), which are used far more often than search in a
+            dock panel. A wide search box used to push them onto a second line. */}
+        <Space.Compact style={{ flex: "0 1 auto", minWidth: 0, maxWidth: 200 }}>
           <Select
             size="small"
             value={searchMode}
@@ -483,7 +559,7 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
               { value: "name", label: "Name" },
               { value: "content", label: "Content" },
             ]}
-            style={{ width: 100 }}
+            style={{ width: 84 }}
           />
           <Input
             allowClear
@@ -491,8 +567,49 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
             placeholder={t("files.searchPlaceholder") || "Search files"}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            style={{ minWidth: 80 }}
+            data-testid="files-panel-search"
           />
         </Space.Compact>
+        {/* Preview actions live here rather than in the preview header: that header only
+            has room for the path, so the toggles wrapped and cost a whole line. */}
+        {selectedPath ? (
+          <>
+            {isActiveMarkdown || viewMode === "git" || viewMode === "diff" ? (
+              <Segmented
+                size="small"
+                value={viewMode}
+                onChange={(value) => setViewMode(value as PreviewViewMode)}
+                options={[
+                  ...(isActiveMarkdown
+                    ? [
+                        { value: "source", label: t("files.viewSource") || "Source" },
+                        { value: "render", label: t("files.viewRender") || "Render" },
+                      ]
+                    : []),
+                  ...(selectedChangeKind
+                    ? [{ value: "git", label: t("files.viewGitDiff") || "Git diff" }]
+                    : []),
+                  ...(hasUnsavedChanges
+                    ? [{ value: "diff", label: t("files.unsavedDiff") || "Unsaved" }]
+                    : []),
+                ]}
+                data-testid="files-panel-preview-mode"
+              />
+            ) : null}
+            {props.onAttachFile ? (
+              <Button
+                size="small"
+                icon={<UploadOutlined />}
+                disabled={previewLoading || !!previewError}
+                onClick={attachSelected}
+                title={t("files.attachToChat") || "Attach"}
+                aria-label={t("files.attachToChat") || "Attach"}
+                data-testid="files-panel-attach-selected"
+              />
+            ) : null}
+          </>
+        ) : null}
         <Button
           size="small"
           type="text"
@@ -503,43 +620,49 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
           data-testid="files-panel-refresh"
         />
       </div>
+      {/* Open file tabs, same strip component the /files page uses. "Close all" is in
+          the tab context menu: a permanent button here would eat the width the file
+          names need in a narrow dock. */}
+      <FileTabStrip
+        state={tabs}
+        stripTestId="files-panel-tabs"
+        tabTestIdPrefix="files-dock-tab"
+        onSelect={(path) => setTabs((prev) => openTab(prev, path))}
+        onClose={handleCloseTab}
+        onCloseAll={handleCloseAllTabs}
+        labels={{
+          close: t("files.closeTab") || "Close",
+          closeAll: t("files.closeAllTabs") || "Close all",
+        }}
+      />
       <div style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
         {treeCollapsed ? (
-          <div style={{ display: "grid", gridTemplateColumns: "40px minmax(0, 1fr)", height: "100%", minHeight: 0, minWidth: 0 }}>
-            <div
-              data-testid="files-panel-tree-collapsed"
-              style={{ borderRight: "1px solid var(--border)", padding: 6, display: "flex", justifyContent: "center" }}
-            >
-              <Button
-                type="text"
-                size="small"
-                icon={<MenuUnfoldOutlined />}
-                aria-label="Expand file tree"
-                title="Expand file tree"
-                onClick={() => setTreeCollapsed(false)}
-              />
-            </div>
-            <FilePreview
-              selectedPath={selectedPath}
-              previewContent={previewContent}
-              editedContent={editedContent}
-              previewLoading={previewLoading}
-              previewError={previewError}
-              onAttachFile={props.onAttachFile ? attachSelected : undefined}
-              hasUnsavedChanges={hasUnsavedChanges}
-              onSave={handleSave}
-              saving={saving}
-              onContentChange={setEditedContent}
-              token={token}
-              cwd={cwd}
-              relayNode={relayNode}
-              gitChangeKind={selectedChangeKind}
-              gitBase={gitBase}
-              onGitBaseChange={setGitBase}
-              refreshKey={refreshKey}
-              t={t}
-            />
-          </div>
+          /* No collapsed rail. It reserved a full-height 40px column that held ONE button
+             at the top, so every line of code started 40px to the right of an empty
+             strip (reported as "a blank column left of the line numbers"). The toolbar
+             above already toggles the tree — when collapsed its button switches to
+             `files-panel-tree-expand` — so the rail duplicated an existing control and
+             only cost width. */
+          <FilePreview
+            selectedPath={selectedPath}
+            previewContent={previewContent}
+            editedContent={editedContent}
+            previewLoading={previewLoading}
+            previewError={previewError}
+            onAttachFile={props.onAttachFile ? attachSelected : undefined}
+            hasUnsavedChanges={hasUnsavedChanges}
+            onSave={handleSave}
+            saving={saving}
+            onContentChange={setEditedContent}
+            token={token}
+            cwd={cwd}
+            relayNode={relayNode}
+            gitBase={gitBase}
+            onGitBaseChange={setGitBase}
+            viewMode={viewMode}
+            refreshKey={refreshKey}
+            t={t}
+          />
         ) : (
           <div
             data-testid="files-panel-workbench"
@@ -576,10 +699,9 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
                     refreshKey={refreshKey}
                     selectedPath={selectedPath}
                     onSelectPath={async (path) => {
-                      // Same protection as the tree: a switch must not silently
-                      // drop the edited buffer.
-                      if (!(await confirmDiscardIfDirty())) return;
-                      setEditedContent(null);
+                      // Tabs keep every buffer, so switching cannot lose edits — no prompt.
+                      // The confirm moved to closing a DIRTY tab, which is where edits are
+                      // actually lost (handleCloseTab).
                       setSelectedPath(path);
                       props.onSelect?.(path);
                     }}
@@ -598,16 +720,14 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
                     focusPath={selectedPath ?? null}
                     revealPath={revealPath}
                     onSelectFile={(path) => {
-                      // No prompt here: FileTree already asked through
-                      // onUnsavedPrompt just above, and prompting again would
-                      // show the dialog twice for one switch.
-                      setEditedContent(null);
+                      // Tabs keep every buffer: opening another file parks the edit in its
+                      // own tab, so this must not prompt (and must not clear the buffer).
                       setSelectedPath(path);
                       props.onSelect?.(path);
                       // Clear search when selecting from results.
                       if (searchResults) { setSearch(""); setSearchResults(null); }
                     }}
-                    onUnsavedPrompt={async () => ((await confirmDiscardIfDirty()) ? ("discard" as const) : ("cancel" as const))}
+                    onUnsavedPrompt={async () => "discard" as const}
                     onSelectDir={setSelectedDir}
                     onNewFile={handleNewFile}
                     onNewFolder={handleNewFolder}
@@ -666,9 +786,9 @@ function FilesPanelDockWorkspace(props: FilesPanelProps & { viewKey: string }) {
               token={token}
               cwd={cwd}
               relayNode={relayNode}
-              gitChangeKind={selectedChangeKind}
               gitBase={gitBase}
               onGitBaseChange={setGitBase}
+              viewMode={viewMode}
               refreshKey={refreshKey}
               t={t}
             />
@@ -713,25 +833,16 @@ function FilePreview(props: {
   token?: string | null;
   cwd?: string;
   relayNode?: string;
-  /** Git status of the selected path, when it has one. */
-  gitChangeKind?: string;
   gitBase: GitDiffBase;
   onGitBaseChange: (base: GitDiffBase) => void;
   refreshKey: number;
   t: (key: string, vars?: Record<string, string | number>) => string;
+  /** View mode is owned by the panel, not this component: its toggle now lives in the
+   *  toolbar row next to the search box, so the pane only reads it. */
+  viewMode: PreviewViewMode;
 }) {
   const isMarkdown = isMarkdownPath(props.selectedPath);
-  // "diff" is the UNSAVED-edits comparison; "git" is the real Git diff. They
-  // are separate modes on purpose and each states its baseline, so an unsaved
-  // buffer can never be read as repository history.
-  const [viewMode, setViewMode] = useState<"source" | "render" | "diff" | "git">("source");
-  const isDeleted = props.gitChangeKind === "deleted";
-  const hasGitChange = !!props.gitChangeKind;
-
-  // Opening a deleted file has nothing to source-render: jump to its diff.
-  useEffect(() => {
-    setViewMode(isDeleted ? "git" : "source");
-  }, [props.selectedPath, isDeleted]);
+  const viewMode = props.viewMode;
   // Rewrite relative image srcs to the preview static route so workspace
   // images render with auth (img tags cannot attach an Authorization header,
   // so the token is passed as a query param). Relay sessions route through
@@ -781,60 +892,17 @@ function FilePreview(props: {
         <Typography.Text data-testid="files-panel-preview-path" type="secondary" ellipsis>
           {props.selectedPath ?? (props.t("files.noFileSelected") || "Select a file")}
         </Typography.Text>
-        <Space size={4}>
-          {isMarkdown ? (
-            <Segmented
-              size="small"
-              value={viewMode}
-              onChange={(value) => setViewMode(value as "source" | "render" | "diff" | "git")}
-              options={[
-                { value: "source", label: props.t("files.viewSource") || "Source" },
-                { value: "render", label: props.t("files.viewRender") || "Render" },
-                ...(hasGitChange ? [{ value: "git", label: props.t("files.viewGitDiff") || "Git diff" }] : []),
-                ...(props.hasUnsavedChanges
-                  ? [{ value: "diff", label: props.t("files.unsavedDiff") || "Unsaved" }]
-                  : []),
-              ]}
-              data-testid="files-panel-preview-mode"
-            />
-          ) : hasGitChange || props.hasUnsavedChanges || isDeleted ? (
-            <Segmented
-              size="small"
-              value={viewMode}
-              onChange={(value) => setViewMode(value as "source" | "render" | "diff" | "git")}
-              options={[
-                ...(isDeleted ? [] : [{ value: "source", label: props.t("files.viewSource") || "Source" }]),
-                ...(hasGitChange ? [{ value: "git", label: props.t("files.viewGitDiff") || "Git diff" }] : []),
-                ...(props.hasUnsavedChanges
-                  ? [{ value: "diff", label: props.t("files.unsavedDiff") || "Unsaved" }]
-                  : []),
-              ]}
-              data-testid="files-panel-preview-mode"
-            />
-          ) : null}
-          {props.hasUnsavedChanges ? (
-            <Button
-              size="small" type="primary"
-              icon={<SaveOutlined />}
-              loading={props.saving}
-              onClick={props.onSave}
-              data-testid="files-panel-save"
-            >
-              {props.t("files.save") || "Save"}
-            </Button>
-          ) : null}
-          {props.onAttachFile ? (
-            <Button
-              size="small"
-              icon={<UploadOutlined />}
-              disabled={!props.selectedPath || props.previewLoading || !!props.previewError}
-              onClick={props.onAttachFile}
-              data-testid="files-panel-attach-selected"
-            >
-              {props.t("files.attachToChat") || "Attach"}
-            </Button>
-          ) : null}
-        </Space>
+        {props.hasUnsavedChanges ? (
+          <Button
+            size="small" type="primary"
+            icon={<SaveOutlined />}
+            loading={props.saving}
+            onClick={props.onSave}
+            data-testid="files-panel-save"
+          >
+            {props.t("files.save") || "Save"}
+          </Button>
+        ) : null}
       </div>
       <div data-testid="files-panel-preview" style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
         {viewMode === "git" ? (

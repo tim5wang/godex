@@ -8,6 +8,11 @@ type FilesView = {
   sidebarView?: "files" | "changes";
   editorView?: "editor" | "git";
   gitBase?: GitDiffBase;
+  /** Open editor tabs (paths only) plus the per-tab unsaved draft, so a multi-tab
+   *  session survives navigation. The contents of CLEAN tabs are never stored: they
+   *  are re-read from disk, and file contents can be secrets. */
+  tabs?: { path: string; draft?: string; view?: "preview" | "source" }[];
+  activePath?: string;
 };
 
 // Navigation lifetime only. Never write file contents (possibly secrets) into

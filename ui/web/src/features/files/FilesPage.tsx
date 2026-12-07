@@ -1,6 +1,6 @@
 import { useCallback, useState, useRef, useEffect, useMemo } from "react";
 import { Input, Button, Modal, message, Tag, Select, Segmented, Spin } from "antd";
-import { SaveOutlined, FolderOpenOutlined, MenuFoldOutlined, MenuUnfoldOutlined, ReloadOutlined } from "@ant-design/icons";
+import { SaveOutlined, FolderOpenOutlined, MenuFoldOutlined, MenuUnfoldOutlined, ReloadOutlined, CloseOutlined } from "@ant-design/icons";
 import { useSettingsStore } from "../../store/settings";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { readFile, writeFile, deleteFile, mkdirFile, renameFile } from "../../lib/api";
@@ -16,11 +16,49 @@ import { useNodeContextStore } from "../../store/nodeContext";
 import { filesViewKey, readFilesView, useRememberFilesView } from "./filesViewState";
 import { NewEntryModal, type NewEntryRequest } from "./NewEntryModal";
 import { isCreatedFile, type NewEntryKind } from "./newEntry";
+import { MarkdownContent } from "../../components/MarkdownContent";
+import { FileTabStrip } from "./FileTabStrip";
+import {
+  activeTab,
+  closeAllTabs,
+  closeTab,
+  applyDiskContent,
+  findTab,
+  isMarkdownPath,
+  markTabSaved,
+  openTab,
+  renameTab,
+  restoreTabs,
+  setTabContent,
+  setTabView,
+  type TabsState,
+} from "./fileTabs";
 
 const MAX_FILE_SIZE = 500 * 1024;
 const DEFAULT_SIDEBAR_WIDTH = 280;
 const MIN_SIDEBAR_WIDTH = 150;
 const MAX_SIDEBAR_WIDTH = 600;
+
+function parentDirOf(path: string): string {
+  const idx = path.lastIndexOf("/");
+  return idx === -1 ? "." : path.substring(0, idx);
+}
+
+/** Resolve workspace-relative image srcs in a Markdown preview to the authenticated
+ *  static route. `<img>` cannot send an Authorization header, so the token rides in the
+ *  query string — the same model the Files dock preview uses. */
+function makeImageResolver(filePath: string | null, workspaceRoot: string, token: string | null) {
+  if (!filePath || !token) return undefined;
+  const dir = parentDirOf(filePath);
+  return (src: string) => {
+    if (/^(https?:|data:|mailto:|#|\/\/)/i.test(src)) return src;
+    const rel = src.startsWith("/") ? src.slice(1) : dir === "." ? src : `${dir}/${src}`;
+    const params = new URLSearchParams({ token });
+    if (workspaceRoot && workspaceRoot !== ".") params.set("root", workspaceRoot);
+    const encoded = rel.split("/").map(encodeURIComponent).join("/");
+    return `/api/preview/static/${encoded}?${params.toString()}`;
+  };
+}
 
 function useWorkspaceMeta(node: string | null) {
   return useQuery({
@@ -73,12 +111,24 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
   const queryClient = useQueryClient();
   const restored = useRef(readFilesView(viewKey)).current;
   const [rootInput, setRootInput] = useState("");
-  const [selectedFile, setSelectedFile] = useState<string | null>(restored.selectedPath ?? null);
-  const [editorContent, setEditorContent] = useState(restored.draft ?? "");
-  const [originalContent, setOriginalContent] = useState("");
-  const [isDirty, setIsDirty] = useState(restored.draft !== undefined);
+  // Multi-file tabs: every open file keeps its own buffer, so switching tabs (or
+  // opening another file) no longer has to ask "save / discard / cancel" first.
+  const [tabs, setTabs] = useState<TabsState>(() =>
+    restoreTabs(
+      restored.tabs ??
+        (restored.selectedPath ? [{ path: restored.selectedPath, draft: restored.draft }] : undefined),
+      restored.activePath ?? restored.selectedPath ?? null,
+    ),
+  );
+  const tab = activeTab(tabs);
+  const selectedFile = tabs.activePath;
+  const editorContent = tab?.content ?? "";
+  const isDirty = tab?.dirty ?? false;
+  // Large-file flag is per path, not per session: one big file must not make every
+  // other tab read-only.
+  const [largeFiles, setLargeFiles] = useState<Record<string, boolean>>({});
+  const isLargeFile = selectedFile ? !!largeFiles[selectedFile] : false;
   const [refreshKey, setRefreshKey] = useState(0);
-  const [isLargeFile, setIsLargeFile] = useState(false);
 
   // Sidebar shows either the file tree or the Git change list; the editor area
   // shows either the editor or the changed file's Git diff. Both are explicit
@@ -94,8 +144,9 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
   const [editorView, setEditorView] = useState<"editor" | "git">(restored.editorView ?? "editor");
   const [gitBase, setGitBase] = useState<GitDiffBase>(restored.gitBase ?? "head");
   useRememberFilesView(viewKey, {
-    selectedPath: selectedFile ?? undefined,
-    draft: isDirty ? editorContent : undefined,
+    selectedPath: tabs.activePath ?? undefined,
+    tabs: tabs.tabs.map((tab) => ({ path: tab.path, draft: tab.dirty ? tab.content : undefined, view: tab.view })),
+    activePath: tabs.activePath ?? undefined,
     sidebarView, editorView, gitBase,
   });
   // FilesPage has no relay target, so an empty root only means meta has not
@@ -126,29 +177,29 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
       if (!selectedFile) return null;
       const res = await readFile(token, selectedFile, workspaceRoot);
       const isLarge = res.size > MAX_FILE_SIZE;
-      setIsLargeFile(isLarge);
+      setLargeFiles((prev) => (prev[res.path] === isLarge ? prev : { ...prev, [res.path]: isLarge }));
       return res;
     },
-    enabled: !!selectedFile && !!workspaceRoot && !isDeletedSelection,
+    // Only fetch while this tab still has nothing from disk. A tab that was already
+    // loaded is served from its own buffer, so switching back is instant.
+    enabled: !!selectedFile && !!workspaceRoot && !isDeletedSelection && !tab?.loaded,
   });
 
-  // Sync editor content when file is loaded via useEffect instead of during-render setState
-  const loadedContent = readFileQuery.data?.content;
+  // Adopt the file read from disk into ITS tab (never into whichever tab is active
+  // when the response lands). A dirty buffer is preserved by applyDiskContent.
+  const readData = readFileQuery.data;
   useEffect(() => {
-    if (loadedContent !== undefined && selectedFile && !isDirty) {
-      setEditorContent(loadedContent);
-      setOriginalContent(loadedContent);
+    if (readData?.path) {
+      setTabs((prev) => applyDiskContent(prev, readData.path, readData.content));
     }
-  }, [loadedContent, selectedFile, isDirty]);
+  }, [readData]);
 
   const writeMutation = useMutation({
-    mutationFn: async (content: string) => {
-      if (!selectedFile) return;
-      await writeFile(token, selectedFile, content, workspaceRoot);
+    mutationFn: async ({ path, content }: { path: string; content: string }) => {
+      await writeFile(token, path, content, workspaceRoot);
     },
-    onSuccess: () => {
-      setOriginalContent(editorContent);
-      setIsDirty(false);
+    onSuccess: (_data, variables) => {
+      setTabs((prev) => markTabSaved(prev, variables.path, variables.content));
       message.success("File saved");
       setRefreshKey((k) => k + 1);
     },
@@ -161,9 +212,10 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
     mutationFn: async (path: string) => {
       await deleteFile(token, path, workspaceRoot);
     },
-    onSuccess: () => {
+    onSuccess: (_data, path) => {
       message.success("Deleted");
-      setSelectedFile(null);
+      // Close the tab of the deleted file; its buffer cannot be saved anyway.
+      setTabs((prev) => closeTab(prev, path));
       setRefreshKey((k) => k + 1);
     },
     onError: (err: Error) => {
@@ -175,8 +227,10 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
     mutationFn: async ({ from, to }: { from: string; to: string }) => {
       await renameFile(token, from, to, workspaceRoot);
     },
-    onSuccess: () => {
+    onSuccess: (_data, { from, to }) => {
       message.success("Renamed");
+      // Follow the rename so the open buffer is not orphaned under the old path.
+      setTabs((prev) => renameTab(prev, from, to));
       setRefreshKey((k) => k + 1);
     },
     onError: (err: Error) => {
@@ -187,50 +241,60 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
   const handleSelectFile = useCallback((path: string) => {
     // Tree selection means source, even if this same file was open as a diff.
     setEditorView("editor");
-    if (path === selectedFile) return; // Reselecting must not discard this buffer.
-    setSelectedFile(path);
-    setIsDirty(false);
-  }, [selectedFile]);
+    // Opening an already-open path only focuses it: buffers live in the tab, so this
+    // can never discard what the user typed.
+    setTabs((prev) => openTab(prev, path));
+  }, []);
 
-  const handleUnsavedPrompt = useCallback(
-    async (nextPath: string): Promise<"save" | "discard" | "cancel"> => {
-      if (!isDirty) return "discard";
-      return new Promise((resolve) => {
-        const modal = Modal.warning({
-          title: "Unsaved changes",
-          content: `You have unsaved changes in "${selectedFile}". What would you like to do?`,
-          footer: (
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              <Button onClick={() => { modal.destroy(); resolve("cancel"); }}>
-                Cancel
-              </Button>
-              <Button danger onClick={() => { modal.destroy(); resolve("discard"); }}>
-                Don't Save
-              </Button>
-              <Button type="primary" onClick={() => { writeMutation.mutate(editorContent); modal.destroy(); resolve("save"); }}>
-                Save
-              </Button>
-            </div>
-          ),
-          closable: true,
-          maskClosable: true,
-          onCancel: () => resolve("cancel"),
-        });
-      });
-    },
-    [isDirty, selectedFile, editorContent, writeMutation],
-  );
+  /** Tabs keep every buffer, so a switch never needs to ask about unsaved edits. The
+   *  prompt moved to CLOSING a dirty tab, which is the point where edits are lost. */
+  const handleUnsavedPrompt = useCallback(async (_nextPath: string): Promise<"save" | "discard" | "cancel"> => {
+    return "discard";
+  }, []);
 
   const handleSave = useCallback(() => {
-    if (isDirty && selectedFile) {
-      writeMutation.mutate(editorContent);
+    if (tab?.dirty && selectedFile) {
+      writeMutation.mutate({ path: selectedFile, content: tab.content });
     }
-  }, [isDirty, selectedFile, editorContent, writeMutation]);
+  }, [tab, selectedFile, writeMutation]);
 
   const handleEditorChange = useCallback((content: string) => {
-    setEditorContent(content);
-    setIsDirty(true);
-  }, []);
+    if (!selectedFile) return;
+    setTabs((prev) => setTabContent(prev, selectedFile, content));
+  }, [selectedFile]);
+
+  /** Closing a dirty tab is where edits are actually lost, so that is what confirms. */
+  const handleCloseTab = useCallback((path: string) => {
+    const target = findTab(tabs, path);
+    if (!target?.dirty) {
+      setTabs((prev) => closeTab(prev, path));
+      return;
+    }
+    Modal.confirm({
+      title: t("files.unsavedSwitchTitle") || "Unsaved changes",
+      content: t("files.closeTabConfirm", { path }) || `"${path}" has unsaved changes. Close it and discard them?`,
+      okText: t("files.closeTab") || "Close",
+      okType: "danger",
+      cancelText: t("files.cancel") || "Cancel",
+      onOk: () => setTabs((prev) => closeTab(prev, path)),
+    });
+  }, [tabs, t]);
+
+  const handleCloseAllTabs = useCallback(() => {
+    const dirty = tabs.tabs.filter((tab) => tab.dirty).length;
+    if (dirty === 0) {
+      setTabs(closeAllTabs());
+      return;
+    }
+    Modal.confirm({
+      title: t("files.unsavedSwitchTitle") || "Unsaved changes",
+      content: t("files.closeAllConfirm", { count: dirty }) || `${dirty} tab(s) have unsaved changes. Close all and discard their edits?`,
+      okText: t("files.closeAllTabs") || "Close all",
+      okType: "danger",
+      cancelText: t("files.cancel") || "Cancel",
+      onOk: () => setTabs(closeAllTabs()),
+    });
+  }, [tabs, t]);
 
   const handleNewFile = useCallback(
     (parentPath: string) => {
@@ -267,9 +331,8 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
     // Only a file can be opened in the editor; a folder would make the reader request fail.
     if (isCreatedFile(kind)) {
       setRevealPath(null);
-      setSelectedFile(path);
+      setTabs((prev) => openTab(prev, path));
       setEditorView("editor");
-      setIsDirty(false);
     } else {
       setRevealPath(path);
     }
@@ -414,6 +477,20 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
           )}
           {isDirty && <Tag color="warning">Unsaved</Tag>}
           {isLargeFile && <Tag color="warning">Large File (Read Only)</Tag>}
+          {/* Markdown opens rendered; source is one click away. The choice is stored per
+              tab, so flipping one file does not change the default for the next. */}
+          {isMarkdownPath(selectedFile) && !isDeletedSelection ? (
+            <Segmented
+              size="small"
+              value={tab?.view ?? "preview"}
+              onChange={(value) => setTabs((prev) => setTabView(prev, selectedFile, value as "preview" | "source"))}
+              options={[
+                { value: "preview", label: t("files.viewPreview") || "Preview" },
+                { value: "source", label: t("files.viewSource") || "Source" },
+              ]}
+              data-testid="files-page-markdown-mode"
+            />
+          ) : null}
           {/* Switching to the Git diff must not lose unsaved edits: the editor
               stays mounted with its content, this only changes what is shown. */}
           <Segmented
@@ -433,6 +510,24 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
           )}
         </div>
       )}
+
+      {/* Open file tabs. Switching never prompts: each tab owns its buffer, so nothing
+          is lost by looking at another file. Closing a DIRTY tab is what confirms.
+          "Close all" lives in the tab's context menu, not as a strip button: the strip
+          is the scarcest horizontal space here and a permanent button competes with the
+          file names. */}
+      <FileTabStrip
+        state={tabs}
+        stripTestId="files-page-tabs"
+        tabTestIdPrefix="files-tab"
+        onSelect={(path) => setTabs((prev) => openTab(prev, path))}
+        onClose={handleCloseTab}
+        onCloseAll={handleCloseAllTabs}
+        labels={{
+          close: t("files.closeTab") || "Close",
+          closeAll: t("files.closeAllTabs") || "Close all",
+        }}
+      />
 
       {/* Main content */}
       <div style={{ flex: 1, display: "flex", overflow: "hidden" }}>
@@ -520,6 +615,20 @@ function FilesWorkspace({ viewKey, workspaceRoot, setWorkspaceRoot }: {
                 refreshKey={refreshKey}
                 t={t}
               />
+            ) : tab?.view === "preview" && isMarkdownPath(selectedFile) ? (
+              /* Rendered Markdown. Relative image srcs resolve through the
+                 authenticated static route, same model as the Files dock preview. */
+              <div
+                className="files-markdown-render"
+                data-testid="files-page-markdown-preview"
+                style={{ height: "100%", overflow: "auto", padding: "12px 16px" }}
+              >
+                <MarkdownContent
+                  content={editorContent}
+                  forceMarkdown
+                  resolveImageUrl={makeImageResolver(selectedFile, workspaceRoot, token)}
+                />
+              </div>
             ) : (
               <CodeEditor
                 content={editorContent}

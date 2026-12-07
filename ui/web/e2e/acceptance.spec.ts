@@ -163,20 +163,24 @@ test.describe("M0 Acceptance Checklist — PC (Desktop Chrome 1440×900)", () =>
     await expect(page.locator('[data-testid="files-panel-preview"]')).toContainText("GoDex Web UI");
   });
 
-  test("Files panel tree collapses to a compact rail and restores", async ({ page }) => {
+  test("Files panel tree collapses to give the preview full width and restores", async ({ page }) => {
     await openDock(page, "Files");
     const tree = page.locator('[data-testid="files-panel-tree"]');
     await expect(tree).toBeVisible({ timeout: 5000 });
 
     await page.locator('[data-testid="files-panel-tree-collapse"]').click();
-    await expect(page.locator('[data-testid="files-panel-tree-collapsed"]')).toBeVisible({ timeout: 3000 });
     await expect(tree).toHaveCount(0);
 
     // The preview must NOT go with it: collapsing the tree is about reclaiming width,
     // and losing the file you are reading to do that would be a bug.
     await expect(page.locator('[data-testid="files-panel-preview-pane"]')).toBeVisible();
 
-    await page.locator('[data-testid="files-panel-tree-collapsed"] button').click();
+    // Collapsing must not leave a full-height gutter strip either: that reserved ~40px
+    // of dead width to the LEFT of the line numbers (reported as "a blank column left of
+    // the line numbers"). The toolbar button above is the one expand affordance.
+    await expect(page.locator('[data-testid="files-panel-tree-collapsed"]')).toHaveCount(0);
+
+    await page.locator('[data-testid="files-panel-tree-expand"]').click();
     await expect(tree).toBeVisible({ timeout: 3000 });
   });
 

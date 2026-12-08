@@ -439,8 +439,12 @@ export function useWorkDesktopData() {
   });
 
   const reviewCardMutation = useMutation({
-    mutationFn: (input: { cardId: string; version: number; action: "complete" | "reject"; reason?: string }) =>
-      patchTaskboardCard(token || null, input.cardId, { action: input.action, version: input.version, reason: input.reason }),
+    // `force` is part of the contract (TaskboardCardPatchInput, and the server's
+    // CompleteCard gate) but was never sent from here: a card with unchecked items
+    // could therefore never be accepted from the desktop, only from the task board.
+    // The caller decides after confirming; undefined keeps the server-side gate.
+    mutationFn: (input: { cardId: string; version: number; action: "complete" | "reject"; reason?: string; force?: boolean }) =>
+      patchTaskboardCard(token || null, input.cardId, { action: input.action, version: input.version, reason: input.reason, force: input.force }),
     onSuccess: () => { void detailQuery.refetch(); useWorkDesktopStore.getState().closeEditor(); void message.success(tr("reviewed")); },
     onError: (error) => fail(error, "saveFailed"),
   });

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Button, Empty, Input, Segmented, Select, Space, Spin, Tag, Timeline, Tooltip, Typography } from "antd";
+import { Button, Empty, Input, Modal, Segmented, Select, Space, Spin, Tag, Timeline, Tooltip, Typography } from "antd";
 import {
   ArrowRightOutlined,
   ClockCircleOutlined,
@@ -377,7 +377,29 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
             onExecute={card ? () => data.executeMutation.mutate(card.id) : undefined}
             onReview={card ? (action) => {
               if (action === "complete") {
-                data.reviewCardMutation.mutate({ cardId: card.id, version: card.version, action: "complete" });
+                // The server's CompleteCard gate refuses an acceptance while checklist
+                // items are unchecked unless force is set. Rejecting silently (which is
+                // what happened before: the mutation sent no force, so the request just
+                // failed) told the user nothing, and left the task board as the only place
+                // that could accept such a card. Ask here instead, then pass force.
+                const checks = card.checklist ?? [];
+                const done = checks.filter((item) => item.done).length;
+                if (done < checks.length) {
+                  Modal.confirm({
+                    // The desktop is a Drawer at zIndex 1300 (WorkDesktopPanel), and a
+                    // default Modal.confirm sits at 1000 — it would open BEHIND the panel
+                    // the user clicked in, which reads as "the button does nothing".
+                    zIndex: 1300,
+                    title: tr("acceptForceTitle"),
+                    content: tr("acceptForceContent", { done, total: checks.length }),
+                    okText: tr("acceptForceOk"),
+                    cancelText: tr("cancel"),
+                    okButtonProps: { danger: true },
+                    onOk: () => data.reviewCardMutation.mutate({ cardId: card.id, version: card.version, action: "complete", force: true }),
+                  });
+                  return;
+                }
+                data.reviewCardMutation.mutate({ cardId: card.id, version: card.version, action: "complete", force: false });
                 return;
               }
               data.reviewCardMutation.mutate({ cardId: card.id, version: card.version, action: "reject", reason: tr("reviewReject") });

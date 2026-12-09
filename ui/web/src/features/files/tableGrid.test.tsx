@@ -56,6 +56,64 @@ describe("tableTruncationMessages", () => {
   });
 });
 
+describe("TableGrid selection affordances", () => {
+  const TABLE = buildTableData({
+    rows: [
+      ["name", "qty"],
+      ["apple", "3"],
+      ["pear", "5"],
+    ],
+    totalSourceRows: 3,
+    totalSourceColumns: 2,
+  });
+
+  it("tags every cell with its grid coordinates, header row included", async () => {
+    // The coordinates are what the drag handlers read back from the DOM. Row 0 is the
+    // header, so the header cells and the body cells can be addressed as one rectangle
+    // even though antd renders them in two separate containers.
+    const { TableGrid } = await import("./TableGrid");
+    const html = renderToStaticMarkup(<TableGrid data={TABLE} emptyLabel="empty" />);
+    expect(html).toContain('data-row="0" data-col="0"');
+    expect(html).toContain('data-row="0" data-col="1"');
+    expect(html).toContain('data-row="1" data-col="0"');
+    expect(html).toContain('data-row="2" data-col="1"');
+  });
+
+  it("offers a copy button for each encoding", async () => {
+    const { TableGrid } = await import("./TableGrid");
+    const html = renderToStaticMarkup(<TableGrid data={TABLE} emptyLabel="empty" />);
+    expect(html).toContain('data-testid="files-table-copy-excel"');
+    expect(html).toContain('data-testid="files-table-copy-markdown"');
+    expect(html).toContain("Copy (Excel)");
+    expect(html).toContain("Copy (Markdown)");
+  });
+
+  it("uses the supplied translator for the toolbar and the status line", async () => {
+    const { TableGrid } = await import("./TableGrid");
+    const t = (key: string, _vars?: Record<string, string | number>) =>
+      ({ "files.tableCopyExcel": "复制（Excel）", "files.tableNoSelection": "未选择单元格。" })[key] ?? "";
+    const html = renderToStaticMarkup(<TableGrid data={TABLE} emptyLabel="empty" t={t} />);
+    expect(html).toContain("复制（Excel）");
+    expect(html).toContain("未选择单元格。");
+    // A missing key must fall back to the built-in English, never to a raw key or "".
+    expect(html).toContain("Copy (Markdown)");
+  });
+
+  it("keeps the alternating row class and the empty state intact", async () => {
+    const { TableGrid } = await import("./TableGrid");
+    const html = renderToStaticMarkup(<TableGrid data={TABLE} emptyLabel="empty" />);
+    // Row 1 of the body is odd → striped, row 0 is not.
+    expect(html).toContain("files-table-row-alt");
+    expect(html).toContain("ant-table-cell-ellipsis");
+
+    const empty = buildTableData({ rows: [], totalSourceRows: 0, totalSourceColumns: 0 });
+    const emptyHtml = renderToStaticMarkup(<TableGrid data={empty} emptyLabel="Nothing here." t={() => ""} />);
+    expect(emptyHtml).toContain("Nothing here.");
+    // No toolbar and no copy buttons for a table that holds nothing to copy.
+    expect(emptyHtml).not.toContain("files-table-copy-excel");
+  });
+});
+
 describe("TableLoading", () => {
   it("renders its label as visible text", async () => {
     // A bare <Spin description> shows no text in antd v6, which is why this wrapper

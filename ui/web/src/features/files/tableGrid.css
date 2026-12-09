@@ -1,0 +1,54 @@
+/* Styles for the selectable spreadsheet preview (TableGrid.tsx).
+
+   The selection highlight is drawn HERE and not left to the browser's native text
+   selection, for two reasons: the native highlight disappears as soon as focus moves to
+   the toolbar, and it cannot describe a rectangle that spans the header (which antd
+   renders in a separate <table> container). The class below is applied per cell from the
+   selection model, so the highlight survives a scroll and a toolbar click.
+
+   Colours come from the --godex-* theme variables through color-mix, so dark mode follows
+   the OS — the same convention fileTree.css uses. `!important` is required because antd
+   sets the header cell background through its own higher-specificity selectors, and the
+   striped row class sets one on the body cells. */
+
+.files-table-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.files-table-grid:focus-visible {
+  outline: 1px solid var(--godex-accent);
+  outline-offset: 2px;
+}
+
+.files-table-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  flex: 0 0 auto;
+}
+
+.files-table-toolbar-status {
+  font-size: 12px;
+  color: var(--godex-muted);
+  min-height: 18px;
+}
+
+.files-table-grid .ant-table-cell.files-table-cell-selected {
+  background-color: color-mix(in oklab, var(--godex-accent) 22%, transparent) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--godex-accent) 55%, transparent);
+}
+
+/* The anchor cell of the rectangle, so a drag has a visible origin while it grows. */
+.files-table-grid .ant-table-cell.files-table-cell-anchor {
+  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--godex-accent) 75%, transparent);
+}
+
+/* A cell under the pointer reads as "grab here" without changing the box metrics. */
+.files-table-grid .ant-table-tbody .ant-table-cell,
+.files-table-grid .ant-table-thead .ant-table-cell {
+  cursor: cell;
+}

@@ -89,3 +89,34 @@ describe("new-entry dialog keys", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+describe("table preview copy keys", () => {
+  // Read by TableGrid's toolbar (both the CSV/TSV and the XLSX preview go through it).
+  // Spelled out so a typo in the component fails here rather than shipping a raw key.
+  const KEYS = [
+    "files.tableCopyExcel",
+    "files.tableCopyMarkdown",
+    "files.tableCopiedExcel",
+    "files.tableCopiedMarkdown",
+    "files.tableSelectionSize",
+    "files.tableNoSelection",
+    "files.tableCopyFailed",
+  ];
+
+  it.each(["en", "zh"] as const)("resolves every key in %s", (locale) => {
+    const missing = KEYS.filter((key) => translate(locale, key) === "");
+    expect(missing).toEqual([]);
+  });
+
+  it("interpolates the dimensions into both confirmation messages", () => {
+    for (const locale of ["en", "zh"] as const) {
+      for (const key of ["files.tableCopiedExcel", "files.tableCopiedMarkdown", "files.tableSelectionSize"]) {
+        const text = translate(locale, key, { rows: 3, cols: 2 });
+        expect(text).toContain("3");
+        expect(text).toContain("2");
+        // No unsubstituted placeholder may reach the screen.
+        expect(text).not.toContain("{");
+      }
+    }
+  });
+});

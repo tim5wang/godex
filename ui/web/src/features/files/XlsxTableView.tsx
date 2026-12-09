@@ -94,7 +94,7 @@ export default function XlsxTableView({ url, t, reloadKey }: XlsxTableViewProps)
       ) : null}
       <div style={{ padding: 8, overflow: "auto", flex: "1 1 auto", minHeight: 0 }}>
         <TableTruncationNotices table={active.table} t={t} />
-        <TableGrid data={active.table} emptyLabel={t("files.tableEmpty")} />
+        <TableGrid data={active.table} emptyLabel={t("files.tableEmpty")} t={t} />
       </div>
     </div>
   );

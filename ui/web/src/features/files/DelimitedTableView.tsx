@@ -83,7 +83,7 @@ export function TableSurface({ table, t }: { table: TableData; t: DelimitedTable
   return (
     <div style={{ padding: 8, overflow: "auto", height: "100%", minHeight: 0 }}>
       <TableTruncationNotices table={table} t={t} />
-      <TableGrid data={table} emptyLabel={t("files.tableEmpty")} />
+      <TableGrid data={table} emptyLabel={t("files.tableEmpty")} t={t} />
     </div>
   );
 }

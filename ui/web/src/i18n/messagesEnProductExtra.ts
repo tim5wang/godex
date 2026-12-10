@@ -323,6 +323,16 @@ export const enProductExtraMessages = {
       bannerBody: "Operators: {operators}; earliest expiry: {expires}. Your nodes can be inspected during this window, and every read is recorded in the audit trail.",
       bannerManage: "Manage access",
     },
+    // Browser panel (frame stream). New strings for the fullscreen/zoom controls.
+    browser: {
+      maximize: "Maximize",
+      maximizeHint: "Show the agent browser fullscreen",
+      exitFullscreen: "Exit fullscreen",
+      exitFullscreenHint: "Exit fullscreen (Esc)",
+      connecting: "Connecting to browser frame stream…",
+      streamUnavailable: "Frame stream unavailable",
+      waitingForPage: "Waiting for agent to open a page…",
+    },
     settings: {
       configSections: "Configuration",
       configSectionGroups: {

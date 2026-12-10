@@ -265,3 +265,163 @@ func TestBrowserFramesRouteRegisteredInHandler(t *testing.T) {
 		t.Fatalf("expected JSON error body proving the route is registered, got %s", mustJSON(body))
 	}
 }
+
+// viewportFrameProvider is a fakeFrameProvider that also implements the optional
+// viewport negotiation interface, so the endpoint's size plumbing can be tested
+// without a real Chromium.
+type viewportFrameProvider struct {
+	fakeFrameProvider
+	subscribeCh chan tools.FrameViewport
+	updateCh    chan tools.FrameViewport
+	updateErr   error
+	// holdOpen keeps the frame channel open instead of closing it after the
+	// seeded frames. The uplink tests need a live socket: as soon as the frame
+	// channel closes the handler returns and the connection drops.
+	holdOpen bool
+}
+
+func (f *viewportFrameProvider) SubscribeFramesWithViewport(sessionID, pageID string, viewport tools.FrameViewport) (<-chan tools.BrowserFrame, func()) {
+	if f.subscribeCh != nil {
+		select {
+		case f.subscribeCh <- viewport:
+		default:
+		}
+	}
+	if !f.holdOpen {
+		return f.fakeFrameProvider.SubscribeFrames(sessionID, pageID)
+	}
+	ch := make(chan tools.BrowserFrame, 4)
+	for _, fr := range f.frames {
+		ch <- fr
+	}
+	// Never closed: the endpoint keeps the socket (and its uplink reader) alive
+	// until the client goes away.
+	return ch, func() {}
+}
+
+func (f *viewportFrameProvider) UpdateFrameViewport(sessionID, pageID string, viewport tools.FrameViewport) error {
+	if f.updateCh != nil {
+		select {
+		case f.updateCh <- viewport:
+		default:
+		}
+	}
+	return f.updateErr
+}
+
+// TestBrowserFramesWSAppliesInitialViewportFromQuery verifies the display box sent
+// on connect reaches the service, so the FIRST frame already has the right layout
+// and encoding tier.
+func TestBrowserFramesWSAppliesInitialViewportFromQuery(t *testing.T) {
+	provider := &viewportFrameProvider{
+		fakeFrameProvider: fakeFrameProvider{
+			allowed: map[string]bool{"session-1/p1": true},
+			frames:  []tools.BrowserFrame{{PageID: "p1", JPEG: []byte("jpeg")}},
+		},
+		subscribeCh: make(chan tools.FrameViewport, 1),
+	}
+	srv := newFramesTestServer(t, provider, "secret-token")
+
+	conn, _, err := dialFrames(t, srv, "session=session-1&page=p1&width=1600&height=900", "secret-token")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	select {
+	case got := <-provider.subscribeCh:
+		// The service clamps and quantizes the size (the page must not relayout
+		// for every pixel of a drag), so the expectation is the normalized value.
+		want, ok := tools.NormalizeFrameViewport(1600, 900)
+		if !ok {
+			t.Fatalf("test viewport should normalize")
+		}
+		if got != want {
+			t.Fatalf("expected the connecting client's viewport %+v, got %+v", want, got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected SubscribeFramesWithViewport to be called with the query viewport")
+	}
+}
+
+// TestBrowserFramesWSIgnoresDegenerateViewportQuery keeps a broken/absent size from
+// being pushed into the page: no negotiation, just the plain subscription.
+func TestBrowserFramesWSIgnoresDegenerateViewportQuery(t *testing.T) {
+	provider := &viewportFrameProvider{
+		fakeFrameProvider: fakeFrameProvider{allowed: map[string]bool{"session-1/p1": true}},
+		subscribeCh:       make(chan tools.FrameViewport, 1),
+	}
+	srv := newFramesTestServer(t, provider, "secret-token")
+
+	conn, _, err := dialFrames(t, srv, "session=session-1&page=p1&width=0&height=abc", "secret-token")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	select {
+	case got := <-provider.subscribeCh:
+		if got.Width != 0 || got.Height != 0 {
+			t.Fatalf("expected no negotiated viewport for a degenerate size, got %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected a subscription even without a valid size")
+	}
+}
+
+// TestBrowserFramesWSUplinkViewportRetiers is the core of the negotiation channel:
+// a resize whisper on the OPEN socket must reach the service (which re-tiers the
+// pump and applies the new device metrics) without closing the stream.
+func TestBrowserFramesWSUplinkViewportRetiers(t *testing.T) {
+	provider := &viewportFrameProvider{
+		fakeFrameProvider: fakeFrameProvider{allowed: map[string]bool{"session-1/p1": true}},
+		subscribeCh:       make(chan tools.FrameViewport, 1),
+		updateCh:          make(chan tools.FrameViewport, 4),
+		holdOpen:          true,
+	}
+	srv := newFramesTestServer(t, provider, "secret-token")
+
+	conn, _, err := dialFrames(t, srv, "session=session-1&page=p1&width=800&height=600", "secret-token")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	// Enter fullscreen: the panel announces the new box over the same socket.
+	if err := conn.WriteJSON(map[string]any{"type": "viewport", "width": 1920, "height": 1080}); err != nil {
+		t.Fatalf("write uplink viewport: %v", err)
+	}
+	select {
+	case got := <-provider.updateCh:
+		want, _ := tools.NormalizeFrameViewport(1920, 1080)
+		if got != want {
+			t.Fatalf("expected the fullscreen viewport uplink %+v, got %+v", want, got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected the uplink viewport message to reach the service")
+	}
+
+	// Unknown message types are ignored rather than fatal.
+	if err := conn.WriteJSON(map[string]any{"type": "whatever", "width": 10, "height": 10}); err != nil {
+		t.Fatalf("write ignored message: %v", err)
+	}
+	// A degenerate size is dropped too (never relayed as a 0x0 viewport).
+	if err := conn.WriteJSON(map[string]any{"type": "viewport", "width": 0, "height": 0}); err != nil {
+		t.Fatalf("write degenerate viewport: %v", err)
+	}
+
+	// Exit fullscreen: a valid size still gets through, proving the reader survived
+	// the ignored messages and the socket is still usable.
+	if err := conn.WriteJSON(map[string]any{"type": "viewport", "width": 640, "height": 480}); err != nil {
+		t.Fatalf("write uplink viewport after ignored messages: %v", err)
+	}
+	select {
+	case got := <-provider.updateCh:
+		want, _ := tools.NormalizeFrameViewport(640, 480)
+		if got != want {
+			t.Fatalf("expected the exit-fullscreen viewport %+v, got %+v", want, got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected the stream to keep accepting viewport updates after ignored messages")
+	}
+}

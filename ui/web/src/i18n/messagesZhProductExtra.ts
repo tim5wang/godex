@@ -323,6 +323,16 @@ export const zhProductExtraMessages = {
       bannerBody: "操作者：{operators}；最近到期：{expires}。期间平台可查看你的节点，每次查看都会记入审计。",
       bannerManage: "管理授权",
     },
+    // 浏览器面板（帧流）。放大/全屏相关新增文案。
+    browser: {
+      maximize: "放大",
+      maximizeHint: "全屏显示 Agent 浏览器",
+      exitFullscreen: "退出全屏",
+      exitFullscreenHint: "退出全屏（Esc）",
+      connecting: "正在连接浏览器帧流…",
+      streamUnavailable: "帧流不可用",
+      waitingForPage: "等待 Agent 打开页面…",
+    },
     settings: {
       configSections: "配置分类",
       configSectionGroups: {

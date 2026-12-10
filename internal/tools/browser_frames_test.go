@@ -2,9 +2,16 @@ package tools
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,4 +223,313 @@ func TestFramePumpRateLimitsForwarding(t *testing.T) {
 			t.Fatalf("expected pump channel to close")
 		}
 	}
+}
+
+func TestNormalizeFrameViewportClampsAndQuantizes(t *testing.T) {
+	// Below the minimum: clamped up to the supported floor.
+	got, ok := NormalizeFrameViewport(10, 10)
+	if !ok {
+		t.Fatalf("expected small-but-positive viewport to be accepted")
+	}
+	if got.Width != frameViewportMinWidth || got.Height != frameViewportMinHeight {
+		t.Fatalf("expected clamp to minimum, got %+v", got)
+	}
+
+	// Within range: snapped to the quantum so a pixel-by-pixel drag cannot
+	// relayout the page on every intermediate size.
+	got, ok = NormalizeFrameViewport(1003, 701)
+	if !ok {
+		t.Fatalf("expected in-range viewport to be accepted")
+	}
+	if got.Width%frameViewportQuantum != 0 || got.Height%frameViewportQuantum != 0 {
+		t.Fatalf("expected quantized dimensions, got %+v", got)
+	}
+	if got.Width < 1003-frameViewportQuantum || got.Width > 1003+frameViewportQuantum {
+		t.Fatalf("quantization drifted too far: %+v", got)
+	}
+
+	// Above the maximum: clamped down.
+	got, _ = NormalizeFrameViewport(99999, 99999)
+	if got.Width != frameViewportMaxWidth || got.Height != frameViewportMaxHeight {
+		t.Fatalf("expected clamp to maximum, got %+v", got)
+	}
+
+	// Degenerate requests are rejected (callers then keep the current size).
+	for _, c := range [][2]int{{0, 600}, {800, 0}, {-10, 600}} {
+		if _, ok := NormalizeFrameViewport(c[0], c[1]); ok {
+			t.Fatalf("expected %v to be rejected", c)
+		}
+	}
+}
+
+func TestFrameProfileTiers(t *testing.T) {
+	cases := []struct {
+		displayWidth int
+		wantWidth    int
+		wantQuality  int
+		wantInterval time.Duration
+	}{
+		{0, frameSmallMaxWidth, frameSmallQuality, frameSmallInterval},       // not negotiated yet
+		{640, frameSmallMaxWidth, frameSmallQuality, frameSmallInterval},     // narrow dock
+		{800, frameSmallMaxWidth, frameSmallQuality, frameSmallInterval},     // boundary stays small
+		{801, frameMediumMaxWidth, frameMediumQuality, frameMediumInterval},  // wide dock
+		{1399, frameMediumMaxWidth, frameMediumQuality, frameMediumInterval}, // just under fullscreen
+		{1400, frameLargeMaxWidth, frameLargeQuality, frameLargeInterval},    // fullscreen
+		{3840, frameLargeMaxWidth, frameLargeQuality, frameLargeInterval},    // 4K display
+	}
+	for _, c := range cases {
+		got := frameProfileForDisplayWidth(c.displayWidth)
+		if got.MaxWidth != c.wantWidth || got.Quality != c.wantQuality || got.MinInterval != c.wantInterval {
+			t.Fatalf("display %d: got %+v, want maxWidth=%d quality=%d interval=%v",
+				c.displayWidth, got, c.wantWidth, c.wantQuality, c.wantInterval)
+		}
+	}
+
+	// The whole point: fullscreen must NOT be downsampled to the old 640 clamp.
+	if frameProfileForDisplayWidth(1920).MaxWidth <= 640 {
+		t.Fatalf("fullscreen tier must encode wider than the old 640px clamp")
+	}
+	// And the small tier must stay cheap (no bandwidth regression for the dock).
+	if small := frameProfileForDisplayWidth(500); small.MinInterval < frameSmallInterval {
+		t.Fatalf("small tier must keep the cheap ~2fps rate, got %v", small.MinInterval)
+	}
+}
+
+func TestSubscribeFramesWithViewportStoresNegotiatedSize(t *testing.T) {
+	svc := newFramesTestService(t)
+	seedFakePage(svc, "session-1", "p1")
+
+	ch, cancel := svc.SubscribeFramesWithViewport("session-1", "p1", FrameViewport{Width: 1600, Height: 900})
+	defer cancel()
+
+	svc.frameMu.Lock()
+	pump := svc.framePumps[svc.frameKey("session-1", "p1")]
+	svc.frameMu.Unlock()
+	if pump == nil {
+		t.Fatalf("expected a frame pump to be registered")
+	}
+	pump.mu.Lock()
+	gotViewport, gotProfile := pump.viewport, pump.profile
+	pump.mu.Unlock()
+	if gotViewport.Width != 1600 || gotViewport.Height != 900 {
+		t.Fatalf("expected the negotiated viewport to be stored, got %+v", gotViewport)
+	}
+	if gotProfile.MaxWidth != frameLargeMaxWidth {
+		t.Fatalf("expected the large tier for a 1600px display, got %+v", gotProfile)
+	}
+
+	// The fake page has no rod.Page, so the pump exits and closes the channel.
+	for {
+		select {
+		case _, ok := <-ch:
+			if !ok {
+				return
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("expected the nil-page pump to close the channel")
+		}
+	}
+}
+
+func TestUpdateFrameViewportRetiersAndSignalsRestart(t *testing.T) {
+	svc := newFramesTestService(t)
+	seedFakePage(svc, "session-1", "p1")
+
+	// Subscribe without a size: cheapest tier, no restart signal.
+	_, cancel := svc.SubscribeFramesWithViewport("session-1", "p1", FrameViewport{})
+	defer cancel()
+	svc.frameMu.Lock()
+	pump := svc.framePumps[svc.frameKey("session-1", "p1")]
+	svc.frameMu.Unlock()
+	if pump == nil {
+		t.Fatalf("expected a frame pump to be registered")
+	}
+	pump.mu.Lock()
+	pump.started = true // simulate a live capture loop
+	pump.mu.Unlock()
+	if small := pump.currentProfile(); small.MaxWidth != frameSmallMaxWidth {
+		t.Fatalf("expected the small tier before negotiation, got %+v", small)
+	}
+
+	// Fullscreen announced: tier moves up and the capture loop is woken so
+	// startScreencast picks up the new quality/maxWidth.
+	if err := svc.UpdateFrameViewport("session-1", "p1", FrameViewport{Width: 1920, Height: 1080}); err != nil {
+		t.Fatalf("update viewport: %v", err)
+	}
+	if large := pump.currentProfile(); large.MaxWidth != frameLargeMaxWidth {
+		t.Fatalf("expected the large tier after fullscreen, got %+v", large)
+	}
+	select {
+	case <-pump.restartCh:
+		// expected: the tier change is signalled once
+	case <-time.After(time.Second):
+		t.Fatalf("expected a restart signal after the tier changed")
+	}
+
+	// Same tier again (e.g. a resize inside the fullscreen range): no relayout
+	// churn, no extra restart signal.
+	if err := svc.UpdateFrameViewport("session-1", "p1", FrameViewport{Width: 1500, Height: 900}); err != nil {
+		t.Fatalf("update viewport: %v", err)
+	}
+	select {
+	case <-pump.restartCh:
+		t.Fatalf("expected no restart signal for a same-tier resize")
+	default:
+	}
+
+	// Degenerate size is rejected outright.
+	if err := svc.UpdateFrameViewport("session-1", "p1", FrameViewport{Width: 0, Height: 0}); err == nil {
+		t.Fatalf("expected a degenerate viewport to be rejected")
+	}
+
+	// A page with no live pump is not an error (nobody to serve).
+	if err := svc.UpdateFrameViewport("session-1", "p-unknown", FrameViewport{Width: 1280, Height: 800}); err != nil {
+		t.Fatalf("expected a pump-less update to be a no-op, got %v", err)
+	}
+}
+
+func TestFrameExposesPageViewportNotJPEGSize(t *testing.T) {
+	// A frame carries the page's real viewport so the panel can lay the picture out
+	// at the page's aspect ratio, and (P2) map pointer coordinates back. It must not
+	// be the JPEG size: the tier profile may have downsampled the payload.
+	frame := BrowserFrame{PageID: "p1", Width: 1280, Height: 720}
+	if frame.Width != 1280 || frame.Height != 720 {
+		t.Fatalf("expected viewport dimensions on the frame, got %+v", frame)
+	}
+	encoded, err := json.Marshal(frame)
+	if err != nil {
+		t.Fatalf("marshal frame: %v", err)
+	}
+	for _, want := range []string{`"width":1280`, `"height":720`} {
+		if !strings.Contains(string(encoded), want) {
+			t.Fatalf("expected %s in the wire message, got %s", want, encoded)
+		}
+	}
+}
+
+// TestFrameStreamViewportSmoke drives a REAL Chromium and asserts the two things
+// the panel depends on but no fake can prove: the page actually relayouts to the
+// negotiated display size, and the frames report that size (not the JPEG size).
+//
+// Gated like the other rod-backed smokes: set GODEX_BROWSER_SMOKE=1.
+func TestFrameStreamViewportSmoke(t *testing.T) {
+	if os.Getenv("GODEX_BROWSER_SMOKE") == "" {
+		t.Skip("set GODEX_BROWSER_SMOKE=1 to run rod-backed browser smoke test")
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A page that reports its own viewport, so the assertion is about the real
+		// layout rather than about the value the pump remembers.
+		_, _ = w.Write([]byte(`<!doctype html><html><body style="margin:0">
+<div id="size"></div>
+<script>
+function paint(){document.getElementById('size').textContent=window.innerWidth+'x'+window.innerHeight;}
+window.addEventListener('resize',paint);paint();
+</script></body></html>`))
+	}))
+	defer server.Close()
+
+	svc := NewBrowserService(config.BrowserConfig{
+		Enabled:              true,
+		Headless:             true,
+		ActionTimeoutSeconds: 15,
+		IdleTimeoutSeconds:   60,
+		MaxPagesPerSession:   2,
+		AllowPrivateHosts:    true,
+	}, t.TempDir())
+	defer func() {
+		svc.mu.Lock()
+		svc.stopLocked()
+		svc.mu.Unlock()
+	}()
+
+	ctx := context.Background()
+	page, err := svc.Open(ctx, "session-1", server.URL)
+	if err != nil {
+		t.Fatalf("open page: %v", err)
+	}
+	defer func() { _ = svc.Close("session-1", page.PageID) }()
+
+	// Negotiate a display box, exactly as the panel's connect-time query does.
+	viewport, ok := NormalizeFrameViewport(900, 700)
+	if !ok {
+		t.Fatalf("test viewport should normalize")
+	}
+	frames, cancel := svc.SubscribeFramesWithViewport("session-1", page.PageID, viewport)
+	defer cancel()
+
+	first := waitForFrame(t, frames, 25*time.Second)
+	if first.Width == 0 || first.Height == 0 {
+		t.Fatalf("expected the frame to carry the page viewport, got %+v", first)
+	}
+	// The frame must report the negotiated viewport, not the JPEG width: at this
+	// size the tier encodes at 1280 while the page is 900 wide, so a mix-up shows
+	// up as a width of 1280 here.
+	if first.Width != viewport.Width || first.Height != viewport.Height {
+		t.Fatalf("expected frame viewport %+v, got %dx%d", viewport, first.Width, first.Height)
+	}
+	assertPageInnerSize(t, svc, "session-1", page.PageID, viewport)
+
+	// Fullscreen: the client announces a bigger box on the live stream. The page
+	// must relayout and later frames must carry the new size — no page recreate.
+	bigger, _ := NormalizeFrameViewport(1600, 1000)
+	if err := svc.UpdateFrameViewport("session-1", page.PageID, bigger); err != nil {
+		t.Fatalf("update viewport: %v", err)
+	}
+	deadline := time.Now().Add(25 * time.Second)
+	for {
+		if time.Now().After(deadline) {
+			t.Fatalf("frames never reported the resized viewport %+v", bigger)
+		}
+		frame := waitForFrame(t, frames, 10*time.Second)
+		if frame.Width == bigger.Width && frame.Height == bigger.Height {
+			break
+		}
+	}
+	assertPageInnerSize(t, svc, "session-1", page.PageID, bigger)
+}
+
+// waitForFrame reads one frame or fails the test on timeout.
+func waitForFrame(t *testing.T, frames <-chan BrowserFrame, timeout time.Duration) BrowserFrame {
+	t.Helper()
+	select {
+	case frame, ok := <-frames:
+		if !ok {
+			t.Fatalf("frame stream closed unexpectedly")
+		}
+		return frame
+	case <-time.After(timeout):
+		t.Fatalf("no frame within %v", timeout)
+		return BrowserFrame{}
+	}
+}
+
+// assertPageInnerSize checks the page's OWN window.innerWidth/innerHeight, which is
+// what proves a real relayout (not just a number the pump remembered).
+func assertPageInnerSize(t *testing.T, svc *BrowserService, sessionID, pageID string, want FrameViewport) {
+	t.Helper()
+	state, _, err := svc.pageState(sessionID, pageID)
+	if err != nil {
+		t.Fatalf("page state: %v", err)
+	}
+	state.mu.Lock()
+	page := state.page
+	state.mu.Unlock()
+	if page == nil {
+		t.Fatalf("page is nil")
+	}
+	// The resize handler is async; give the layout a moment to settle.
+	deadline := time.Now().Add(10 * time.Second)
+	var last string
+	for time.Now().Before(deadline) {
+		res, err := page.Eval(`() => window.innerWidth + "x" + window.innerHeight`)
+		if err == nil {
+			last = res.Value.Str()
+			if last == fmt.Sprintf("%dx%d", want.Width, want.Height) {
+				return
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	t.Fatalf("expected page window.innerWidth/innerHeight %dx%d, got %q", want.Width, want.Height, last)
 }

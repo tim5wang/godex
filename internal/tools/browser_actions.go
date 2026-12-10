@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"log"
 	urlpkg "net/url"
 	"os"
 	"path/filepath"
@@ -135,6 +136,16 @@ func (s *BrowserService) openPageLocked(ctx context.Context, sessionID, rawURL s
 	page, err := browser.Page(proto.TargetCreateTarget{URL: "about:blank"})
 	if err != nil {
 		return BrowserPage{}, err
+	}
+	// Give the tab a desktop-sized viewport up front. Without this the page keeps
+	// the launcher's default window size, so the frame panel shows a layout the
+	// user's window was never going to produce, and responsive CSS resolves
+	// against a size nobody chose. A client that later reports its own display box
+	// overrides this through the frame-stream negotiation (UpdateFrameViewport).
+	if vpErr := setPageViewport(page, defaultFrameViewport()); vpErr != nil {
+		// Non-fatal: a browser build that rejects the override still streams,
+		// just at its own default size.
+		log.Printf("browser page %s: set initial viewport failed: %v", pageID, vpErr)
 	}
 	if strings.TrimSpace(rawURL) != "" {
 		// Bound only the initial navigation, not the page's whole lifetime.

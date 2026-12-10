@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -93,16 +94,26 @@ func InitializeProjection(ctx context.Context, directory string, workspace strin
 	return mapping, nil
 }
 
+// ensurePrivate creates dir private to its owner, and repairs the mode of one
+// that already exists but is too permissive. See gmemruntime.ensurePrivateDir for
+// why the repair is safe: 0700 is strictly tighter than any mode that reaches that
+// branch, and the directory is ours to create.
 func ensurePrivate(dir string) error {
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
+	// Lstat, not Stat: a symlinked component must be rejected, never followed.
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
-		return errors.New("memory target directory must be private and must not be a symlink")
+	if !info.IsDir() {
+		return fmt.Errorf("memory target path %q must be a directory, but it is a symlink or file", dir)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("memory target directory %q must be private (found mode %04o); chmod to 0700 failed: %w", dir, perm, err)
+		}
 	}
 	return nil
 }

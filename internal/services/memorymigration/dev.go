@@ -65,7 +65,14 @@ func migrateDevMemory(ctx context.Context, cfg *config.Config, out io.Writer) er
 		return err
 	}
 	defer source.Close()
-	lock, err := processlock.Acquire(filepath.Join(cfg.StateDir, "gmem-dev", "migration.lock"))
+	// gmem-dev holds the per-desktop fact projections and must stay private: the
+	// desktop store refuses to open a world-readable one. Create it here, before
+	// the lock helper (which mkdirs 0755) and the atomic writer can create it first.
+	gmemDir := filepath.Join(cfg.StateDir, "gmem-dev")
+	if err := os.MkdirAll(gmemDir, 0o700); err != nil {
+		return err
+	}
+	lock, err := processlock.Acquire(filepath.Join(gmemDir, "migration.lock"))
 	if err != nil {
 		return err
 	}

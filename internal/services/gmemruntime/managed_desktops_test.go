@@ -89,3 +89,47 @@ func TestManagedFactsRejectUnknownAuthority(t *testing.T) {
 		t.Fatalf("managed write with an unknown lifecycle = %v, want ErrConflict", err)
 	}
 }
+
+// A directory that already exists with loose permissions must be repaired, not
+// rejected. Whoever creates gmem-dev first used to decide whether the desktop
+// would ever open: godex-memory-migrate takes a lock below it and the generic
+// atomic writer mkdirs 0755, so a migration run left every later request failing.
+func TestEnsurePrivateDirRepairsLooseMode(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "gmem-dev")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateDir(dir); err != nil {
+		t.Fatalf("ensurePrivateDir on a 0755 directory = %v, want repair", err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("mode after repair = %04o, want 0700", perm)
+	}
+}
+
+// A symlinked component must never be followed: repairing its mode would mean
+// chmod-ing a directory outside the store.
+func TestEnsurePrivateDirRejectsSymlinkWithPath(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "real")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "gmem-dev")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	err := ensurePrivateDir(link)
+	if err == nil {
+		t.Fatal("ensurePrivateDir accepted a symlink")
+	}
+	// The message must name the offending path: the old one named neither the
+	// path nor the mode, which left the operator with nothing to act on.
+	if !strings.Contains(err.Error(), link) {
+		t.Fatalf("error %q does not name the offending path", err)
+	}
+}

@@ -3,6 +3,7 @@ package gmemruntime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -11,16 +12,33 @@ import (
 	"github.com/tim5wang/godex/internal/services/memorytarget"
 )
 
+// ensurePrivateDir guarantees dir exists, is a real directory (not a symlink or
+// file), and is readable only by its owner.
+//
+// A directory that exists but is too permissive is REPAIRED rather than rejected.
+// The directory is one we create ourselves, and 0700 is strictly tighter than any
+// mode that reaches this branch, so tightening cannot widen access or lose data.
+// Without the repair, whoever created the directory first decided whether the
+// desktop would ever open: godex-memory-migrate acquires a lock below gmem-dev and
+// the generic write helpers used to mkdir 0755, which left every request failing
+// for the lifetime of the process with a message that named neither the path nor
+// the mode actually found.
 func ensurePrivateDir(dir string) error {
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
+	// Lstat, not Stat: a symlinked component must be rejected, never followed.
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
-		return errors.New("runtime memory directory must be private and must not be a symlink")
+	if !info.IsDir() {
+		return fmt.Errorf("runtime memory path %q must be a directory, but it is a symlink or file", dir)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("runtime memory directory %q must be private (found mode %04o); chmod to 0700 failed: %w", dir, perm, err)
+		}
 	}
 	return nil
 }

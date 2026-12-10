@@ -36,6 +36,9 @@ func (s *BrowserService) Close(sessionID, pageID string) error {
 	if len(s.pages[sessionID]) == 0 {
 		delete(s.pages, sessionID)
 	}
+	// A closed page cannot be under manual control; leaving the record behind would
+	// make a FUTURE page with the same ID look taken over.
+	s.clearTakeover(sessionID, pageID)
 	return nil
 }
 
@@ -321,6 +324,8 @@ func defaultDownloadBrowser(ctx context.Context, rootDir string) (string, error)
 }
 
 func (s *BrowserService) stopLocked() {
+	// Every page is being closed below, so every takeover record dies with them.
+	s.clearAllTakeovers()
 	for sessionID, pages := range s.pages {
 		for pageID, state := range pages {
 			_ = state.page.Close()

@@ -18,7 +18,7 @@ import (
 // modifier(s) down first and release in reverse order, which is what rod's
 // low-level Keyboard exposes.
 func (s *BrowserService) PressKey(ctx context.Context, sessionID, pageID, key string, modifiers []string) error {
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return err
 	}

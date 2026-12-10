@@ -38,7 +38,7 @@ func (s *BrowserService) Reload(ctx context.Context, sessionID, pageID string) e
 
 // Hover moves the mouse over the element matching locator.
 func (s *BrowserService) Hover(ctx context.Context, sessionID, pageID string, locator BrowserLocator) error {
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func (s *BrowserService) Hover(ctx context.Context, sessionID, pageID string, lo
 // When locator is non-empty the viewport scrolls with the pointer over that
 // element (needed for scrollable inner panes).
 func (s *BrowserService) Scroll(ctx context.Context, sessionID, pageID, direction string, amount float64, locator BrowserLocator) error {
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return err
 	}
@@ -149,7 +149,7 @@ func (s *BrowserService) Cookies(ctx context.Context, sessionID, pageID string) 
 // SetCookies installs cookies on the page. Each entry needs at least name and
 // value; domain/path default to the current page's origin.
 func (s *BrowserService) SetCookies(ctx context.Context, sessionID, pageID string, cookies []map[string]any) error {
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return err
 	}
@@ -184,7 +184,7 @@ func (s *BrowserService) SetCookies(ctx context.Context, sessionID, pageID strin
 
 // ClearCookies drops all cookies for the browser context.
 func (s *BrowserService) ClearCookies(ctx context.Context, sessionID, pageID string) error {
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return err
 	}
@@ -229,8 +229,12 @@ func (s *BrowserService) ElementText(ctx context.Context, sessionID, pageID stri
 }
 
 // withPage runs fn against the page under the standard action timeout.
+//
+// It goes through the takeover gate: every current caller (go_back / go_forward /
+// reload / input_text) mutates the page, and a user-driven page must not be
+// navigated or typed into by the agent behind their cursor.
 func (s *BrowserService) withPage(ctx context.Context, sessionID, pageID string, fn func(page *rod.Page) error) error {
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return err
 	}

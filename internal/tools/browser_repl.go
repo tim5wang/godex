@@ -114,7 +114,7 @@ type BrowserRunResult struct {
 // 求值（脚本自己 return），这样 evalJS("document.title") 和
 // evalJS("const a=1; return a+1") 都能用。
 func (s *BrowserService) EvalJS(ctx context.Context, sessionID, pageID, expr string) (any, error) {
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return nil, err
 	}

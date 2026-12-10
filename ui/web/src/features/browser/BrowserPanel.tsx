@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { godexPalette } from "../../theme/palette";
-import { Button, Empty, Space, Spin, Tooltip, Typography } from "antd";
+import { Button, Empty, Space, Spin, Tooltip, Typography, App as AntApp } from "antd";
 import {
   PushpinOutlined,
   PushpinFilled,
@@ -10,12 +10,26 @@ import {
   ChromeOutlined,
   DownOutlined,
   UpOutlined,
+  UserSwitchOutlined,
 } from "@ant-design/icons";
-import { apiURL } from "../../lib/apiClient";
+import { apiURL, request } from "../../lib/apiClient";
 import { useI18n } from "../../i18n";
 import { useBrowserViewStore } from "./browserViewStore";
 import { BrowserActionLog } from "./BrowserActionLog";
 import { VIEWPORT_DEBOUNCE_MS, fitFrameBox, viewportMessage, viewportQueryParams } from "./frameViewport";
+import {
+  INPUT_FLUSH_MS,
+  MAX_ACTIONS_PER_BATCH,
+  type BoxRect,
+  type BrowserInputAction,
+  inputBatch,
+  isHoverDue,
+  keyActions,
+  moveActions,
+  pointerButton,
+  pressActions,
+  wheelActions,
+} from "./browserInput";
 
 /**
  * Browser use dock panel (PRD docs/prd-browser-use-inside.md, 方案 A).
@@ -92,6 +106,7 @@ function dataURLFromFrame(payload: unknown, codec?: string): string | null {
 
 export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelProps) {
   const { t } = useI18n();
+  const { message: antMessage } = AntApp.useApp();
   const view = useBrowserViewStore((state) => state.view);
   const follow = useBrowserViewStore((state) => state.follow);
   const setFollow = useBrowserViewStore((state) => state.setFollow);
@@ -112,6 +127,270 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
   const wsRef = useRef<WebSocket | null>(null);
   const firstFrameTimerRef = useRef<number | null>(null);
   const mock = useMemo(mockEnabled, []);
+
+  // ---- manual input (P2) --------------------------------------------------
+  //
+  // "Takeover" is explicit on purpose. The panel does NOT try to guess that the
+  // user is busy (a hover is not intent); the user says so, the backend refuses
+  // agent automation for that page, and the picture says so with a coloured border
+  // so nobody forgets to hand it back.
+  const [takeover, setTakeover] = useState(false);
+  const [inputError, setInputError] = useState<string | null>(null);
+  // The page the backend is streaming. Input must name it: a session can hold
+  // several pages and acting on "the default one" could click in the wrong tab.
+  const takeoverRef = useRef(false);
+  const pageIDRef = useRef("");
+  // Queued actions, flushed in order: a click is down+mouseup+click and a drag is
+  // down+moves+up, so dropping the order would silently turn a drag into a click.
+  const pendingInputRef = useRef<BrowserInputAction[]>([]);
+  const flushTimerRef = useRef<number | null>(null);
+  const hoverSentAtRef = useRef(0);
+  const frameBoxRef = useRef<HTMLDivElement | null>(null);
+  // Latest frame/box sizes for the flush callback (a request must use the size at
+  // send time, not the size captured when the queue was created).
+  const geometryRef = useRef<{ frame: { width: number; height: number } | null }>({ frame: null });
+  geometryRef.current.frame = frameSize;
+
+  const boxRect = useCallback((): BoxRect | null => {
+    const node = frameBoxRef.current;
+    if (!node) return null;
+    const rect = node.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+  }, []);
+
+  // flushInput sends the queued batch. It is deliberately best-effort: a failed
+  // input must never take the picture down, so the error is shown and the frame
+  // stream is left alone.
+  const flushInput = useCallback(() => {
+    if (flushTimerRef.current) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    const actions = pendingInputRef.current;
+    pendingInputRef.current = [];
+    if (actions.length === 0) return;
+    const rect = boxRect();
+    if (!rect) return;
+    const batch = inputBatch(
+      sessionId,
+      { width: rect.width, height: rect.height },
+      geometryRef.current.frame,
+      actions,
+      pageIDRef.current || undefined,
+    );
+    if (!batch) return;
+    void request("/browser/input", { method: "POST", body: JSON.stringify(batch) }, token ?? null)
+      .then(() => setInputError(null))
+      .catch((err: unknown) => {
+        // Surface the server's message: it names WHICH action could not be mapped or
+        // which key is unsupported, which is the only way to fix a mis-scaled panel.
+        const message = err instanceof Error ? err.message : String(err);
+        setInputError(t("browser.inputFailed", { message }, `Manual input failed: ${message}`));
+      });
+  }, [boxRect, sessionId, t, token]);
+
+  const queueInput = useCallback(
+    (actions: BrowserInputAction[]) => {
+      if (actions.length === 0) return;
+      const queue = pendingInputRef.current;
+      for (const action of actions) {
+        if (queue.length >= MAX_ACTIONS_PER_BATCH) break;
+        queue.push(action);
+      }
+      // A full queue goes out immediately instead of being capped and dropped.
+      if (queue.length >= MAX_ACTIONS_PER_BATCH) {
+        flushInput();
+        return;
+      }
+      if (flushTimerRef.current === null) {
+        flushTimerRef.current = window.setTimeout(flushInput, INPUT_FLUSH_MS);
+      }
+    },
+    [flushInput],
+  );
+
+  const setTakeoverState = useCallback(
+    (active: boolean) => {
+      takeoverRef.current = active;
+      setTakeover(active);
+      if (!active) {
+        // Handing back drops anything queued: those bytes belonged to the moment
+        // the user gave the page away and must not arrive after the agent resumes.
+        pendingInputRef.current = [];
+        if (flushTimerRef.current) {
+          window.clearTimeout(flushTimerRef.current);
+          flushTimerRef.current = null;
+        }
+      }
+    },
+    [],
+  );
+
+  const toggleTakeover = useCallback(() => {
+    const next = !takeoverRef.current;
+    const pageID = pageIDRef.current;
+    if (!pageID) {
+      setInputError(t("browser.inputNoPage", undefined, "Wait for the first frame before taking over."));
+      return;
+    }
+    // Optimistic: the picture must respond under the user's finger. A rejected
+    // request rolls the state back so the UI never claims control it does not have.
+    setTakeoverState(next);
+    void request(
+      "/browser/takeover",
+      { method: "POST", body: JSON.stringify({ session: sessionId, page_id: pageID, active: next }) },
+      token ?? null,
+    )
+      .then(() => {
+        setInputError(null);
+        // Feedback that the AGENT can act again. Without this the user has no way
+        // to tell "I handed the page back" from "I clicked and nothing happened",
+        // and a silent resume is exactly what makes the agent look broken.
+        if (!next) {
+          void antMessage.success(t("browser.takeoverReleased", undefined, "Page handed back — agent automation resumed."));
+        }
+      })
+      .catch((err: unknown) => {
+        setTakeoverState(!next);
+        const message = err instanceof Error ? err.message : String(err);
+        setInputError(t("browser.inputFailed", { message }, `Manual input failed: ${message}`));
+      });
+  }, [antMessage, sessionId, setTakeoverState, t, token]);
+
+  // ---- pointer / keyboard capture -----------------------------------------
+  //
+  // Every handler below is inert unless the user has taken control: forwarding
+  // events in the default state would make the panel fight whatever the agent is
+  // doing, which is the exact problem the takeover switch exists to prevent.
+
+  const handlePointerDown = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      if (!takeoverRef.current) return;
+      const button = pointerButton(event.button);
+      const rect = boxRect();
+      if (!button || !rect) return;
+      // Focus the frame so keyboard input has a target without the user having to
+      // click twice (the first click would otherwise only move focus).
+      event.currentTarget.focus({ preventScroll: true });
+      const actions = pressActions("down", rect, event.clientX, event.clientY, button, event.detail);
+      if (actions) queueInput(actions);
+    },
+    [boxRect, queueInput],
+  );
+
+  const handlePointerUp = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      if (!takeoverRef.current) return;
+      const button = pointerButton(event.button);
+      const rect = boxRect();
+      if (!button || !rect) return;
+      const actions = pressActions("up", rect, event.clientX, event.clientY, button, event.detail);
+      if (actions) queueInput(actions);
+    },
+    [boxRect, queueInput],
+  );
+
+  const handlePointerMove = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      if (!takeoverRef.current) return;
+      const now = Date.now();
+      // Hover is the flood risk: a pointer sweep fires hundreds of events and each
+      // one is a CDP roundtrip. Throttled to HOVER_THROTTLE_MS (75ms), which is
+      // imperceptible to the user and ~20x cheaper on the bus.
+      if (!isHoverDue(hoverSentAtRef.current, now)) return;
+      const rect = boxRect();
+      if (!rect) return;
+      const actions = moveActions(rect, event.clientX, event.clientY);
+      if (actions.length === 0) return;
+      hoverSentAtRef.current = now;
+      queueInput(actions);
+    },
+    [boxRect, queueInput],
+  );
+
+  // Leaving the picture resets the throttle so re-entry reports a position at once
+  // (otherwise the cursor would look frozen for up to one window).
+  const handlePointerLeave = useCallback(() => {
+    hoverSentAtRef.current = 0;
+  }, []);
+
+  // The page's own context menu is what a right click is FOR; the panel's browser
+  // menu would replace it, so it is suppressed only while the user has control.
+  const handleContextMenu = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    if (!takeoverRef.current) return;
+    event.preventDefault();
+  }, []);
+
+  const handleKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!takeoverRef.current) return;
+      // Esc hands the page back. It is a panel-level shortcut, not a page key: the
+      // user needs a way out that does not require finding the button again (and it
+      // matches how fullscreen already exits).
+      if (event.key === "Escape") {
+        event.preventDefault();
+        toggleTakeover();
+        return;
+      }
+      const actions = keyActions({
+        key: event.key,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+        isComposing: event.nativeEvent.isComposing,
+      });
+      if (!actions) {
+        // Dropping silently would look like a broken keyboard. The two reasons are
+        // IME (no composition support) and modifier combos (no modifier support),
+        // and both deserve to be visible rather than mysterious.
+        if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.length === 1) {
+          setInputError(
+            t("browser.imeUnsupported", undefined, "Chinese/Japanese/Korean input (IME) is not supported here — type ASCII, or paste inside the page."),
+          );
+        }
+        return;
+      }
+      event.preventDefault();
+      queueInput(actions);
+    },
+    [queueInput, t, toggleTakeover],
+  );
+
+  // Wheel must be a NATIVE non-passive listener: React attaches wheel listeners as
+  // passive, and a passive listener cannot preventDefault — the panel would scroll
+  // in addition to the forwarded wheel, so the picture and the page would move at
+  // once. Re-attached whenever the picture appears (the node only exists then).
+  useEffect(() => {
+    const node = frameBoxRef.current;
+    if (!node) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!takeoverRef.current) return;
+      const node = frameBoxRef.current;
+      if (!node) return;
+      // Always stop the panel's own scrolling, even when the event is dropped for
+      // being outside the picture: the frame region must never scroll by itself.
+      event.preventDefault();
+      const rect = boxRect();
+      if (!rect) return;
+      const actions = wheelActions(rect, event.clientX, event.clientY, event.deltaX, event.deltaY, event.deltaMode);
+      if (actions.length === 0) return;
+      queueInput(actions);
+    };
+    node.addEventListener("wheel", onWheel, { passive: false });
+    return () => node.removeEventListener("wheel", onWheel);
+    // Re-attached when the picture appears (the node only exists then). Keyed on the
+    // stream state + frame rather than the derived `showFrame` because the derived
+    // value is declared later in the component.
+  }, [boxRect, queueInput, takeover, streamState, frameSrc]);
+
+  // Anything still queued when the panel goes away must still be delivered: a click
+  // whose mouseup was the last event before unmount would otherwise be swallowed.
+  useEffect(() => {
+    return () => {
+      if (pendingInputRef.current.length > 0) flushInput();
+    };
+  }, [flushInput]);
 
   // Container ref for the frame viewport (the box that gets fullscreened).
   const surfaceRef = useRef<HTMLDivElement | null>(null);
@@ -137,6 +416,10 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
 
   const handleFrame = useCallback((msg: FrameMessage) => {
     setStreamState("live");
+    // Remember which page the frames come from: manual input acts on THAT page.
+    // Both spellings are accepted (page_id on the wire, pageID from the mock).
+    const incomingPageID = (msg.page_id || msg.pageID || "").trim();
+    if (incomingPageID) pageIDRef.current = incomingPageID;
     if (msg.url || msg.title) {
       setFrameInfo((prev) => ({ url: msg.url || prev.url, title: msg.title || prev.title }));
     }
@@ -413,6 +696,30 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
                 />
               </Tooltip>
             ) : null}
+            {/* Manual control switch (P2). Visible even before the first frame so a
+                user who only wants to drive the page can find it, but disabled until
+                the page ID is known (input must name its page). */}
+            <Tooltip
+              title={
+                takeover
+                  ? t("browser.takeoverReleaseHint", undefined, "Hand the page back to the agent")
+                  : t("browser.takeoverHint", undefined, "Take control: click, type and scroll the page yourself (agent automation pauses)")
+              }
+            >
+              <Button
+                type={takeover ? "primary" : "text"}
+                danger={takeover}
+                size="small"
+                icon={<UserSwitchOutlined />}
+                aria-label={takeover ? t("browser.takeoverRelease", undefined, "Hand back") : t("browser.takeoverTake", undefined, "Take control")}
+                aria-pressed={takeover}
+                data-testid="browser-takeover-toggle"
+                disabled={!showFrame}
+                onClick={toggleTakeover}
+              >
+                {takeover ? t("browser.takeoverRelease", undefined, "Hand back") : t("browser.takeoverTake", undefined, "Take control")}
+              </Button>
+            </Tooltip>
             <Tooltip title="Open in new window">
               <Button
                 type="text"
@@ -432,6 +739,24 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
         >
           {effectiveUrl}
         </Typography.Text>
+        {/* Takeover banner: the coloured frame already says "you are driving", but a
+            forgotten takeover is the failure mode that makes the AGENT look broken
+            (its actions are refused), so the reason is spelled out here too. */}
+        {takeover ? (
+          <Typography.Text
+            style={{ fontSize: 12, display: "block", marginTop: 2, color: godexPalette.warning }}
+            data-testid="browser-takeover-banner"
+          >
+            {t("browser.takeoverActive", undefined, "You are controlling this page — agent automation is paused.")}
+            {" "}
+            {t("browser.takeoverNoIme", undefined, "Typing supports ASCII and the usual keys; Chinese/Japanese input (IME) is not supported.")}
+          </Typography.Text>
+        ) : null}
+        {inputError ? (
+          <Typography.Text type="danger" style={{ fontSize: 12, display: "block", marginTop: 2 }} data-testid="browser-input-error">
+            {inputError}
+          </Typography.Text>
+        ) : null}
       </div>
 
       {/* Live action log: what the agent is doing right now. A frame alone
@@ -444,12 +769,86 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
         style={{ flex: 1, minHeight: 0, overflow: "auto", background: "#111", display: "flex", alignItems: "center", justifyContent: "center" }}
       >
         {showFrame ? (
-          <div style={{ ...pictureBox, display: "flex", alignItems: "center", justifyContent: "center" }} data-testid="browser-frame-box">
+          <div
+            ref={frameBoxRef}
+            style={{
+              ...pictureBox,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              position: "relative",
+              // Takeover is shown as a coloured frame around the picture: it is
+              // visible in fullscreen too (where the toolbar is hidden) and does not
+              // cover any page pixels the user needs to click.
+              ...(takeover
+                ? { outline: `2px solid ${godexPalette.warning}`, outlineOffset: 0, cursor: "default" }
+                : { cursor: "default" }),
+            }}
+            data-testid="browser-frame-box"
+            data-takeover={takeover ? "true" : "false"}
+            onMouseDown={handlePointerDown}
+            onMouseUp={handlePointerUp}
+            onMouseMove={handlePointerMove}
+            onMouseLeave={handlePointerLeave}
+            // React's wheel listener is passive by default, so the browser's own
+            // scroll would run ALONGSIDE the forwarded wheel event — the panel would
+            // scroll and the page would scroll, at different rates. The ref-based
+            // native listener below is the only way to preventDefault it.
+            onContextMenu={handleContextMenu}
+            tabIndex={takeover ? 0 : -1}
+            onKeyDown={handleKeyDown}
+            aria-label={takeover ? t("browser.takeoverFrameLabel", undefined, "Agent browser page — you have control") : undefined}
+          >
             <img
               src={frameSrc}
               alt={`Agent browser: ${effectiveTitle}`}
-              style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
+              style={{ width: "100%", height: "100%", objectFit: "contain", display: "block", pointerEvents: "none", userSelect: "none" }}
+              draggable={false}
             />
+            {takeover ? (
+              <div
+                style={{
+                  position: "absolute",
+                  top: 6,
+                  left: 6,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  padding: "2px 4px 2px 8px",
+                  borderRadius: 4,
+                  background: godexPalette.warning,
+                  color: "#fff",
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+                data-testid="browser-takeover-badge"
+                // The badge carries a live button, so it must receive clicks — but
+                // they must NOT reach the page-input handlers underneath (returning
+                // control would otherwise also click the page at that spot).
+                onMouseDown={(event) => event.stopPropagation()}
+                onMouseUp={(event) => event.stopPropagation()}
+                onClick={(event) => event.stopPropagation()}
+                onWheel={(event) => event.stopPropagation()}
+              >
+                <span>{t("browser.takeoverBadge", undefined, "You have control")}</span>
+                {/* In-place hand-back: the sticker is always visible while the user
+                    holds the page, so returning control must not require scrolling
+                    back to the toolbar to find the toggle. */}
+                <Button
+                  size="small"
+                  danger
+                  type="primary"
+                  icon={<UserSwitchOutlined />}
+                  data-testid="browser-takeover-badge-release"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    toggleTakeover();
+                  }}
+                >
+                  {t("browser.takeoverRelease", undefined, "Hand back")}
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : streamState === "connecting" ? (
           <Space direction="vertical" align="center" style={{ color: "#ccc", padding: 16 }}>

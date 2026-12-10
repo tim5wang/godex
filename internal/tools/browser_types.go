@@ -195,6 +195,13 @@ type BrowserService struct {
 	// the resulting picture. Optional: nil is a no-op.
 	stepNotifier func(sessionID string, step BrowserStep)
 
+	// takeoverMu guards takeovers, the per-(session, page) manual-control state.
+	// While an entry is active the Agent's mutating automation is refused, so the
+	// human and the agent cannot fight over the same cursor. Guarded by its own
+	// mutex (not s.mu) so a takeover check never queues behind a browser launch.
+	takeoverMu sync.Mutex
+	takeovers  map[string]BrowserTakeover
+
 	// adoptMu guards lastAdoptAt, the per-session throttle for pulling pages an
 	// external driver created into this session's registry.
 	adoptMu     sync.Mutex

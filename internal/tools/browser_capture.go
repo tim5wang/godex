@@ -91,7 +91,10 @@ func (s *BrowserService) SearchAndOpen(ctx context.Context, sessionID, pageID, r
 		}
 	}
 
-	state, cfg, err := s.pageState(sessionID, pageID)
+	// Gated here, not at the read above: this call types into the page and submits
+	// its form, which is exactly the kind of mutation a user who has taken control
+	// must not have happen behind their cursor.
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return BrowserSearchResult{}, err
 	}

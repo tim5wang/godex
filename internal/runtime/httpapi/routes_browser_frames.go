@@ -79,6 +79,13 @@ func registerBrowserFrameRoutes(mux *http.ServeMux, service *backend.Service, pr
 		}
 		return service.BrowserService()
 	}, protected, tokenProvider)
+	// The manual-input + takeover channel (P2) is mounted here rather than at the
+	// wiring site because it is the SAME surface as the frame stream (same browser
+	// service, same web-token gate, same session ownership rule) and this package's
+	// allowed-file boundary keeps the browser routes together. A split that mounted
+	// the read-only picture one place and its input channel another is how the two
+	// drift onto different auth.
+	registerBrowserInputRoutes(mux, service, protected, tokenProvider)
 }
 
 // registerBrowserFrameRoutesWithProvider is the injectable core of the

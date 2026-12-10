@@ -187,7 +187,7 @@ func (s *BrowserService) Navigate(ctx context.Context, sessionID, pageID, rawURL
 	if _, err := validateRemoteURL(rawURL, s.cfg.AllowPrivateHosts); err != nil {
 		return BrowserPage{}, err
 	}
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return BrowserPage{}, err
 	}
@@ -241,7 +241,7 @@ func (s *BrowserService) Snapshot(ctx context.Context, sessionID, pageID string,
 }
 
 func (s *BrowserService) Click(ctx context.Context, sessionID, pageID, ref string) error {
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return err
 	}
@@ -266,7 +266,7 @@ func (s *BrowserService) Click(ctx context.Context, sessionID, pageID, ref strin
 }
 
 func (s *BrowserService) Type(ctx context.Context, sessionID, pageID, ref, text string) error {
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return err
 	}
@@ -304,7 +304,7 @@ throw new Error("element does not accept text input");
 }
 
 func (s *BrowserService) Press(ctx context.Context, sessionID, pageID, key string) error {
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return err
 	}
@@ -412,7 +412,7 @@ func (s *BrowserService) Find(ctx context.Context, sessionID, pageID string, loc
 }
 
 func (s *BrowserService) ClickTarget(ctx context.Context, sessionID, pageID string, locator BrowserLocator) error {
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return err
 	}
@@ -452,7 +452,7 @@ func (s *BrowserService) clickElementOnPageLocked(page *rod.Page, selector strin
 }
 
 func (s *BrowserService) TypeTarget(ctx context.Context, sessionID, pageID string, locator BrowserLocator, text string) error {
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return err
 	}
@@ -594,7 +594,7 @@ func (s *BrowserService) UploadFiles(ctx context.Context, sessionID, pageID stri
 	if len(paths) == 0 {
 		return fmt.Errorf("upload_file requires at least one path")
 	}
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return err
 	}
@@ -676,7 +676,7 @@ func (s *BrowserService) Download(ctx context.Context, sessionID, pageID string,
 			return BrowserDownloadResult{}, err
 		}
 	}
-	state, cfg, err := s.pageState(sessionID, pageID)
+	state, cfg, err := s.agentPageState(sessionID, pageID)
 	if err != nil {
 		return BrowserDownloadResult{}, err
 	}

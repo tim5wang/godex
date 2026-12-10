@@ -3,6 +3,7 @@ import { Alert, Button, Progress, Space, Tag, Tooltip, Typography } from "antd";
 import { CaretDownOutlined, CaretRightOutlined, RobotOutlined, ToolOutlined, WarningOutlined } from "@ant-design/icons";
 import { MarkdownContent } from "./MarkdownContent";
 import type { FeedItem, SubagentProgressItem } from "../lib/types";
+import { useSubagentCardText } from "./subagentCard.i18n";
 
 interface SubagentCardProps {
   item: FeedItem;
@@ -12,11 +13,16 @@ interface SubagentCardProps {
 }
 
 export function SubagentCard({ item, onToggle, defaultExpanded = false, actions }: SubagentCardProps) {
+  const tx = useSubagentCardText();
   const [localExpanded, setLocalExpanded] = useState(defaultExpanded);
   const expanded = onToggle ? item.expanded ?? defaultExpanded : localExpanded;
   const latest = latestSubagentProgress(item);
   const activity = item.lastRecoveryHint || latest?.recoveryHint || item.lastRunnerPhase || latest?.phase || item.lastToolName || latest?.toolName || "";
-  const detail = latest?.error || item.error || latest?.message || latest?.result || item.body || item.summary || item.objective || "Subagent job updated.";
+  // A job with nothing to report yet says what it was asked to do, rather than the stock
+  // "job updated" line the feed body carries as a placeholder.
+  const stock = "Subagent job updated.";
+  const said = [latest?.error, item.error, latest?.message, latest?.result, item.body, item.summary].find((text) => text && text !== stock);
+  const detail = said || item.objective || stock;
   const status = item.status || latest?.status || "updated";
   const progress = progressForSubagentStatus(status, item.progress?.length ?? 0);
   const maxTurnsReached = isMaxTurnsError(detail);
@@ -39,17 +45,17 @@ export function SubagentCard({ item, onToggle, defaultExpanded = false, actions 
               {item.title}
             </Typography.Text>
           </Tooltip>
-          <Tag color={subagentStatusColor(status)}>{status}</Tag>
+          <Tag color={subagentStatusColor(status)}>{tx.status(status)}</Tag>
           {item.sequence ? <Tag>#{item.sequence}</Tag> : null}
           {item.lastRunnerPhase || item.phase ? <Tag>{item.lastRunnerPhase || item.phase}</Tag> : null}
         </Space>
         <Space size={4}>
           {actions}
-          <Tooltip title={expanded ? "Hide details" : "Show details"}>
+          <Tooltip title={expanded ? tx.hide : tx.show}>
             <Button
               className="subagent-card-toggle"
               icon={expanded ? <CaretDownOutlined /> : <CaretRightOutlined />}
-              aria-label={expanded ? "Hide subagent details" : "Show subagent details"}
+              aria-label={expanded ? tx.hide : tx.show}
               onClick={toggleDetails}
               size="small"
               type="text"
@@ -68,40 +74,41 @@ export function SubagentCard({ item, onToggle, defaultExpanded = false, actions 
 
       {activity ? (
         <Typography.Text type="secondary" className="subagent-card-activity">
-          Current: {activity}
+          {tx.current}: {activity}
         </Typography.Text>
       ) : null}
 
-      <div className="subagent-card-meta">
-        {item.jobId ? <MetaTag value={item.jobId} /> : null}
-        {item.objective ? <MetaTag label="objective" value={item.objective} color="cyan" /> : null}
-        {item.identityId ? <MetaTag label="identity" value={item.identityId} /> : null}
-        {item.parentTurnId ? <MetaTag label="turn" value={item.parentTurnId} /> : null}
-        {item.agentType ? <MetaTag value={item.agentType} /> : null}
-        {item.roleId ? <MetaTag label="role" value={item.roleId} color="purple" /> : null}
-        {item.roleName ? <MetaTag value={item.roleName} color="purple" /> : null}
-        {item.packageName ? <MetaTag value={item.packageName} /> : null}
-        {item.budgetHint ? <MetaTag label="budget" value={item.budgetHint} /> : null}
-        {item.maxTurns ? <MetaTag label="max turns" value={String(item.maxTurns)} color={maxTurnsReached ? "red" : undefined} /> : null}
-        {iterationLabel ? <MetaTag label="iter" value={iterationLabel} color={maxTurnsReached ? "red" : undefined} /> : null}
-        {item.modelRequestCount ? <MetaTag label="calls" value={String(item.modelRequestCount)} /> : null}
-        {item.toolCallCount ? <MetaTag label="tools" value={String(item.toolCallCount)} /> : null}
-        {item.modelHint ? <MetaTag label="model" value={item.modelHint} /> : null}
-        {item.lastToolName ? <MetaTag value={item.lastToolName} icon={<ToolOutlined />} /> : null}
-        {item.isolation ? <MetaTag label="isolation" value={item.isolation} color="geekblue" /> : null}
-        {item.workspaceOrigin ? <MetaTag label="origin" value={item.workspaceOrigin} /> : null}
-        {item.cleanupState ? <MetaTag label="cleanup" value={item.cleanupState} color={item.cleanupState === "cleaned" ? "green" : undefined} /> : null}
-        {item.mergeStatus ? <MetaTag label="merge" value={item.mergeStatus} /> : null}
-        {item.writeScope?.length ? <MetaTag label="scope" value={item.writeScope.join(", ")} /> : null}
-      </div>
-
       {expanded ? (
         <div className="subagent-card-details">
+          {/* Ids, limits and counters are reference detail: up to twenty tags on every card,
+              open or not, buried the two lines that say what the job is doing. */}
+          <div className="subagent-card-meta">
+            {item.jobId ? <MetaTag value={item.jobId} /> : null}
+            {item.objective ? <MetaTag label={tx.meta["objective"]} value={item.objective} color="cyan" /> : null}
+            {item.identityId ? <MetaTag label={tx.meta["identity"]} value={item.identityId} /> : null}
+            {item.parentTurnId ? <MetaTag label={tx.meta["turn"]} value={item.parentTurnId} /> : null}
+            {item.agentType ? <MetaTag value={item.agentType} /> : null}
+            {item.roleId ? <MetaTag label={tx.meta["role"]} value={item.roleId} color="purple" /> : null}
+            {item.roleName ? <MetaTag value={item.roleName} color="purple" /> : null}
+            {item.packageName ? <MetaTag value={item.packageName} /> : null}
+            {item.budgetHint ? <MetaTag label={tx.meta["budget"]} value={item.budgetHint} /> : null}
+            {item.maxTurns ? <MetaTag label={tx.meta["max turns"]} value={String(item.maxTurns)} color={maxTurnsReached ? "red" : undefined} /> : null}
+            {iterationLabel ? <MetaTag label={tx.meta["iter"]} value={iterationLabel} color={maxTurnsReached ? "red" : undefined} /> : null}
+            {item.modelRequestCount ? <MetaTag label={tx.meta["calls"]} value={String(item.modelRequestCount)} /> : null}
+            {item.toolCallCount ? <MetaTag label={tx.meta["tools"]} value={String(item.toolCallCount)} /> : null}
+            {item.modelHint ? <MetaTag label={tx.meta["model"]} value={item.modelHint} /> : null}
+            {item.lastToolName ? <MetaTag value={item.lastToolName} icon={<ToolOutlined />} /> : null}
+            {item.isolation ? <MetaTag label={tx.meta["isolation"]} value={item.isolation} color="geekblue" /> : null}
+            {item.workspaceOrigin ? <MetaTag label={tx.meta["origin"]} value={item.workspaceOrigin} /> : null}
+            {item.cleanupState ? <MetaTag label={tx.meta["cleanup"]} value={item.cleanupState} color={item.cleanupState === "cleaned" ? "green" : undefined} /> : null}
+            {item.mergeStatus ? <MetaTag label={tx.meta["merge"]} value={item.mergeStatus} /> : null}
+            {item.writeScope?.length ? <MetaTag label={tx.meta["scope"]} value={item.writeScope.join(", ")} /> : null}
+          </div>
           {maxTurnsReached ? (
             <Alert
               type="error"
               showIcon
-              message="Subagent reached its turn budget"
+              message={tx.budgetReached}
               description={detail}
               style={{ marginBottom: 12 }}
             />
@@ -115,9 +122,9 @@ export function SubagentCard({ item, onToggle, defaultExpanded = false, actions 
                     <Space size={6} wrap>
                       <Typography.Text strong>{entry.phase || entry.status || "update"}</Typography.Text>
                       {entry.toolName ? <Tag icon={<ToolOutlined />}>{entry.toolName}</Tag> : null}
-                      {entry.iteration ? <Tag>{entry.maxTurns ? `${entry.iteration}/${entry.maxTurns}` : `turn ${entry.iteration}`}</Tag> : null}
+                      {entry.iteration ? <Tag>{entry.maxTurns ? `${entry.iteration}/${entry.maxTurns}` : `${tx.turn} ${entry.iteration}`}</Tag> : null}
                       {entry.model ? <Tag>{entry.model}</Tag> : null}
-                      {entry.status ? <Tag color={subagentStatusColor(entry.status)}>{entry.status}</Tag> : null}
+                      {entry.status ? <Tag color={subagentStatusColor(entry.status)}>{tx.status(entry.status)}</Tag> : null}
                       {entry.timestamp ? <Typography.Text type="secondary">{formatSubagentTime(entry.timestamp)}</Typography.Text> : null}
                     </Space>
                     {entry.error ? (
@@ -133,19 +140,19 @@ export function SubagentCard({ item, onToggle, defaultExpanded = false, actions 
           ) : null}
           {item.worktreeDir ? (
             <div className="subagent-worktree">
-              <Typography.Text type="secondary">Worktree</Typography.Text>
+              <Typography.Text type="secondary">{tx.worktree}</Typography.Text>
               <Typography.Text code>{item.worktreeDir}</Typography.Text>
             </div>
           ) : null}
           {item.gitBranch ? (
             <div className="subagent-worktree">
-              <Typography.Text type="secondary">Git branch</Typography.Text>
+              <Typography.Text type="secondary">{tx.branch}</Typography.Text>
               <Typography.Text code>{item.gitBranch}</Typography.Text>
             </div>
           ) : null}
           {item.toolNames?.length ? (
             <div className="subagent-worktree">
-              <Typography.Text type="secondary">Allowed tools</Typography.Text>
+              <Typography.Text type="secondary">{tx.allowedTools}</Typography.Text>
               <Space size={4} wrap>
                 {item.toolNames.map((tool) => (
                   <MetaTag key={tool} value={tool} icon={<ToolOutlined />} />
@@ -155,7 +162,7 @@ export function SubagentCard({ item, onToggle, defaultExpanded = false, actions 
           ) : null}
           {item.capabilitySummary?.length ? (
             <div className="subagent-worktree">
-              <Typography.Text type="secondary">Capabilities</Typography.Text>
+              <Typography.Text type="secondary">{tx.capabilities}</Typography.Text>
               <Space size={4} wrap>
                 {item.capabilitySummary.map((capability) => (
                   <MetaTag key={capability} value={capability} />
@@ -165,13 +172,13 @@ export function SubagentCard({ item, onToggle, defaultExpanded = false, actions 
           ) : null}
           {item.prompt ? (
             <div className="subagent-worktree">
-              <Typography.Text type="secondary">Prompt</Typography.Text>
+              <Typography.Text type="secondary">{tx.prompt}</Typography.Text>
               <Typography.Text>{item.prompt}</Typography.Text>
             </div>
           ) : null}
           {item.lastRecoveryHint ? (
             <div className="subagent-worktree">
-              <Typography.Text type="secondary">Recovery hint</Typography.Text>
+              <Typography.Text type="secondary">{tx.recovery}</Typography.Text>
               <Typography.Text>{item.lastRecoveryHint}</Typography.Text>
             </div>
           ) : null}

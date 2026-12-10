@@ -1,25 +1,22 @@
 import { useCallback, useState, type ReactNode } from "react";
-import { Badge, Button, Card, Descriptions, Empty, List, Popconfirm, Progress, Space, Tag, Tooltip, Typography } from "antd";
+import { Button, Empty, Popconfirm, Progress, Space, Tag, Tooltip, Typography } from "antd";
 import {
   CheckOutlined,
   CloseOutlined,
-  CompressOutlined,
   DownOutlined,
   EyeOutlined,
   PlayCircleOutlined,
-  SafetyCertificateOutlined,
   StopOutlined,
   UpOutlined,
 } from "@ant-design/icons";
 import type { TaskOutcome } from "./taskCenterOutcome";
-import { outcomeIsActive, outcomeNeedsReview, taskOutcomeColor, taskOutcomeLabel } from "./taskCenterOutcome";
+import { outcomeNeedsUser, taskOutcomeColor, taskOutcomeLabel } from "./taskCenterOutcome";
 import { useTaskCenterText, type TaskCenterText } from "./taskCenter.i18n";
 import { AgentGraphDiagram } from "./panels/AgentGraphDiagram";
+import { statusLabel, useInspectorText } from "./panels/inspector.i18n";
 
 interface TaskCenterPanelProps {
   outcomes: TaskOutcome[];
-  collapsed: boolean;
-  onCollapsedChange: (collapsed: boolean) => void;
   reviewingJobId?: string;
   mergingJobId?: string;
   resumingJobId?: string;
@@ -37,132 +34,63 @@ interface TaskCenterPanelProps {
   onOpenReviewMergeCenter: (jobId?: string) => void;
 }
 
+/**
+ * The to-do list of one conversation: every delegated piece of work that is waiting on the
+ * user — changes to review, something blocked, something that failed.
+ *
+ * It used to show three lists ("all outcomes", "active", "review") where the second and third
+ * were subsets of the first, so the same row appeared two or three times and nothing said what
+ * kind of thing a row was. Work that is merely running or already finished is not a to-do; it
+ * lives in the Runs tab, which owns the detailed lists. Approvals are rendered by the caller
+ * with their own approve/deny controls, so permission outcomes are left out here.
+ */
 export function TaskCenterPanel(props: TaskCenterPanelProps) {
   const t = useTaskCenterText();
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
-  const [showDismissed, setShowDismissed] = useState(false);
-  const [actionableOnly, setActionableOnly] = useState(false);
-
   const dismiss = useCallback((id: string) => setDismissed((prev) => new Set(prev).add(id)), []);
-
-  // Actionable = needs the user: review / blocked / failed / pending approval.
-  // Pure running items are collapsed behind the toggle so the band focuses on
-  // what actually requires attention.
-  const isActionable = (o: TaskOutcome) =>
-    o.status === "ready_for_review" || o.status === "blocked" || o.status === "failed" || Boolean(o.permission);
-
-  const visibleOutcomes = props.outcomes.filter(
-    (o) => o.status !== "idle" && (showDismissed || !dismissed.has(o.id)) && (!actionableOnly || isActionable(o)),
-  );
-  const active = visibleOutcomes.filter(outcomeIsActive);
-  const review = visibleOutcomes.filter(outcomeNeedsReview);
-  const unresolved = visibleOutcomes.filter(
-    (o) => o.status === "blocked" || o.status === "failed" || o.status === "ready_for_review",
-  ).length;
+  const items = props.outcomes.filter((outcome) => outcomeNeedsUser(outcome) && !dismissed.has(outcome.id));
 
   return (
-    <section className={`task-center-band ${props.collapsed ? "task-center-band-collapsed" : ""}`}>
-      <Card
-        size="small"
-        className="task-center-card"
-        title={
-          <Space size={8} wrap>
-            <SafetyCertificateOutlined />
-            <span>{t.title}</span>
-            {unresolved ? <Badge count={unresolved} size="small" /> : null}
-          </Space>
-        }
-        extra={
-          <Space size={4}>
-            <Button type="text" size="small" icon={<EyeOutlined />} onClick={() => props.onOpenReviewMergeCenter()}>
-              {t.review}
-            </Button>
-            <Button
-              type={actionableOnly ? "primary" : "text"}
-              size="small"
-              icon={actionableOnly ? <UpOutlined /> : <DownOutlined />}
-              onClick={() => setActionableOnly((v) => !v)}
-            >
-              {actionableOnly ? t.showAll : t.actionableOnly}
-            </Button>
-            {dismissed.size > 0 ? (
-              <Button type="text" size="small" icon={showDismissed ? <UpOutlined /> : <DownOutlined />} onClick={() => setShowDismissed((v) => !v)}>
-                {showDismissed ? t.hideDismissed : `${t.showDismissed} (${dismissed.size})`}
-              </Button>
-            ) : null}
-            <Button type="text" size="small" icon={<CompressOutlined />} onClick={() => props.onCollapsedChange(!props.collapsed)}>
-              {props.collapsed ? t.expand : t.collapse}
-            </Button>
-          </Space>
-        }
-      >
-        {props.collapsed ? (
-          <CollapsedSummary outcomes={props.outcomes} t={t} />
-        ) : (
-          <div className="task-center-grid">
-            <TaskCenterSection title={t.outcomes} empty={t.noOutcomes}>
-              {visibleOutcomes.map((outcome) => (
-                <OutcomeRow key={outcome.id} outcome={outcome} t={t} onDismiss={dismiss} actions={<OutcomeActions outcome={outcome} t={t} {...props} />} />
-              ))}
-            </TaskCenterSection>
-            <TaskCenterSection title={t.active} empty={t.idle}>
-              {active.map((outcome) => (
-                <OutcomeRow key={outcome.id} outcome={outcome} compact t={t} onDismiss={dismiss} actions={<OutcomeActions outcome={outcome} t={t} {...props} />} />
-              ))}
-            </TaskCenterSection>
-            <TaskCenterSection title={t.review} empty={t.nothingReview}>
-              {review.map((outcome) => (
-                <OutcomeRow key={outcome.id} outcome={outcome} compact t={t} onDismiss={dismiss} actions={<OutcomeActions outcome={outcome} t={t} {...props} />} />
-              ))}
-            </TaskCenterSection>
-          </div>
-        )}
-      </Card>
+    <section className="task-center-list" data-testid="task-center">
+      <div className="task-center-section-title">
+        <Typography.Text strong>{t.needsYou}{items.length ? ` · ${items.length}` : ""}</Typography.Text>
+        <Space size={4}>
+          {dismissed.size > 0 ? (
+            <Button type="text" size="small" onClick={() => setDismissed(new Set())}>{`${t.showDismissed} (${dismissed.size})`}</Button>
+          ) : null}
+          <Button type="text" size="small" icon={<EyeOutlined />} onClick={() => props.onOpenReviewMergeCenter()}>{t.review}</Button>
+        </Space>
+      </div>
+      {items.length ? items.map((outcome) => (
+        <OutcomeRow key={outcome.id} outcome={outcome} t={t} onDismiss={dismiss} actions={<OutcomeActions outcome={outcome} t={t} {...props} />} />
+      )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t.nothingNeedsYou} />}
     </section>
   );
 }
 
-function TaskCenterSection({ title, empty, children, defaultCollapsed = false }: { title: string; empty: string; children: ReactNode[]; defaultCollapsed?: boolean }) {
-  const [collapsed, setCollapsed] = useState(defaultCollapsed);
-  const items = children.filter(Boolean);
-  return (
-    <div className="task-center-section">
-      <div className="task-center-section-title">
-        <Typography.Text strong>{title}</Typography.Text>
-        {items.length > 0 ? (
-          <Button type="text" size="small" icon={collapsed ? <DownOutlined /> : <UpOutlined />} onClick={() => setCollapsed((v) => !v)}>
-            {items.length}
-          </Button>
-        ) : null}
-      </div>
-      {collapsed ? null : items.length ? items : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={empty} />}
-    </div>
-  );
+/** What kind of work a row is, in the user's words rather than as an id. */
+function outcomeKind(outcome: TaskOutcome, t: TaskCenterText): string {
+  if (outcome.longTask) return t.kindLongTask;
+  if (outcome.worker) return t.kindSubagent;
+  return t.kindTurn;
 }
 
 function OutcomeRow({ outcome, compact = false, actions, t, onDismiss }: { outcome: TaskOutcome; compact?: boolean; actions?: ReactNode; t: TaskCenterText; onDismiss?: (id: string) => void }) {
-  const isTerminal = outcome.status === "merged" || outcome.status === "failed";
+  const isTerminal = outcome.status === "failed";
   const [expanded, setExpanded] = useState(false);
   const hasDetail = Boolean(outcome.longTask || outcome.worker);
   const toggleExpand = () => {
     if (hasDetail) setExpanded((v) => !v);
   };
   return (
-    <div className={`task-outcome-row ${compact ? "task-outcome-row-compact" : ""}`}>
+    <div className={`task-outcome-row ${compact ? "task-outcome-row-compact" : ""}`} data-status={outcome.status}>
       <div className="task-outcome-main" style={{ cursor: hasDetail ? "pointer" : undefined }} onClick={toggleExpand}>
         <Space size={6} wrap>
+          <Tooltip title={outcome.longTask?.longtask_id || outcome.longTask?.workflow_id || outcome.worker?.jobId}>
+            <Tag>{outcomeKind(outcome, t)}</Tag>
+          </Tooltip>
           <Tag color={taskOutcomeColor(outcome.status)}>{taskOutcomeLabel(outcome.status, t)}</Tag>
           {outcome.recovered ? <Tag color="green">{t.recovered}</Tag> : null}
-          {outcome.longTask ? (
-            <Tooltip title={outcome.longTask.longtask_id || outcome.longTask.workflow_id}>
-              <Tag>{shortId(outcome.longTask.longtask_id || outcome.longTask.workflow_id)}</Tag>
-            </Tooltip>
-          ) : null}
-          {outcome.worker?.jobId ? (
-            <Tooltip title={outcome.worker.jobId}>
-              <Tag color="cyan">{shortId(outcome.worker.jobId)}</Tag>
-            </Tooltip>
-          ) : null}
           {hasDetail ? (
             <Button type="text" size="small" icon={expanded ? <UpOutlined /> : <DownOutlined />} onClick={(e) => { e.stopPropagation(); toggleExpand(); }} />
           ) : null}
@@ -177,12 +105,16 @@ function OutcomeRow({ outcome, compact = false, actions, t, onDismiss }: { outco
             {outcome.recovered && outcome.longTask ? `${t.recovered} — ${outcome.longTask.longtask_id}. ${outcome.detail}` : outcome.detail}
           </Typography.Text>
         ) : null}
-        <Space size={8} align="center" style={{ width: "100%" }}>
-          <Progress percent={outcomeProgress(outcome)} size="small" status={progressStatus(outcome.status)} showInfo={false} style={{ flex: 1 }} />
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {outcomeProgressLabel(outcome)}
-          </Typography.Text>
-        </Space>
+        {/* A bar only where there is something to measure: a LongTask's stories. The made-up
+            percentages the other kinds used to get (48% for "running") measured nothing. */}
+        {outcome.longTask && outcome.longTask.total > 0 ? (
+          <Space size={8} align="center" style={{ width: "100%" }}>
+            <Progress percent={outcomeProgress(outcome)} size="small" status={progressStatus(outcome.status)} showInfo={false} style={{ flex: 1 }} />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {outcomeProgressLabel(outcome)}
+            </Typography.Text>
+          </Space>
+        ) : null}
       </div>
       <div className="task-outcome-actions">
         {actions}
@@ -213,61 +145,61 @@ function OutcomeDetail({ outcome, t }: { outcome: TaskOutcome; t: TaskCenterText
   );
 }
 
+/** Labelled lines instead of a bordered table; a line with nothing to say is left out. */
+function DetailLines({ rows }: { rows: Array<[string, ReactNode]> }) {
+  const shown = rows.filter(([, value]) => value !== undefined && value !== null && value !== "" && value !== 0);
+  return (
+    <dl className="task-detail-lines">
+      {shown.map(([label, value]) => (
+        <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+      ))}
+    </dl>
+  );
+}
+
 function LongTaskDetail({ longTask }: { longTask: NonNullable<TaskOutcome["longTask"]> }) {
+  const it = useInspectorText();
   const { graph, stories, run } = longTask;
-  const runningStory = stories.find((story) => story.status === "running");
-  const failedStory = stories.find((story) => story.status === "error" || story.status === "failed");
   return (
     <Space direction="vertical" size={8} style={{ width: "100%" }}>
       {graph && graph.nodes.length > 0 ? <AgentGraphDiagram graph={graph} /> : null}
-      <Descriptions size="small" column={1} bordered
-        items={[
-          { key: "status", label: "Status", children: longTask.status },
-          { key: "progress", label: "Progress", children: `${longTask.completed}/${longTask.total} completed` },
-          { key: "pending", label: "Pending", children: longTask.pending },
-          { key: "running", label: "Running", children: longTask.running },
-          { key: "failed", label: "Failed", children: longTask.failed },
-          ...(run?.blocked_by ? [{ key: "blocked_by", label: "Blocked by", children: run.blocked_by }] : []),
-          ...(run && run.iterations > 0 ? [{ key: "iterations", label: "Iterations", children: run.iterations }] : []),
-        ]}
-      />
+      <DetailLines rows={[
+        [it.progress, [`${longTask.completed}/${longTask.total} ${it.passed}`, longTask.running ? `${longTask.running} ${it.runningN}` : "", longTask.failed ? `${longTask.failed} ${it.failedN}` : ""].filter(Boolean).join(" · ")],
+        [it.blockedBy, run?.blocked_by],
+        [it.iterations, run?.iterations],
+      ]} />
       {stories.length > 0 ? (
-        <List
-          size="small"
-          header={<Typography.Text strong>Stories</Typography.Text>}
-          dataSource={stories}
-          renderItem={(story) => (
-            <List.Item>
-              <Space direction="vertical" size={2} style={{ width: "100%" }}>
-                <Space wrap size={4}>
-                  <Tag color={story.passes ? "green" : story.status === "error" ? "red" : story.status === "running" ? "processing" : "default"}>{story.id}</Tag>
-                  {story.status ? <Tag>{story.status}</Tag> : null}
-                  {story.verdict ? <Tag>{story.verdict}</Tag> : null}
-                  {story.commit_hash ? <Tag color="blue">commit {story.commit_hash.slice(0, 8)}</Tag> : null}
-                  {story.repair_attempts ? <Tag color="orange">repair x{story.repair_attempts}</Tag> : null}
-                </Space>
-                {story.title ? <Typography.Text>{story.title}</Typography.Text> : null}
-                {story.error ? <Typography.Text type="danger" ellipsis={{ tooltip: story.error }}>{story.error}</Typography.Text> : null}
-              </Space>
-            </List.Item>
-          )}
-        />
+        <div className="longtask-stories">
+          {stories.map((story) => {
+            const state = story.passes ? "done" : story.status === "error" || story.status === "failed" ? "failed" : story.status === "running" ? "running" : "pending";
+            return (
+              <div key={story.id} className="longtask-story-row" data-state={state}>
+                <span className="longtask-story-mark" aria-hidden="true">{state === "done" ? "✓" : state === "failed" ? "!" : state === "running" ? "●" : "○"}</span>
+                <Tooltip title={story.id}>
+                  <Typography.Text ellipsis className="longtask-story-title">{story.title || story.id}</Typography.Text>
+                </Tooltip>
+                <Typography.Text type="secondary" className="longtask-story-extra">
+                  {[statusLabel(it, story.status), story.commit_hash ? story.commit_hash.slice(0, 8) : "", story.repair_attempts ? `${it.repair} ×${story.repair_attempts}` : ""].filter(Boolean).join(" · ")}
+                </Typography.Text>
+                {story.error ? <Typography.Text type="danger" className="longtask-story-error" ellipsis={{ tooltip: story.error }}>{story.error}</Typography.Text> : null}
+              </div>
+            );
+          })}
+        </div>
       ) : null}
     </Space>
   );
 }
 
 function WorkerDetail({ worker }: { worker: NonNullable<TaskOutcome["worker"]> }) {
+  const it = useInspectorText();
   return (
-    <Descriptions size="small" column={1} bordered
-      items={[
-        { key: "objective", label: "Objective", children: worker.objective || "—" },
-        { key: "status", label: "Status", children: worker.status || "—" },
-        { key: "message", label: "Last message", children: worker.lastMessage || worker.lastRunnerPhase || worker.phase || "—" },
-        { key: "error", label: "Error", children: worker.error || "—" },
-        ...(worker.writeScope?.length ? [{ key: "write_scope", label: "Write scope", children: worker.writeScope.join(", ") }] : []),
-      ]}
-    />
+    <DetailLines rows={[
+      [it.objective, worker.objective],
+      [it.lastMessage, worker.lastMessage || worker.lastRunnerPhase || worker.phase],
+      [it.error, worker.error ? <Typography.Text type="danger">{worker.error}</Typography.Text> : ""],
+      [it.writeScope, worker.writeScope?.join(", ")],
+    ]} />
   );
 }
 
@@ -374,22 +306,6 @@ function OutcomeActions(props: TaskCenterPanelProps & { outcome: TaskOutcome; t:
           </Tooltip>
         </Popconfirm>
       ) : null}
-    </Space>
-  );
-}
-
-function CollapsedSummary({ outcomes, t }: { outcomes: TaskOutcome[]; t: TaskCenterText }) {
-  const counts = outcomes.reduce<Record<string, number>>((acc, outcome) => {
-    acc[outcome.status] = (acc[outcome.status] ?? 0) + 1;
-    return acc;
-  }, {});
-  return (
-    <Space size={8} wrap>
-      <Tag color={counts.running ? "processing" : "default"}>{counts.running ?? 0} {t.running}</Tag>
-      <Tag color={counts.blocked ? "gold" : "default"}>{counts.blocked ?? 0} {t.blocked}</Tag>
-      <Tag color={counts.ready_for_review ? "blue" : "default"}>{counts.ready_for_review ?? 0} {t.readyForReview}</Tag>
-      <Tag color={counts.merged ? "green" : "default"}>{counts.merged ?? 0} {t.merged}</Tag>
-      <Tag color={counts.failed ? "red" : "default"}>{counts.failed ?? 0} {t.failed}</Tag>
     </Space>
   );
 }

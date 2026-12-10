@@ -21,6 +21,8 @@ import {
 } from "antd";
 import { DeleteOutlined, EditOutlined, EyeOutlined, MessageOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SmileOutlined } from "@ant-design/icons";
 import { useI18n } from "../../i18n";
+import { listPackageRoles } from "../../lib/api";
+import { AvailableSubagentRoles } from "../chat/panels/TurnSubagentPanels";
 import { showError } from "../../lib/notifications";
 import { useSettingsStore } from "../../store/settings";
 import {
@@ -364,6 +366,11 @@ export function AgentTemplatesPage() {
       </div>
     );
 
+  const packageRolesQuery = useQuery({
+    queryKey: ["package-roles", token],
+    queryFn: async () => listPackageRoles(token || null, false),
+  });
+
   return (
     <div style={{ padding: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
@@ -591,6 +598,11 @@ export function AgentTemplatesPage() {
           </Space>
         </Form>
       </Drawer>
+      {/* The roles a subagent can be spawned as. They are configuration, not a conversation's
+          state, which is why they moved here from the chat's Status inspector. */}
+      <div style={{ marginTop: 16 }}>
+        <AvailableSubagentRoles items={packageRolesQuery.data ?? []} loading={packageRolesQuery.isLoading} />
+      </div>
     </div>
   );
 }

@@ -39,7 +39,7 @@ test("revokes a durable job action from its inspector", async ({ page }) => {
 
   await page.goto(`/chat/web/${sessionId}`);
   await page.getByRole("button", { name: "Status", exact: true }).click();
-  await page.getByRole("tab", { name: /Subagents/ }).click();
+  await page.getByRole("tab", { name: /^(Runs|运行)/ }).click();
   const section = page.locator(".subagent-inspector-item details.turn-capabilities");
   await section.getByText("Task capabilities", { exact: true }).click();
   await expect(section.locator("summary")).toContainText("1 / 4 calls used");

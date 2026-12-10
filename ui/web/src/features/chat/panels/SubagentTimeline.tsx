@@ -4,6 +4,7 @@ import { useI18n } from "../../../i18n";
 import { Button, Empty, Popover, Space, Tag, Tooltip, Typography } from "antd";
 import { AuditOutlined, CaretRightOutlined, FlagOutlined, PlusCircleOutlined, SendOutlined, SyncOutlined } from "@ant-design/icons";
 import { formatTimelineTime, shortTurnId } from "../../../lib/timelineUtils";
+import { useInspectorText } from "./inspector.i18n";
 
 type TimelineEventKind = "spawn" | "send_input" | "review" | "iterate" | "phase";
 
@@ -190,7 +191,7 @@ function TimelineEventRow({ event, last }: { event: LaneEvent; last: boolean }) 
       </Space>
       <Typography.Text strong>{event.label}</Typography.Text>
       {event.detail ? <Typography.Text type="secondary">{event.detail}</Typography.Text> : null}
-      <Typography.Text type="secondary">{new Date(event.time).toLocaleString()}</Typography.Text>
+      <Typography.Text type="secondary">{formatTimelineTime(new Date(event.time).toISOString())}</Typography.Text>
     </Space>
   );
 
@@ -237,12 +238,13 @@ function TimelineEventRow({ event, last }: { event: LaneEvent; last: boolean }) 
 }
 
 function TimelineToolbar({ showIssuesOnly, onChange }: { showIssuesOnly: boolean; onChange: (value: boolean) => void }) {
+  const it = useInspectorText();
   return (
     <Space size={6} wrap>
       <Button size="small" icon={<FlagOutlined />} type={showIssuesOnly ? "primary" : "default"} onClick={() => onChange(!showIssuesOnly)}>
-        {showIssuesOnly ? "All events" : "Issues / retries only"}
+        {showIssuesOnly ? it.allEvents : it.issuesOnly}
       </Button>
-      <Typography.Text type="secondary" style={{ fontSize: 11 }}>click an event for details</Typography.Text>
+      <Typography.Text type="secondary" style={{ fontSize: 11 }}>{it.clickForDetail}</Typography.Text>
     </Space>
   );
 }

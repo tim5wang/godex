@@ -5,9 +5,9 @@ import { create } from "zustand";
 // hand-rolled pattern as store/layoutPersistence.ts, kept independent
 // so the global workspace layout is untouched).
 
-export type DockTab = "files" | "terminal" | "tasks" | "workdesk" | "preview" | "status" | "browser";
+export type DockTab = "files" | "terminal" | "workdesk" | "preview" | "status" | "browser";
 
-export const DOCK_TABS: ReadonlyArray<DockTab> = ["files", "terminal", "tasks", "workdesk", "preview", "status", "browser"];
+export const DOCK_TABS: ReadonlyArray<DockTab> = ["files", "terminal", "workdesk", "preview", "status", "browser"];
 
 /** The chat left rail has two views. "directory" is the original list of
  *  conversations grouped by workspace; "desktop" replaces it with the work
@@ -198,6 +198,9 @@ export function hydrateSnapshot(raw: string | null): ChatLayoutSnapshot | null {
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object") return null;
     const candidate = parsed as Partial<ChatLayoutSnapshot>;
+    // The standalone Tasks dock tab was a second copy of the Status tab's to-do list and is
+    // gone; a layout that remembered it opens where that list now lives.
+    if ((candidate.activeDockTab as string) === "tasks") candidate.activeDockTab = "status";
     if (!isDockTab(candidate.activeDockTab)) return null;
     return {
       leftCollapsed: Boolean(candidate.leftCollapsed),

@@ -173,12 +173,7 @@
   border-top: 1px solid var(--godex-border);
 }
 
-.subagent-quick-meta {
-  border: 1px solid var(--godex-border);
-  border-radius: 8px;
-  background: var(--godex-card);
-  padding: 10px 12px;
-}
+.subagent-quick-meta { padding: 0 2px 6px; }
 
 .subagent-card-error,
 .subagent-card-failed {

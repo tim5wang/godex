@@ -811,3 +811,34 @@
   padding: 10px 12px;
 }
 
+
+/* Status inspector: one flat list of what needs the user, and folds for the rest. */
+.task-center-list { display: flex; flex-direction: column; min-width: 0; }
+.task-outcome-row[data-status="failed"] { border-left: 3px solid #f44a4c; }
+.task-outcome-row[data-status="blocked"] { border-left: 3px solid #d48806; }
+.task-outcome-row[data-status="ready_for_review"] { border-left: 3px solid #2563eb; }
+.inspector-count { margin-left: 6px; color: var(--godex-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.inspector-folds > .ant-collapse-item > .ant-collapse-header { padding: 6px 0; font-weight: 600; }
+.inspector-folds > .ant-collapse-item > .ant-collapse-content > .ant-collapse-content-box { padding: 4px 0 12px; }
+
+.context-summary { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.context-summary-head { display: flex; align-items: baseline; gap: 8px; }
+.context-summary-number { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.context-summary .ant-progress { margin: 0; }
+
+.task-detail-lines { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.task-detail-lines > div { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+.task-detail-lines dt { flex: none; width: 5em; color: var(--godex-muted); font-size: 12px; }
+.task-detail-lines dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.longtask-stories { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.longtask-story-row { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; min-width: 0; }
+.longtask-story-mark { flex: none; width: 14px; text-align: center; font-weight: 700; font-size: 12px; color: var(--godex-muted); }
+.longtask-story-row[data-state="done"] .longtask-story-mark { color: #43a015; }
+.longtask-story-row[data-state="running"] .longtask-story-mark { color: #2563eb; }
+.longtask-story-row[data-state="failed"] .longtask-story-mark { color: #f44a4c; }
+.longtask-story-title { flex: 1; min-width: 0; }
+.longtask-story-extra { flex: none; font-size: 12px; }
+.longtask-story-error { flex-basis: 100%; padding-left: 22px; font-size: 12px; }
+
+.timeline-filter-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.timeline-filter-row > .ant-input-affix-wrapper, .timeline-filter-row > .ant-input { flex: 1; min-width: 0; }

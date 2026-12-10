@@ -2,6 +2,11 @@ import { useLocaleStore } from "../../store/locale";
 
 interface TaskCenterStrings {
   title: string;
+  needsYou: string;
+  nothingNeedsYou: string;
+  kindLongTask: string;
+  kindSubagent: string;
+  kindTurn: string;
   outcomes: string;
   active: string;
   review: string;
@@ -49,6 +54,11 @@ interface TaskCenterStrings {
 const taskCenterText: Record<"en" | "zh", TaskCenterStrings> = {
   en: {
     title: "Task Center",
+    needsYou: "Needs you",
+    nothingNeedsYou: "Nothing is waiting on you",
+    kindLongTask: "LongTask",
+    kindSubagent: "Subagent",
+    kindTurn: "Turn",
     outcomes: "Outcomes",
     active: "Active",
     review: "Review",
@@ -93,6 +103,11 @@ const taskCenterText: Record<"en" | "zh", TaskCenterStrings> = {
   },
   zh: {
     title: "任务中心",
+    needsYou: "需要你处理",
+    nothingNeedsYou: "没有等你处理的事项",
+    kindLongTask: "长任务",
+    kindSubagent: "子 Agent",
+    kindTurn: "轮次",
     outcomes: "全部结果",
     active: "进行中",
     review: "待审核",

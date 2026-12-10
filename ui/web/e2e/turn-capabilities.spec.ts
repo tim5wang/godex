@@ -93,7 +93,7 @@ test("turn inspector shows live capability receipts and revokes the selected tur
 
   await page.goto(`/chat/web/${sessionId}`);
   await page.getByRole("button", { name: "Status", exact: true }).click();
-  await page.getByRole("tab", { name: "Turns", exact: true }).click();
+  await page.getByRole("tab", { name: /^(Runs|运行)/ }).click();
   const section = page.locator("details.turn-capabilities");
   await expect(section).toHaveCount(1);
   await expect(section.locator("summary")).toContainText("1 / 4 calls used · Available");
@@ -185,7 +185,7 @@ test("reviews a desktop draft before confirming creation and linking", async ({ 
 
   await page.goto(`/chat/web/${sessionId}`);
   await page.getByRole("button", { name: "Status", exact: true }).click();
-  await page.getByRole("tab", { name: "Turns", exact: true }).click();
+  await page.getByRole("tab", { name: /^(Runs|运行)/ }).click();
   await page.getByText("Task capabilities", { exact: true }).click();
   await page.getByRole("button", { name: "Review desktop draft", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Desktop draft" });
@@ -228,7 +228,7 @@ test("reviews template changes before publishing", async ({ page }) => {
   });
   await page.goto(`/chat/web/${sessionId}`);
   await page.getByRole("button", { name: "Status", exact: true }).click();
-  await page.getByRole("tab", { name: "Turns", exact: true }).click();
+  await page.getByRole("tab", { name: /^(Runs|运行)/ }).click();
   await page.getByText("Task capabilities", { exact: true }).click();
   await page.getByRole("button", { name: "Review Agent template draft", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Agent template draft" });

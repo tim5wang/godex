@@ -9,6 +9,7 @@ import { turnStatusColor, shortTurnId, formatTimelineTime, formatTurnError, prev
 import { AgentGraphDiagram } from "./AgentGraphDiagram";
 import { TurnCapabilitiesDetails } from "./TurnCapabilitiesDetails";
 import { SubagentCapabilitiesDetails } from "./SubagentCapabilitiesDetails";
+import { statusLabel, useInspectorText, type InspectorText } from "./inspector.i18n";
 
 export function TurnList({
   items,
@@ -28,6 +29,7 @@ export function TurnList({
   onResume: (turnId: string) => void;
 }) {
   const { t } = useI18n();
+  const it = useInspectorText();
   if (items.length === 0) {
     return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("chat.noTurns")} />;
   }
@@ -64,7 +66,7 @@ export function TurnList({
             title={
               <Space wrap>
                 <Typography.Text strong>{turn.summary || turn.id}</Typography.Text>
-                <Tag color={turnStatusColor(turn.status)}>{turn.status || "unknown"}</Tag>
+                <Tag color={turnStatusColor(turn.status)}>{statusLabel(it, turn.status)}</Tag>
                 {turn.retry_of ? <Tag>{t("chat.retryOf", { id: shortTurnId(turn.retry_of) })}</Tag> : null}
               </Space>
             }
@@ -120,20 +122,23 @@ export function SubagentList({
   onResume: (jobId: string) => void;
   onMerge: (jobId: string) => void;
 }) {
+  const it = useInspectorText();
   if (items.length === 0) {
-    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No subagent jobs" />;
+    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={it.noSubagents} />;
   }
   return (
     <Space direction="vertical" size={12} style={{ width: "100%" }}>
-      <SubagentOverview items={items} />
+      {items.length > 1 ? <SubagentOverview items={items} it={it} /> : null}
       {items.map((item) => {
         const record = records.find((job) => job.job_id === item.jobId);
         return (
           <div key={item.id} className="subagent-inspector-item">
-            <SubagentQuickMeta item={item} />
+            <SubagentQuickMeta item={item} it={it} />
             <SubagentCard
               item={item}
-              defaultExpanded
+              // Open only while it matters: a finished job's log is one click away, and a list
+              // of expanded logs is what made this section unreadable past two jobs.
+              defaultExpanded={["running", "pending", "resuming", "pending_approval", "error", "failed", "interrupted"].includes((item.status || "").toLowerCase())}
               actions={
                 <SubagentActions
                   item={item}
@@ -178,8 +183,9 @@ export function LongTaskList({
   onFinalize: (workflowId: string, nodeId: string) => void;
 }) {
   const [selectedNode, setSelectedNode] = useState<AgentGraphNode | null>(null);
+  const it = useInspectorText();
   if (!loading && items.length === 0) {
-    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No LongTasks" />;
+    return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={it.noLongTasks} />;
   }
   return (
     <>
@@ -200,44 +206,48 @@ export function LongTaskList({
             <Card size="small" style={{ width: "100%" }}>
               <Space direction="vertical" size={8} style={{ width: "100%" }}>
                 <Space wrap align="center">
-                  <Typography.Text strong ellipsis style={{ maxWidth: 260 }}>
-                    {item.project || item.longtask_id || item.workflow_id}
-                  </Typography.Text>
-                  <Tag color={item.status === "completed" ? "green" : item.failed ? "red" : item.running ? "processing" : "default"}>
-                    {item.status}
+                  {/* What the task is about, not which repo it runs in: the project name was
+                      the same word on every card. */}
+                  <Tooltip title={item.longtask_id || item.workflow_id}>
+                    <Typography.Text strong ellipsis style={{ maxWidth: 300 }}>
+                      {item.description || stories.find((story) => story.title)?.title || item.project || item.longtask_id || item.workflow_id}
+                    </Typography.Text>
+                  </Tooltip>
+                  <Tag color={item.status === "completed" ? "green" : item.running ? "processing" : item.failed ? "red" : "default"}>
+                    {statusLabel(it, item.status)}
                   </Tag>
-                  {item.run?.status ? <Tag>{item.run.status}</Tag> : null}
                 </Space>
-                {item.description ? (
-                  <Typography.Paragraph type="secondary" ellipsis={{ rows: 2 }} style={{ marginBottom: 0 }}>
-                    {item.description}
-                  </Typography.Paragraph>
-                ) : null}
-                <Progress percent={percent} size="small" status={item.failed ? "exception" : item.status === "completed" ? "success" : "active"} />
-                <Space wrap size={[6, 6]}>
-                  <Tag>{done}/{item.total} passed</Tag>
-                  <Tag>{item.running} running</Tag>
-                  <Tag>{item.failed} failed</Tag>
-                  {item.run?.blocked_by ? <Tag color="red">blocked: {item.run.blocked_by}</Tag> : null}
-                </Space>
-                <Space direction="vertical" size={4} style={{ width: "100%" }}>
-                  {stories.map((story) => (
-                    <div key={story.id} className="longtask-story-row">
-                      <Space wrap size={[6, 4]}>
-                        <Tag color={story.passes ? "green" : story.status === "error" ? "red" : story.status === "running" ? "processing" : "default"}>
-                          {story.id}
-                        </Tag>
-                        <Typography.Text ellipsis style={{ maxWidth: 220 }}>
-                          {story.title || story.node_id || story.id}
-                        </Typography.Text>
-                        {story.validation_status ? <Tag>validation {story.validation_status}</Tag> : null}
-                        {story.merge_status ? <Tag>merge {story.merge_status}</Tag> : null}
-                        {story.commit_status ? <Tag>commit {story.commit_status}</Tag> : null}
-                        {story.repair_attempts ? <Tag color="orange">repair x{story.repair_attempts}</Tag> : null}
-                      </Space>
-                    </div>
-                  ))}
-                </Space>
+                <Progress percent={percent} size="small" showInfo={false} status={item.failed ? "exception" : item.status === "completed" ? "success" : "active"} />
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {[
+                    `${done}/${item.total} ${it.passed}`,
+                    item.running ? `${item.running} ${it.runningN}` : "",
+                    item.failed ? `${item.failed} ${it.failedN}` : "",
+                    item.project || "",
+                  ].filter(Boolean).join(" · ")}
+                </Typography.Text>
+                {item.run?.blocked_by ? <Tag color="red">{it.blockedBy} {item.run.blocked_by}</Tag> : null}
+                <div className="longtask-stories">
+                  {stories.map((story) => {
+                    const state = story.passes ? "done" : story.status === "error" || story.status === "failed" ? "failed" : story.status === "running" ? "running" : "pending";
+                    // Sub-statuses only when they say something: "pending" on every line is noise.
+                    const extra = [
+                      story.validation_status && story.validation_status !== "pending" ? `${it.validation} ${statusLabel(it, story.validation_status)}` : "",
+                      story.merge_status && story.merge_status !== "pending" ? `${it.merge} ${statusLabel(it, story.merge_status)}` : "",
+                      story.commit_status && story.commit_status !== "pending" ? `${it.commit} ${statusLabel(it, story.commit_status)}` : "",
+                      story.repair_attempts ? `${it.repair} ×${story.repair_attempts}` : "",
+                    ].filter(Boolean).join(" · ");
+                    return (
+                      <div key={story.id} className="longtask-story-row" data-state={state}>
+                        <span className="longtask-story-mark" aria-hidden="true">{state === "done" ? "✓" : state === "failed" ? "!" : state === "running" ? "●" : "○"}</span>
+                        <Tooltip title={story.id}>
+                          <Typography.Text ellipsis className="longtask-story-title">{story.title || story.node_id || story.id}</Typography.Text>
+                        </Tooltip>
+                        {extra ? <Typography.Text type="secondary" className="longtask-story-extra">{extra}</Typography.Text> : null}
+                      </div>
+                    );
+                  })}
+                </div>
                 {item.graph && (item.graph.nodes ?? []).length > 0 ? (
                   <Collapse
                     size="small"
@@ -247,10 +257,9 @@ export function LongTaskList({
                         label: (
                           <Space size={6}>
                             <ApartmentOutlined />
-                            <span>Graph</span>
-                            <Tag>{(item.graph.nodes ?? []).length} nodes</Tag>
-                            <Tag>{(item.graph.edges ?? []).length} edges</Tag>
-                            {item.graph.failed > 0 ? <Tag color="red">{item.graph.failed} failed</Tag> : null}
+                            <span>{it.graph}</span>
+                            <Typography.Text type="secondary">{(item.graph.nodes ?? []).length} {it.nodes}</Typography.Text>
+                            {item.graph.failed > 0 ? <Tag color="red">{item.graph.failed} {it.failedN}</Tag> : null}
                           </Space>
                         ),
                         children: <AgentGraphDiagram graph={item.graph} onSelectNode={setSelectedNode} />,
@@ -265,7 +274,7 @@ export function LongTaskList({
                     loading={running.isPending && running.variables === item.workflow_id}
                     onClick={() => onRun(item.workflow_id)}
                   >
-                    Run
+                    {it.run}
                   </Button>
                   {finalizable?.node_id ? (
                     <Button
@@ -278,11 +287,11 @@ export function LongTaskList({
                       }
                       onClick={() => onFinalize(item.workflow_id, finalizable.node_id!)}
                     >
-                      Finalize
+                      {it.finalize}
                     </Button>
                   ) : null}
                   {activeStory?.node_id ? (
-                    <Popconfirm title="Cancel this LongTask node?" onConfirm={() => onCancel(item.workflow_id, activeStory.node_id!)}>
+                    <Popconfirm title={it.cancelNodeConfirm} onConfirm={() => onCancel(item.workflow_id, activeStory.node_id!)}>
                       <Button
                         size="small"
                         danger
@@ -293,7 +302,7 @@ export function LongTaskList({
                           canceling.variables?.nodeId === activeStory.node_id
                         }
                       >
-                        Cancel
+                        {it.cancel}
                       </Button>
                     </Popconfirm>
                   ) : null}
@@ -349,7 +358,8 @@ function AgentGraphNodeDetail({ node }: { node: AgentGraphNode }) {
   );
 }
 
-function SubagentOverview({ items }: { items: FeedItem[] }) {
+/** One line of counts; zeros are left out so the line says only what is true. */
+function SubagentOverview({ items, it }: { items: FeedItem[]; it: InspectorText }) {
   const counts = items.reduce<Record<string, number>>((acc, item) => {
     const status = (item.status || "updated").toLowerCase();
     acc[status] = (acc[status] ?? 0) + 1;
@@ -359,59 +369,42 @@ function SubagentOverview({ items }: { items: FeedItem[] }) {
   const failed = (counts.error ?? 0) + (counts.failed ?? 0) + (counts.interrupted ?? 0);
   const completed = counts.completed ?? 0;
   return (
-    <Card size="small">
-      <Space wrap>
-        <Tag color={active ? "processing" : "default"}>{active} active</Tag>
-        <Tag color={failed ? "red" : "default"}>{failed} needs attention</Tag>
-        <Tag color={completed ? "green" : "default"}>{completed} completed</Tag>
-        <Typography.Text type="secondary">{items.length} total subagents</Typography.Text>
-      </Space>
-    </Card>
+    <Space wrap size={6}>
+      <Typography.Text type="secondary">{it.saTotal} {items.length}</Typography.Text>
+      {active ? <Tag color="processing">{it.saActive} {active}</Tag> : null}
+      {failed ? <Tag color="red">{it.saFailed} {failed}</Tag> : null}
+      {completed ? <Tag color="green">{it.saDone} {completed}</Tag> : null}
+    </Space>
   );
 }
 
-function SubagentQuickMeta({ item }: { item: FeedItem }) {
+/**
+ * What the card below does not already say: who the job is and what it was asked to do.
+ *
+ * The title, sequence, phase and last activity used to be printed here AND on the card right
+ * under it. Now the card owns those; this adds the role, the objective, and one muted line of
+ * cost (calls, tools, budget) in place of a row of five tags.
+ */
+function SubagentQuickMeta({ item, it }: { item: FeedItem; it: InspectorText }) {
   const role = item.roleName || item.roleId || item.agentType || "subagent";
-  const phase = item.lastRunnerPhase || item.phase || "";
-  const lastTool = item.lastToolName || "";
-  const lastActivity = item.lastRecoveryHint || item.lastMessage || item.summary || item.status || "";
+  const cost = [
+    item.modelRequestCount ? `${item.modelRequestCount} ${it.calls}` : "",
+    item.toolCallCount ? `${item.toolCallCount} ${it.tools}` : "",
+    item.contextBudget ? `${it.budget} ${formatCompactNumber(item.contextBudget)}` : "",
+    item.parentTurnId ? `${it.parentTurn} ${shortTurnId(item.parentTurnId)}` : "",
+  ].filter(Boolean).join(" · ");
   return (
     <div className="subagent-quick-meta">
-      <Space direction="vertical" size={4} style={{ width: "100%" }}>
-        <Space wrap>
-          <Tooltip title={item.displayTitle || item.title}>
-            <Typography.Text strong ellipsis style={{ maxWidth: 260 }}>
-              {item.displayTitle || item.title}
-            </Typography.Text>
+      <Space direction="vertical" size={2} style={{ width: "100%" }}>
+        <Space size={6} style={{ width: "100%", minWidth: 0 }}>
+          <Tooltip title={item.capabilitySummary?.length ? item.capabilitySummary.join(", ") : undefined}>
+            <Tag color="purple" style={{ marginInlineEnd: 0 }}>{role}</Tag>
           </Tooltip>
-          {item.sequence ? <Tag>#{item.sequence}</Tag> : null}
-          <Tag color="purple">{role}</Tag>
-          {phase ? <Tag color="blue">{phase}</Tag> : null}
-          {item.parentTurnId ? (
-            <Tooltip title={item.parentTurnId}>
-              <Tag color="blue">parent {shortTurnId(item.parentTurnId)}</Tag>
-            </Tooltip>
-          ) : null}
-          {item.modelRequestCount ? <Tag>{item.modelRequestCount} calls</Tag> : null}
-          {item.toolCallCount ? <Tag>{item.toolCallCount} tools</Tag> : null}
-          {item.contextBudget ? <Tag color="cyan">budget {formatCompactNumber(item.contextBudget)}</Tag> : null}
-          {item.capabilitySummary?.length ? (
-            <Tooltip title={item.capabilitySummary.join(", ")}>
-              <Tag color="geekblue">{item.capabilitySummary.length} capabilities</Tag>
-            </Tooltip>
-          ) : null}
-        </Space>
-        <Typography.Text type="secondary" ellipsis={{ tooltip: item.objective || lastActivity }}>
-          {item.objective ? `Objective: ${item.objective}` : "Objective not recorded"}
-        </Typography.Text>
-        {lastTool ? (
-          <Typography.Text type="secondary" ellipsis={{ tooltip: lastTool }}>
-            Last tool: {lastTool}
+          <Typography.Text ellipsis={{ tooltip: item.objective }} style={{ minWidth: 0 }}>
+            {item.objective || it.noObjective}
           </Typography.Text>
-        ) : null}
-        <Typography.Text type="secondary" ellipsis={{ tooltip: lastActivity }}>
-          Last activity: {lastActivity || "none"}
-        </Typography.Text>
+        </Space>
+        {cost ? <Typography.Text type="secondary" style={{ fontSize: 12 }}>{cost}</Typography.Text> : null}
       </Space>
     </div>
   );

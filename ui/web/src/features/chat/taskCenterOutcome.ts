@@ -137,6 +137,14 @@ export function outcomeNeedsReview(outcome: TaskOutcome) {
   return outcome.status === "ready_for_review";
 }
 
+/**
+ * Waiting on the user: changes to review, something blocked, something that failed. A pending
+ * approval is excluded because it is ruled on in the approvals list, with its own controls.
+ */
+export function outcomeNeedsUser(outcome: TaskOutcome) {
+  return !outcome.permission && (outcome.status === "ready_for_review" || outcome.status === "blocked" || outcome.status === "failed");
+}
+
 /** Active pool: items currently in-flight or waiting for approval. */
 export function outcomeIsActive(outcome: TaskOutcome) {
   return outcome.status === "running" || outcome.status === "blocked";
@@ -166,7 +174,8 @@ function outcomeFromWorker(worker: FeedItem): TaskOutcome {
     id: `worker:${id}`,
     status,
     title,
-    detail: firstNonBlank(worker.lastMessage, worker.error, worker.summary, worker.body),
+    // The objective before the feed body: the body's fallback is a stock "job updated" line.
+    detail: firstNonBlank(worker.lastMessage, worker.error, worker.summary, worker.objective, worker.body),
     worker,
     signals: [{ kind: "worker", id, status: firstNonBlank(worker.mergeStatus, worker.status, status) }],
   };

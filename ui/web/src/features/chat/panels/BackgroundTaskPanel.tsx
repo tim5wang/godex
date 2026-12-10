@@ -476,7 +476,7 @@ export function BackgroundTaskList({ sessionId, token }: { sessionId: string; to
     return () => window.clearInterval(timer);
   }, [visible, tabHidden]);
 
-  const items = tasksQuery.data ?? [];
+  const items = Array.isArray(tasksQuery.data) ? tasksQuery.data : [];
   const rows = useMemo(
     () =>
       items.map((item) => {

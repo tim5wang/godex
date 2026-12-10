@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Empty, List, Space, Spin, Switch, Tag, Tooltip, Typography, App as AntApp } from "antd";
+import { Button, Empty, List, Segmented, Space, Spin, Switch, Tag, Tooltip, Typography, App as AntApp } from "antd";
 import { BugOutlined, ClearOutlined, CopyOutlined, ReloadOutlined, EyeOutlined, ArrowLeftOutlined } from "@ant-design/icons";
 import { useI18n } from "../../../i18n";
 import {
@@ -11,7 +11,8 @@ import {
   clearLlmCaptureRecords,
 } from "../../../lib/api";
 import type { LlmCaptureRecord, LlmCaptureSummary } from "../../../lib/types";
-import { formatTimelineTime } from "../../../lib/timelineUtils";
+import { formatTimelineTime, shortTurnId } from "../../../lib/timelineUtils";
+import { useInspectorText } from "./inspector.i18n";
 import { writeClipboardText } from "../../../lib/clipboard";
 import CodeEditor from "../../files/CodeEditor";
 
@@ -34,8 +35,16 @@ function CapturedJsonViewer({ value }: { value: unknown }) {
 /** Self-contained panel hosted inside the Status dock (InspectorTabs). Detail
  *  views are shown inline with a back button — no full-screen Drawer, so the
  *  mobile mask / back-to-chat behaviour of the dock is preserved. */
-export function LlmCapturePanel({ token }: { token: string | null }) {
+/**
+ * Captured model calls. The capture itself is server-wide (one switch, one ring of records for
+ * every conversation), but it is read here next to one conversation, so the list starts scoped
+ * to it. The limit is fetched high because scoping happens on this side: with the old 100, a
+ * busy server could push this conversation's calls out of the page entirely.
+ */
+export function LlmCapturePanel({ token, sessionId }: { token: string | null; sessionId?: string }) {
   const { t } = useI18n();
+  const it = useInspectorText();
+  const [scope, setScope] = useState<"session" | "all">(sessionId ? "session" : "all");
   const queryClient = useQueryClient();
   const { message } = AntApp.useApp();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -48,7 +57,7 @@ export function LlmCapturePanel({ token }: { token: string | null }) {
 
   const recordsQuery = useQuery({
     queryKey: ["llm-capture", "records", token],
-    queryFn: () => listLlmCaptureRecords(token, 100),
+    queryFn: () => listLlmCaptureRecords(token, 500),
     refetchInterval: 3_000,
   });
 
@@ -92,7 +101,8 @@ export function LlmCapturePanel({ token }: { token: string | null }) {
   );
 
   const enabled = statusQuery.data?.enabled ?? false;
-  const records = recordsQuery.data ?? [];
+  const allRecords = recordsQuery.data ?? [];
+  const records = scope === "session" && sessionId ? allRecords.filter((rec) => rec.session_id === sessionId) : allRecords;
 
   // ---- Detail view (inline, with back) ----
   if (selectedId) {
@@ -106,9 +116,14 @@ export function LlmCapturePanel({ token }: { token: string | null }) {
           <Typography.Text strong style={{ fontSize: 13 }}>
             {t("chat.llmCaptureDetailTitle")}
           </Typography.Text>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-            {selectedId}
-          </Typography.Text>
+          <Tooltip title={selectedId}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
+              {(() => {
+                const rec = allRecords.find((item) => item.id === selectedId);
+                return rec ? [formatTimelineTime(rec.timestamp), rec.turn_id ? `${it.captureTurn} ${shortTurnId(rec.turn_id)}` : ""].filter(Boolean).join(" · ") : shortTurnId(selectedId);
+              })()}
+            </Typography.Text>
+          </Tooltip>
         </Space>
         {detailQuery.isLoading ? (
           <div style={{ textAlign: "center", padding: "24px 0" }}>
@@ -188,6 +203,17 @@ export function LlmCapturePanel({ token }: { token: string | null }) {
         </Typography.Text>
       </div>
 
+      {sessionId ? (
+        <Space size={8} wrap>
+          <Segmented
+            size="small"
+            value={scope}
+            onChange={(value) => setScope(value as "session" | "all")}
+            options={[{ value: "session", label: it.captureThisSession }, { value: "all", label: it.captureAll }]}
+          />
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>{it.captureGlobalHint}</Typography.Text>
+        </Space>
+      ) : null}
       <div style={{ maxHeight: "min(60vh, 480px)", overflowY: "auto" }}>
         {recordsQuery.isLoading && records.length === 0 ? (
           <div style={{ textAlign: "center", padding: "24px 0" }}>
@@ -226,10 +252,12 @@ export function LlmCapturePanel({ token }: { token: string | null }) {
                     ) : null}
                     {rec.error ? <Tag color="red" style={{ marginInlineEnd: 0 }}>err</Tag> : null}
                   </Space>
+                  {/* Which turn a call belongs to is what ties it back to the conversation; the
+                      session id only matters when looking across conversations. */}
                   <Typography.Text type="secondary" ellipsis style={{ fontSize: 12 }}>
-                    {rec.session_id ? `session: ${rec.session_id}` : ""}
-                    {rec.session_id && rec.turn_id ? " · " : ""}
-                    {rec.turn_id ? `turn: ${rec.turn_id}` : ""}
+                    {rec.turn_id ? `${it.captureTurn} ${shortTurnId(rec.turn_id)}` : ""}
+                    {rec.latency_ms > 0 ? `${rec.turn_id ? " · " : ""}${(rec.latency_ms / 1000).toFixed(1)}s` : ""}
+                    {scope === "all" && rec.session_id && rec.session_id !== sessionId ? ` · ${it.captureOther} ${shortTurnId(rec.session_id)}` : ""}
                   </Typography.Text>
                 </Space>
               </List.Item>

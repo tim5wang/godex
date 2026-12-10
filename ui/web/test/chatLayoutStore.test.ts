@@ -109,7 +109,7 @@ describe("layout store", () => {
 
   it("persists snapshot to localStorage and rehydrates", () => {
     useConversationLayoutStore.getState().toggleLeft();
-    useConversationLayoutStore.getState().setActiveDockTab("tasks");
+    useConversationLayoutStore.getState().setActiveDockTab("status");
     writePersistedSnapshot(useConversationLayoutStore.getState());
     useConversationLayoutStore.getState().reset();
     expect(useConversationLayoutStore.getState().leftCollapsed).toBe(false);
@@ -117,7 +117,7 @@ describe("layout store", () => {
     expect(persisted).not.toBeNull();
     useConversationLayoutStore.setState(persisted!);
     expect(useConversationLayoutStore.getState().leftCollapsed).toBe(true);
-    expect(useConversationLayoutStore.getState().activeDockTab).toBe("tasks");
+    expect(useConversationLayoutStore.getState().activeDockTab).toBe("status");
   });
 
   it("returns null for malformed persisted payloads", () => {
@@ -139,8 +139,8 @@ describe("layout store", () => {
     expect(useConversationLayoutStore.getState().rightCollapsed).toBe(true);
   });
 
-  it("exposes all seven dock tabs in order", () => {
-    expect(DOCK_TABS).toEqual(["files", "terminal", "tasks", "workdesk", "preview", "status", "browser"]);
+  it("exposes all six dock tabs in order", () => {
+    expect(DOCK_TABS).toEqual(["files", "terminal", "workdesk", "preview", "status", "browser"]);
   });
 
   it("defaults to the conversation directory and switches the left view", () => {

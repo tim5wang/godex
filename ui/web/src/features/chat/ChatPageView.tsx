@@ -36,6 +36,7 @@ import { ReviewMergeCenterPanel } from "./ReviewMergeCenterPanel";
 import { type TimelineFilterState, defaultTimelineFilters, appendTimelineEvent, mergeChronologicalFeedItems, pendingSendToFeedItem, mergeSubagentItems, subagentJobToFeedItem, collectSubagentJobs, buildContextStatusSummary, shortTurnId } from "../../lib/timelineUtils";
 import { compactWorkspaceName, noteContextMetadata, NoteContextBanner } from "./panels/NoteContextBanner";
 import { InspectorTabs } from "./panels/InspectorTabs";
+import { SideQuestionButton } from "./panels/SideQuestionButton";
 import { ApprovalBanner } from "./panels/ApprovalPanels";
 import { ContextStatusInline } from "./panels/ContextPanels";
 import { SubagentReviewPanel } from "./panels/TurnSubagentPanels";
@@ -368,11 +369,6 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
       taskCenterPanel={(
         <TaskCenterPanel
           outcomes={taskOutcomes}
-          collapsed={false}
-          onCollapsedChange={() => {
-            closeInspector();
-            setInspectorOpen(false);
-          }}
           reviewingJobId={reviewSubagentMutation.isPending ? reviewSubagentMutation.variables : undefined}
           mergingJobId={mergeSubagentMutation.isPending ? mergeSubagentMutation.variables : undefined}
           resumingJobId={resumeSubagentMutation.isPending ? resumeSubagentMutation.variables : undefined}
@@ -390,12 +386,11 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
           onOpenReviewMergeCenter={openReviewMergeCenter}
         />
       )}
+      outcomes={taskOutcomes}
       pendingPermissions={pendingPermissions}
       longTasks={longTasksQuery.data ?? []}
       longTasksLoading={longTasksQuery.isLoading || longTasksQuery.isFetching}
       subagentJobs={subagentJobs}
-      packageRoles={packageRolesQuery.data ?? []}
-      packageRolesLoading={packageRolesQuery.isLoading}
       turnRecords={turnRecords}
       timelineItems={timelineItems}
       compactions={compactionsQuery.data}
@@ -413,7 +408,6 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
       contextLoading={contextInspectorQuery.isLoading}
       sessionId={openQuery.data?.session_id ?? ""}
       token={token}
-      sideQuestionEnabled={!codex}
       activeSkills={activeSkillsQuery.data ?? []}
       activeSkillsLoading={activeSkillsQuery.isLoading}
       unloadingSkill={unloadSkillMutation}
@@ -498,14 +492,7 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
                   </span>
                 ) : null}
                 {!codex && <div className="chat-v2-topbar-tabs">
-                  {/* The Tasks icon is deliberately not rendered in this strip, on request.
-                      It was not the only way to the task list: the same TaskCenterPanel is
-                      also a tab inside the Status inspector, so nothing became unreachable.
-
-                      Excluded from the STRIP rather than from DOCK_TABS itself: a layout
-                      persisted with this tab active still hydrates (isDockTab keeps
-                      accepting "tasks") and its pane still renders. */}
-                  {DOCK_TABS.filter((tab) => tab !== "tasks").map((tab: DockTab) => {
+                  {DOCK_TABS.map((tab: DockTab) => {
                     const meta = DOCK_TAB_META[tab];
                     const active = tab === v2ActiveDockTab && !v2RightCollapsed;
                     return (
@@ -696,6 +683,7 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
                     </Space>
                     <Space size={4}>
                       <ContextStatusInline summary={contextStatus} inspector={contextInspector} usage={contextUsage} />
+                      {!codex ? <SideQuestionButton sessionId={openQuery.data?.session_id ?? ""} token={token} /> : null}
                       <VoiceBar token={token} sessionId={openQuery.data?.session_id ?? null} enabled={metaQuery.data?.voice_enabled ?? false} disabled={!openQuery.data?.session_id || modelMutation.isPending} onResult={(text) => composerRef.current?.appendText(text)} />
                       {running ? (
                         <Tooltip title={notifyArmed ? t("chat.notifyArmed") : t("chat.notifyMeAfter")}>
@@ -818,30 +806,6 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
                         </div>
                       ))}
                     </div>
-                  </div>
-                ) : null}
-                {mountedDockTabs.has("tasks") ? (
-                  <div className="chat-v2-dock-tab-pane" data-active={v2ActiveDockTab === "tasks" ? "true" : "false"}>
-                    <TaskCenterPanel
-                      outcomes={taskOutcomes}
-                      collapsed={false}
-                      onCollapsedChange={() => v2SetActiveDockTab(v2ActiveDockTab)}
-                      reviewingJobId={reviewSubagentMutation.isPending ? reviewSubagentMutation.variables : undefined}
-                      mergingJobId={mergeSubagentMutation.isPending ? mergeSubagentMutation.variables : undefined}
-                      resumingJobId={resumeSubagentMutation.isPending ? resumeSubagentMutation.variables : undefined}
-                      cancelingJobId={cancelSubagentMutation.isPending ? cancelSubagentMutation.variables : undefined}
-                      runningWorkflowId={runLongTaskMutation.isPending ? runLongTaskMutation.variables : undefined}
-                      cancelingLongTask={cancelLongTaskMutation.isPending ? cancelLongTaskMutation.variables : undefined}
-                      finalizingLongTask={finalizeLongTaskMutation.isPending ? finalizeLongTaskMutation.variables : undefined}
-                      onReviewSubagent={reviewSubagentInDrawer}
-                      onMergeSubagent={(jobId) => mergeSubagentMutation.mutate(jobId)}
-                      onResumeSubagent={(jobId) => resumeSubagentMutation.mutate(jobId)}
-                      onCancelSubagent={(jobId) => cancelSubagentMutation.mutate(jobId)}
-                      onRunLongTask={(workflowId) => runLongTaskMutation.mutate(workflowId)}
-                      onCancelLongTask={(workflowId, nodeId) => cancelLongTaskMutation.mutate({ workflowId, nodeId })}
-                      onFinalizeLongTask={(workflowId, nodeId) => finalizeLongTaskMutation.mutate({ workflowId, nodeId })}
-                      onOpenReviewMergeCenter={openReviewMergeCenter}
-                    />
                   </div>
                 ) : null}
                 {mountedDockTabs.has("workdesk") ? (

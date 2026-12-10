@@ -1,7 +1,8 @@
 import type { SessionTimelineEntry, CompactionRecord } from "../../../lib/types";
 import { useI18n } from "../../../i18n";
 import { List, Empty, Space, Typography, Tag, Spin } from "antd";
-import { formatTimelineTime } from "../../../lib/timelineUtils";
+import { formatCompactNumber, formatTimelineTime } from "../../../lib/timelineUtils";
+import { useInspectorText } from "./inspector.i18n";
 
 // ---------------------------------------------------------------------------
 // CompactionHistoryPanel
@@ -24,6 +25,7 @@ export function CompactionHistoryPanel({
   loading?: boolean;
 }) {
   const { t } = useI18n();
+  const it = useInspectorText();
 
   const compactions: { timestamp: string; before: number; after: number; reasons: string; source?: string; mode?: string; latencyMs?: number }[] = [];
   if (records && records.length > 0) {
@@ -84,9 +86,12 @@ export function CompactionHistoryPanel({
                 {formatTimelineTime(item.timestamp)}
               </Typography.Text>
               {item.before > 0 || item.after > 0 ? (
-                <Tag color={item.after < item.before ? "green" : "default"}>
-                  {t("chat.compactionHistoryTokens", { before: item.before, after: item.after })}
-                </Tag>
+                <Typography.Text strong style={{ fontVariantNumeric: "tabular-nums" }}>
+                  {formatCompactNumber(item.before)} → {formatCompactNumber(item.after)}
+                </Typography.Text>
+              ) : null}
+              {item.before > item.after && item.before > 0 ? (
+                <Tag color="green" style={{ marginInlineEnd: 0 }}>{it.saved} {Math.round((1 - item.after / item.before) * 100)}%</Tag>
               ) : null}
               {item.source ? (
                 <Tag color="blue" style={{ marginInlineStart: 0 }}>

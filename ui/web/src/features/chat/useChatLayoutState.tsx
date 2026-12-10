@@ -89,7 +89,7 @@ export function useChatLayoutState() {
   const inspectorCollapsed = !useLayoutStore((state) => state.taskCenterDrawerOpen);
   const openInspector = useLayoutStore((state) => state.openTaskCenterDrawer);
   const closeInspector = useLayoutStore((state) => state.closeTaskCenterDrawer);
-  const [inspectorActiveKey, setInspectorActiveKey] = useState("approvals");
+  const [inspectorActiveKey, setInspectorActiveKey] = useState("todo");
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
   const [queuedComposerFiles, setQueuedComposerFiles] = useState<File[]>([]);
@@ -111,13 +111,13 @@ export function useChatLayoutState() {
   const [timelineCursor, setTimelineCursor] = useState("");
   const [timelineCursorStack, setTimelineCursorStack] = useState<string[]>([]);
   const openTaskCenterPanel = () => {
-    if (inspectorActiveKey === "taskCenter" && !inspectorCollapsed) {
+    if (inspectorActiveKey === "todo" && !inspectorCollapsed) {
       closeInspector();
       setInspectorOpen(false);
       return;
     }
     openInspector();
-    setInspectorActiveKey("taskCenter");
+    setInspectorActiveKey("todo");
     setInspectorOpen(!screens.lg);
   };
   // T15: track longtask reflux bubbles. The chat list still

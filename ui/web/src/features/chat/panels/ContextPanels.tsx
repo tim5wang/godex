@@ -3,11 +3,12 @@ import { godexPalette } from "../../../theme/palette";
 import { RecallDiagnosticsPanel } from "./RecallDiagnosticsPanel";
 import type { SessionContextInspector, SessionContextUsage, SkillActivation, ProtocolMessage, KnowledgePagePreview } from "../../../lib/types";
 import { useI18n } from "../../../i18n";
-import { Tag, Popover, Alert, Space, Descriptions, Card, Typography, List, Popconfirm, Button, Progress, Empty, Modal } from "antd";
+import { Tag, Popover, Alert, Space, Descriptions, Card, Collapse, Typography, List, Popconfirm, Button, Progress, Empty, Modal } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { DeleteOutlined, HistoryOutlined } from "@ant-design/icons";
 import { getSessionTranscript } from "../../../lib/api";
 import { useSettingsStore } from "../../../store/settings";
+import { useInspectorText } from "./inspector.i18n";
 import { type ContextStatusSummary, formatCompactNumber } from "../../../lib/timelineUtils";
 
 export function ContextStatusInline({ summary, inspector, usage }: { summary: ContextStatusSummary; inspector?: SessionContextInspector | null; usage?: SessionContextUsage | null }) {
@@ -273,7 +274,7 @@ function TokenBreakdownBar({ items, total }: { items: Array<{ key: string; label
                 background: TOKEN_LAYER_COLORS[item.key] ?? "#999",
               }}
             />
-            {item.label} {Math.round((item.value / total) * 100)}%
+            {item.label} {formatCompactNumber(item.value)}
           </Typography.Text>
         ))}
       </Space>
@@ -339,208 +340,133 @@ export function ContextRecallPanel({
     { key: "tool_results", label: t("chat.contextInspectorBreakdownToolResults"), value: breakdown?.tool_results ?? 0 },
     { key: "attachments", label: t("chat.contextInspectorBreakdownAttachments"), value: breakdown?.attachments ?? 0 },
   ];
-  return (
-    <Space direction="vertical" size={14} style={{ width: "100%" }}>
-      <Descriptions
-        bordered
-        size="small"
-        column={1}
-        items={[
-          { key: "messages", label: t("chat.contextInspectorMessages"), children: context?.message_count ?? 0 },
-          { key: "tokens", label: t("chat.contextInspectorTokenEstimate"), children: totalTokens },
-          { key: "history_tokens", label: t("chat.contextInspectorHistoryTokens"), children: historyTokens },
-          { key: "threshold", label: t("chat.contextInspectorThreshold"), children: context?.compress_threshold ?? 0 },
-          { key: "window", label: t("chat.contextInspectorWindow"), children: context?.context_window_tokens ? formatCompactNumber(context.context_window_tokens) : "—" },
-          { key: "prefix_cache", label: t("chat.contextInspectorPrefixCache"), children: hasCache ? `${formatCompactNumber(cacheable)} (${cacheRatio}%)` : "—" },
-          { key: "cache_hit", label: t("chat.contextInspectorCacheHitRate"), children: hasRealUsage && realUsage ? `${realUsage.hit_rate_percent.toFixed(1)}% · ${realUsage.calls} calls` : "—" },
-          { key: "skills", label: t("chat.contextInspectorActiveSkills"), children: context?.active_skill_count ?? 0 },
-          { key: "approvals", label: t("chat.contextInspectorPendingPermissions"), children: context?.pending_permission_count ?? 0 },
-        ]}
-      />
-      <Card size="small" title={t("chat.activeSkillsTitle")} loading={activeSkillsLoading && activeSkills.length === 0}>
-        {activeSkills.length === 0 ? (
-          <Typography.Text type="secondary">{t("chat.noActiveSkills")}</Typography.Text>
-        ) : (
-          <List
-            size="small"
-            dataSource={activeSkills}
-            renderItem={(item) => (
-              <List.Item
-                actions={[
-                  <Popconfirm
-                    key="unload"
-                    title={t("chat.unloadSkillConfirm")}
-                    onConfirm={() => onUnloadSkill(item.id)}
-                  >
-                    <Button
-                      danger
-                      size="small"
-                      icon={<DeleteOutlined />}
-                      loading={unloadingSkill.isPending && unloadingSkill.variables === item.id}
-                    >
-                      {t("chat.unloadSkill")}
-                    </Button>
-                  </Popconfirm>,
-                ]}
-              >
-                <List.Item.Meta
-                  title={<Typography.Text strong>{item.name || item.id}</Typography.Text>}
-                  description={
-                    <Space direction="vertical" size={4}>
-                      {item.description ? <Typography.Text type="secondary">{item.description}</Typography.Text> : null}
-                      {item.loaded_sections?.length ? (
-                        <Space wrap size={4}>
-                          {item.loaded_sections.map((section) => (
-                            <Tag key={section}>{section}</Tag>
-                          ))}
-                        </Space>
-                      ) : null}
-                    </Space>
-                  }
-                />
-              </List.Item>
-            )}
-          />
-        )}
-      </Card>
-      <Card size="small" title={t("chat.contextInspectorStatusTitle")}>
-        <Space direction="vertical" size={8} style={{ width: "100%" }}>
-          <Typography.Text>{context?.suggest_compact ? t("chat.contextInspectorSuggestCompact") : t("chat.contextInspectorNoCompact")}</Typography.Text>
-          <Progress percent={budgetPercent} size="small" status={budgetPercent > 85 ? "exception" : "active"} />
-          <Typography.Text type="secondary">
-            {context
-              ? t("chat.contextInspectorBudgetUsage", {
-                  used: totalTokens,
-                  limit: context.compress_threshold,
-                  percent: budgetPercent,
-                })
-              : t("chat.contextInspectorNoArchive")}
-          </Typography.Text>
-          {compressionReasons.length > 0 ? (
-            <Space wrap size={4}>
-              {compressionReasons.map((reason) => (
-                <Tag key={reason}>{reason}</Tag>
-              ))}
-            </Space>
-          ) : null}
-          {context?.compaction_mode ? (
-            <Typography.Text type="secondary">
-              {t("chat.contextInspectorCompactionDiagnostics", {
-                mode: context.compaction_mode,
-                before: context.pre_compaction_total ?? totalTokens,
-                after: context.post_compaction_total ?? totalTokens,
-                latency: context.compaction_latency_ms ?? 0,
-              })}
-            </Typography.Text>
-          ) : null}
-        </Space>
-      </Card>
-      <Card
-        size="small"
-        title={
-          <Space size={6}>
-            <span>{t("chat.contextInspectorBreakdownTitle")}</span>
-            {budgetPercent >= 85 ? (
-              <Tag color={budgetPercent >= 100 ? "red" : "orange"} style={{ margin: 0 }}>
-                budget {budgetPercent}%
-              </Tag>
-            ) : null}
-          </Space>
-        }
-      >
-        <TokenBreakdownBar items={breakdownItems} total={totalTokens} />
-        <Descriptions
+  const it = useInspectorText();
+  const threshold = context?.compress_threshold ?? 0;
+  const memoryCount = memoryPreview.identity.length + memoryPreview.core.length + memoryPreview.relevant.length;
+  const archives = inspector?.transcript_refs ?? [];
+  const diagnostics = inspector?.recall_diagnostics ?? [];
+  const n = (value: number) => (value ? <span className="inspector-count">{value}</span> : null);
+  // The small facts that used to be nine bordered table rows. Only the ones that have a value.
+  const facts = [
+    `${context?.message_count ?? 0} ${it.messages}`,
+    context?.context_window_tokens ? `${it.window} ${formatCompactNumber(context.context_window_tokens)}` : "",
+    hasRealUsage && realUsage ? `${it.cacheHit} ${realUsage.hit_rate_percent.toFixed(0)}%` : hasCache ? `${t("chat.contextInspectorPrefixCache")} ${cacheRatio}%` : "",
+  ].filter(Boolean);
+
+  // Reference sections, one fold each. A section with nothing in it is left out rather than
+  // shown as an empty card: nine cards, most of them saying "none", is what made this tab a scroll.
+  const folds = [
+    activeSkills.length || activeSkillsLoading ? {
+      key: "skills",
+      label: <span>{it.skills}{n(activeSkills.length)}</span>,
+      children: (
+        <List
           size="small"
-          column={1}
-          items={breakdownItems.map((item) => ({
-            key: item.key,
-            label: item.label,
-            children: item.value,
-          }))}
-        />
-        {largestSources.length > 0 ? (
-          <Space direction="vertical" size={4} style={{ width: "100%", marginTop: 10 }}>
-            <Typography.Text type="secondary">{t("chat.contextInspectorLargestSources")}</Typography.Text>
-            <Space wrap size={4}>
-              {largestSources.map((item) => (
-                <Tag key={item.source}>
-                  {item.source}: {item.tokens}
-                </Tag>
-              ))}
-            </Space>
-          </Space>
-        ) : null}
-      </Card>
-      <Card size="small" title={t("chat.contextInspectorToolResultTitle")}>
-        <Space direction="vertical" size={8} style={{ width: "100%" }}>
-          <Typography.Text type="secondary">
-            {t("chat.contextInspectorToolResultSummary", {
-              count: context?.large_tool_result_reference_count ?? toolRefs.length,
-            })}
-          </Typography.Text>
-          {toolRefs.length > 0 ? (
-            <List
-              size="small"
-              dataSource={toolRefs}
-              renderItem={(item) => (
-                <List.Item>
-                  <Space direction="vertical" size={2}>
-                    <Typography.Text strong>{item.tool_name || item.tool_use_id || t("chat.contextInspectorToolResultUnknown")}</Typography.Text>
-                    <Typography.Text type="secondary">
-                      {[item.artifact_path, item.bytes ? `${item.bytes} bytes` : "", item.sha256 ? item.sha256.slice(0, 12) : ""]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </Typography.Text>
-                  </Space>
-                </List.Item>
-              )}
-            />
-          ) : (
-            <Typography.Text type="secondary">{t("chat.contextInspectorToolResultEmpty")}</Typography.Text>
+          loading={activeSkillsLoading && activeSkills.length === 0}
+          dataSource={activeSkills}
+          renderItem={(item) => (
+            <List.Item
+              actions={[
+                <Popconfirm key="unload" title={t("chat.unloadSkillConfirm")} onConfirm={() => onUnloadSkill(item.id)}>
+                  <Button danger type="text" size="small" icon={<DeleteOutlined />} aria-label={t("chat.unloadSkill")} loading={unloadingSkill.isPending && unloadingSkill.variables === item.id} />
+                </Popconfirm>,
+              ]}
+            >
+              <List.Item.Meta
+                title={item.name || item.id}
+                description={item.description ? <Typography.Text type="secondary" ellipsis={{ tooltip: item.description }}>{item.description}</Typography.Text> : null}
+              />
+            </List.Item>
           )}
+        />
+      ),
+    } : null,
+    memoryCount ? {
+      key: "memory",
+      label: <span>{it.memory}{n(memoryCount)}</span>,
+      children: (
+        <Space direction="vertical" size={8} style={{ width: "100%" }}>
+          {memoryPreview.identity.length ? <MemoryPreviewSection title={t("chat.contextInspectorMemoryIdentity")} items={memoryPreview.identity} /> : null}
+          {memoryPreview.core.length ? <MemoryPreviewSection title={t("chat.contextInspectorMemoryCore")} items={memoryPreview.core} /> : null}
+          {memoryPreview.relevant.length ? <MemoryPreviewSection title={t("chat.contextInspectorMemoryRelevant")} items={memoryPreview.relevant} /> : null}
         </Space>
-      </Card>
-      <Card size="small" title={t("chat.contextInspectorRecallTitle")}>
-        <Space direction="vertical" size={6}>
-          <Typography.Text type="secondary">{t("chat.contextInspectorQueryLabel")}</Typography.Text>
+      ),
+    } : null,
+    knowledgePages.length ? { key: "knowledge", label: <span>{it.knowledge}{n(knowledgePages.length)}</span>, children: <KnowledgePagesSection pages={knowledgePages} /> } : null,
+    {
+      key: "recall",
+      label: it.recall,
+      children: (
+        <Space direction="vertical" size={6} style={{ width: "100%" }}>
           <Typography.Text>{inspector?.recall_query?.trim() || t("chat.contextInspectorNoQuery")}</Typography.Text>
           {inspector?.history_recall ? (
             <Tag color={inspector.history_recall.allow_tool ? "green" : "default"}>
               {inspector.history_recall.allow_tool ? t("chat.contextInspectorHistoryAllowed") : t("chat.contextInspectorHistoryBlocked")}
             </Tag>
-          ) : (
-            <Typography.Text type="secondary">{t("chat.contextInspectorNoHistoryDecision")}</Typography.Text>
-          )}
+          ) : null}
+          <RecallDiagnosticsPanel diagnostics={diagnostics} mode={inspector?.recall_mode} />
         </Space>
-      </Card>
-      <MemoryPreviewSection title={t("chat.contextInspectorMemoryIdentity")} items={memoryPreview.identity} />
-      <MemoryPreviewSection title={t("chat.contextInspectorMemoryCore")} items={memoryPreview.core} />
-      <MemoryPreviewSection title={t("chat.contextInspectorMemoryRelevant")} items={memoryPreview.relevant} />
-      <KnowledgePagesSection pages={knowledgePages} />
-      <RecallDiagnosticsPanel diagnostics={inspector?.recall_diagnostics ?? []} mode={inspector?.recall_mode} />
-      <Card size="small" title={t("chat.contextArchiveTitle")}>
-        {inspector?.transcript_refs?.length ? (
-          <List
-            size="small"
-            dataSource={inspector.transcript_refs}
-            renderItem={(ref) => (
-              <List.Item
-                actions={[
-                  <Button key="view" size="small" icon={<HistoryOutlined />} onClick={() => setArchiveRef(ref)}>
-                    {t("chat.contextArchiveView")}
-                  </Button>,
-                ]}
-              >
-                <Typography.Text code ellipsis style={{ maxWidth: 320 }}>
-                  {ref}
+      ),
+    },
+    toolRefs.length ? {
+      key: "toolResults",
+      label: <span>{it.toolResults}{n(toolRefs.length)}</span>,
+      children: (
+        <List
+          size="small"
+          dataSource={toolRefs}
+          renderItem={(item) => (
+            <List.Item>
+              <Space direction="vertical" size={0} style={{ minWidth: 0 }}>
+                <Typography.Text strong>{item.tool_name || item.tool_use_id || t("chat.contextInspectorToolResultUnknown")}</Typography.Text>
+                <Typography.Text type="secondary" ellipsis={{ tooltip: item.artifact_path }} style={{ fontSize: 12 }}>
+                  {[item.bytes ? `${formatCompactNumber(item.bytes)} B` : "", item.artifact_path].filter(Boolean).join(" · ")}
                 </Typography.Text>
-              </List.Item>
-            )}
-          />
-        ) : (
-          <Typography.Text type="secondary">{t("chat.contextInspectorNoArchive")}</Typography.Text>
-        )}
-      </Card>
+              </Space>
+            </List.Item>
+          )}
+        />
+      ),
+    } : null,
+    archives.length ? {
+      key: "archives",
+      label: <span>{it.archives}{n(archives.length)}</span>,
+      children: (
+        <List
+          size="small"
+          dataSource={archives}
+          renderItem={(ref) => (
+            <List.Item actions={[<Button key="view" type="text" size="small" icon={<HistoryOutlined />} aria-label={t("chat.contextArchiveView")} onClick={() => setArchiveRef(ref)} />]}>
+              <Typography.Text code ellipsis={{ tooltip: ref }} style={{ maxWidth: 320 }}>{ref}</Typography.Text>
+            </List.Item>
+          )}
+        />
+      ),
+    } : null,
+  ].filter((item): item is NonNullable<typeof item> => item !== null);
+
+  return (
+    <Space direction="vertical" size={12} style={{ width: "100%" }}>
+      {/* The one thing this tab is opened for: how full the context is, and with what. */}
+      <div className="context-summary" data-testid="context-summary">
+        <div className="context-summary-head">
+          <span className="context-summary-number">{formatCompactNumber(totalTokens)}</span>
+          <Typography.Text type="secondary">
+            {threshold > 0 ? `/ ${formatCompactNumber(threshold)} ${it.tokens} · ${budgetPercent}% ${it.ofThreshold}` : it.tokens}
+          </Typography.Text>
+        </div>
+        {threshold > 0 ? <Progress percent={budgetPercent} size="small" showInfo={false} status={budgetPercent > 85 ? "exception" : "normal"} /> : null}
+        <TokenBreakdownBar items={breakdownItems} total={totalTokens} />
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>{facts.join(" · ")}</Typography.Text>
+        {context?.suggest_compact ? <Alert type="warning" showIcon message={t("chat.contextInspectorSuggestCompact")} /> : null}
+        {largestSources.length > 0 ? (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis={{ tooltip: true }}>
+            {t("chat.contextInspectorLargestSources")}: {largestSources.slice(0, 4).map((item) => `${item.source} ${formatCompactNumber(item.tokens)}`).join(" · ")}
+          </Typography.Text>
+        ) : null}
+        {compressionReasons.length > 0 ? <Space wrap size={4}>{compressionReasons.map((reason) => <Tag key={reason}>{reason}</Tag>)}</Space> : null}
+      </div>
+      <Collapse size="small" ghost className="inspector-folds" items={folds} />
       <TranscriptArchiveModal archiveRef={archiveRef} sessionId={sessionId} token={token} onClose={() => setArchiveRef(null)} />
     </Space>
   );

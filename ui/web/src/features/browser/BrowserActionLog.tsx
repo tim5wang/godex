@@ -38,13 +38,9 @@ export function BrowserActionLog({ expanded = false, tailCount = 6 }: BrowserAct
   }, [steps, expanded, tailCount]);
 
   if (steps.length === 0) {
-    return (
-      <div style={{ padding: "4px 8px", borderBottom: "1px solid #f0f0f0" }} data-testid="browser-action-log-empty">
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          No browser steps yet.
-        </Typography.Text>
-      </div>
-    );
+    // Nothing to report: render nothing. An empty-state row used to sit above the
+    // picture permanently, costing a line of the page for the words "no steps yet".
+    return null;
   }
 
   const failed = steps.filter((step) => !step.ok).length;

@@ -90,3 +90,70 @@ describe("panel failure states", () => {
     expect(source).not.toMatch(/void request\("\/browser\/input"/);
   });
 });
+
+// ---- defects found in real use: a new page needed a refresh, header was cut ---
+
+describe("panel follows pages opened after it subscribed", () => {
+  it("names the page in the stream URL", () => {
+    const source = panelSource();
+    // Without `page`, the server picks "most recently used" at SUBSCRIBE time, so a
+    // page opened a moment later never reaches this socket.
+    expect(source).toContain('params.set("page", streamPageRef.current)');
+  });
+
+  it("reconnects when the agent switches to a different page", () => {
+    const source = panelSource();
+    expect(source).toContain("if (!viewPageID || streamPageRef.current === viewPageID) return;");
+    expect(source).toContain("reconnectRef.current();");
+  });
+
+  it("does not reconnect for the page it is already streaming", () => {
+    const source = panelSource();
+    // A guard, not a count: an unchanged id returns early, which is what keeps a
+    // chatty view stream from becoming a reconnect storm.
+    expect(source).toMatch(/streamPageRef\.current === viewPageID\) return/);
+  });
+});
+
+describe("the picture is sized by the frame area, not the panel root", () => {
+  it("measures the frame viewport element", () => {
+    const source = panelSource();
+    // Measuring the root counted the toolbar, banner and action log as picture
+    // space, making the picture taller than its container.
+    expect(source).toContain("const surface = frameViewportRef.current;");
+  });
+
+  it("does not clip the top of an oversized picture", () => {
+    const source = panelSource();
+    // A centred child taller than an `overflow: auto` box hides its own top edge,
+    // which is the "header is covered" symptom. The box is not a scroller.
+    expect(source).toContain('ref={frameViewportRef}');
+    expect(source).toMatch(/overflow: "hidden", background: "#111"/);
+  });
+
+  it("keeps the takeover banner to one line", () => {
+    const source = panelSource();
+    // The IME caveat moved into a tooltip: worth reading once, not on every frame.
+    // Asserted structurally (title= is the tooltip prop, and the banner element
+    // follows it) rather than with a regex over the message text, which contains
+    // its own parentheses.
+    const bannerStart = source.indexOf('data-testid="browser-takeover-banner"');
+    expect(bannerStart).toBeGreaterThan(-1);
+    const before = source.slice(Math.max(0, bannerStart - 600), bannerStart);
+    expect(before).toContain("title={t(");
+    expect(before).toContain("browser.takeoverNoIme");
+    // And the banner body itself no longer repeats the IME sentence inline.
+    const bannerBody = source.slice(bannerStart, bannerStart + 300);
+    expect(bannerBody).not.toContain("browser.takeoverNoIme");
+  });
+});
+
+describe("the action log costs no height when there is nothing to show", () => {
+  it("renders nothing instead of an empty-state row", () => {
+    const log = readFileSync(new URL("./BrowserActionLog.tsx", import.meta.url), "utf8");
+    // "No browser steps yet." used to sit above the picture permanently, spending a
+    // line of the page on a non-event.
+    expect(log).not.toContain("No browser steps yet.");
+    expect(log).toContain("return null;");
+  });
+});

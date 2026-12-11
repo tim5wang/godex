@@ -168,9 +168,20 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
   // The page the backend is streaming. Input must name it: a session can hold
   // several pages and acting on "the default one" could click in the wrong tab.
   const takeoverRef = useRef(false);
+  // pageIDRef is the page frames are ACTUALLY arriving from (authoritative: input
+  // acts on it). streamPageRef is the page this panel asked to subscribe to. They
+  // differ for one round trip after the agent opens a new page, which is exactly
+  // the gap that used to require a manual refresh.
   const pageIDRef = useRef("");
+  const streamPageRef = useRef((view?.pageID || "").trim());
   const hoverSentAtRef = useRef(0);
   const frameBoxRef = useRef<HTMLDivElement | null>(null);
+  // The black frame area itself, NOT the panel root: the picture must be sized by
+  // the space it actually gets. Measuring the root (which also contains the
+  // toolbar, takeover banner and action log) made the picture taller than its
+  // container, and a centred oversized child under `overflow: auto` hides its top
+  // edge — the page header was cut off and the user could not scroll up to it.
+  const frameViewportRef = useRef<HTMLDivElement | null>(null);
   // Latest frame/box sizes for the flush callback (a request must use the size at
   // send time, not the size captured when the queue was created).
   const geometryRef = useRef<{ frame: { width: number; height: number } | null }>({ frame: null });
@@ -595,6 +606,10 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
       const sizeParams = viewportQueryParams(initialViewport.width, initialViewport.height);
       for (const [key, value] of Object.entries(sizeParams)) params.set(key, value);
     }
+    // Name the page explicitly when known. Without it the server resolves "the most
+    // recently used page" AT SUBSCRIBE TIME, so a page the agent opens a moment
+    // later stays invisible to this socket until the panel is remounted.
+    if (streamPageRef.current) params.set("page", streamPageRef.current);
     const path = apiURL("/browser/frames");
     const wsURL = `${window.location.origin.replace(/^http/, "ws")}${path}?session=${encodeURIComponent(sessionId)}&${params.toString()}`;
     let ws: WebSocket;
@@ -662,6 +677,18 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
     };
   }, [connect, teardown]);
 
+  // Follow the page the agent opens AFTER this panel subscribed. Subscribing once
+  // at mount is what made "open a page" require a manual refresh: at mount the page
+  // did not exist yet, the socket failed with "no pages", and nothing ever asked
+  // again. Only a genuinely different page id reconnects, so a chatty view stream
+  // cannot turn this into a reconnect storm.
+  const viewPageID = (view?.pageID || "").trim();
+  useEffect(() => {
+    if (!viewPageID || streamPageRef.current === viewPageID) return;
+    streamPageRef.current = viewPageID;
+    reconnectRef.current();
+  }, [viewPageID]);
+
   // Measure the display box and negotiate it with the backend.
   //
   // Debounced on purpose: every announcement can relayout the page (responsive CSS
@@ -684,7 +711,9 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
   }, []);
 
   useEffect(() => {
-    const surface = surfaceRef.current;
+    // Measure the frame area, not the panel root: the announced viewport and the
+    // picture box must both describe the space the page is actually drawn in.
+    const surface = frameViewportRef.current;
     if (!surface || typeof ResizeObserver === "undefined") return;
     let timer: number | null = null;
     const observer = new ResizeObserver((entries) => {
@@ -868,11 +897,12 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
         {takeover ? (
           <Typography.Text
             style={{ fontSize: 12, display: "block", marginTop: 2, color: godexPalette.warning }}
+            // The IME caveat is worth reading once, not on every screenshot: as a
+            // tooltip it stops stealing vertical space from the page itself.
+            title={t("browser.takeoverNoIme", undefined, "Typing supports ASCII and the usual keys; Chinese/Japanese input (IME) is not supported.")}
             data-testid="browser-takeover-banner"
           >
             {t("browser.takeoverActive", undefined, "You are controlling this page — agent automation is paused.")}
-            {" "}
-            {t("browser.takeoverNoIme", undefined, "Typing supports ASCII and the usual keys; Chinese/Japanese input (IME) is not supported.")}
           </Typography.Text>
         ) : null}
         {inputError ? (
@@ -889,7 +919,11 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
 
       {/* Frame viewport */}
       <div
-        style={{ flex: 1, minHeight: 0, overflow: "auto", background: "#111", display: "flex", alignItems: "center", justifyContent: "center" }}
+        ref={frameViewportRef}
+        // `hidden`, not `auto`: the picture is sized to fit this box, so anything
+        // overflowing is a stale measurement, and scrolling it would be a way to
+        // lose the page header off the top edge instead of correcting it.
+        style={{ flex: 1, minHeight: 0, overflow: "hidden", background: "#111", display: "flex", alignItems: "center", justifyContent: "center" }}
       >
         {showFrame ? (
           <div

@@ -205,6 +205,41 @@ func TestDownscaleJPEGPassesThroughSmallImages(t *testing.T) {
 	}
 }
 
+func TestDownscaleJPEGAveragesInsteadOfSampling(t *testing.T) {
+	// A 2x2 checkerboard shrunk to 1x1 is the sharpest test of the filter: nearest
+	// neighbour returns ONE corner (pure black or pure white, a 50% error) while a box
+	// filter must average to mid-grey. This is the aliasing that made downsampled text
+	// look jagged.
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	img.Set(1, 0, color.RGBA{R: 0, G: 0, B: 0, A: 255})
+	img.Set(0, 1, color.RGBA{R: 0, G: 0, B: 0, A: 255})
+	img.Set(1, 1, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 100}); err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+
+	out, err := downscaleJPEG(buf.Bytes(), 1, 90)
+	if err != nil {
+		t.Fatalf("downscale: %v", err)
+	}
+	decoded, err := jpeg.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if w := decoded.Bounds().Dx(); w != 1 {
+		t.Fatalf("expected width 1, got %d", w)
+	}
+	r, _, _, _ := decoded.At(0, 0).RGBA()
+	// 8-bit midpoint is ~128; allow JPEG/rounding slack but reject the extremes a
+	// sampling filter would produce.
+	mid := int(r >> 8)
+	if mid < 60 || mid > 200 {
+		t.Fatalf("expected averaged mid-grey for a 2x2 checkerboard, got %d (a sampler would give 0 or 255)", mid)
+	}
+}
+
 func TestFramePumpRateLimitsForwarding(t *testing.T) {
 	svc := newFramesTestService(t)
 	seedFakePage(svc, "session-1", "p1")
@@ -269,9 +304,9 @@ func TestFrameProfileTiers(t *testing.T) {
 		wantQuality  int
 		wantInterval time.Duration
 	}{
-		{0, frameSmallMaxWidth, frameSmallQuality, frameSmallInterval},       // not negotiated yet
-		{640, frameSmallMaxWidth, frameSmallQuality, frameSmallInterval},     // narrow dock
-		{800, frameSmallMaxWidth, frameSmallQuality, frameSmallInterval},     // boundary stays small
+		{0, frameSmallMinWidth, frameSmallQuality, frameSmallInterval},       // not negotiated yet
+		{640, frameSmallMinWidth, frameSmallQuality, frameSmallInterval},     // narrow dock
+		{800, 800, frameSmallQuality, frameSmallInterval},                    // boundary: follows the display
 		{801, frameMediumMaxWidth, frameMediumQuality, frameMediumInterval},  // wide dock
 		{1399, frameMediumMaxWidth, frameMediumQuality, frameMediumInterval}, // just under fullscreen
 		{1400, frameLargeMaxWidth, frameLargeQuality, frameLargeInterval},    // fullscreen
@@ -292,6 +327,19 @@ func TestFrameProfileTiers(t *testing.T) {
 	// And the small tier must stay cheap (no bandwidth regression for the dock).
 	if small := frameProfileForDisplayWidth(500); small.MinInterval < frameSmallInterval {
 		t.Fatalf("small tier must keep the cheap ~2fps rate, got %v", small.MinInterval)
+	}
+	// The dock tier follows the display width instead of clamping to 640: an 800px
+	// panel used to be downsampled for no reason, which is what made text soft.
+	if got := frameProfileForDisplayWidth(800).MaxWidth; got != 800 {
+		t.Fatalf("800px dock should encode at 800, got %d", got)
+	}
+	// ...but never narrower than the old floor, and never wide enough to outspend
+	// the medium tier.
+	if got := frameProfileForDisplayWidth(320).MaxWidth; got != frameSmallMinWidth {
+		t.Fatalf("narrow dock must keep the %d floor, got %d", frameSmallMinWidth, got)
+	}
+	if got := frameProfileForDisplayWidth(800).MaxWidth; got > frameSmallAbsoluteWidth {
+		t.Fatalf("dock tier must stay under the small cap, got %d", got)
 	}
 }
 

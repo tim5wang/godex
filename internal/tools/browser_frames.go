@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"log"
 	"strings"
@@ -123,20 +124,31 @@ func quantizeViewportDim(value, min, max int) int {
 // DISPLAY width the client reports, because that is the only number that says
 // how many pixels a human actually sees:
 //
-//	display width <= 800   -> small  : 640px  q70  500ms  (~2 fps)  narrow dock
+//	display width <= 800   -> small  : 640..960 q70  500ms  (~2 fps)  narrow dock
 //	800 < width  < 1400    -> medium : 1280px q78  250ms  (~4 fps)  wide dock
 //	display width >= 1400  -> large  : 1920px q82  130ms  (~7 fps)  fullscreen
 //
-// Below 800 the extra pixels cannot be seen, so paying bandwidth for them is
-// pure waste; at/above 1400 nothing is downsampled further unless the page is
-// wider than 1920 (a 4K device) — "no extra downsampling" for fullscreen.
+// The dock tier encodes at the display width (not a flat 640), because
+// downsampling an 800px panel to 640 throws away pixels the human can see and
+// the resample is what made text look soft. It is capped at 960 so a wide dock
+// still cannot outspend the medium tier. At/above 1400 nothing is downsampled
+// further unless the page is wider than 1920 (a 4K device).
 const (
 	frameSmallMaxDisplayWidth = 800
 	frameLargeMinDisplayWidth = 1400
 
-	frameSmallMaxWidth = 640
-	frameSmallQuality  = 70
-	frameSmallInterval = 500 * time.Millisecond
+	// The dock tier used to encode at a flat 640 no matter how wide the dock was,
+	// so an 800px panel paid a resample for pixels it had room to show. Follow the
+	// display instead, floored at the old width (narrow docks are unchanged) and
+	// capped so a wide-but-still-small dock cannot run away.
+	frameSmallMinWidth      = 640
+	frameSmallAbsoluteWidth = 960
+	frameSmallQuality       = 70
+	frameSmallInterval      = 500 * time.Millisecond
+
+	// Kept for the un-negotiated case and for callers that only need "the cheapest
+	// budget": the small tier's floor.
+	frameSmallMaxWidth = frameSmallMinWidth
 
 	frameMediumMaxWidth = 1280
 	frameMediumQuality  = 78
@@ -167,8 +179,20 @@ func frameProfileForDisplayWidth(width int) frameProfile {
 	case width > frameSmallMaxDisplayWidth:
 		return frameProfile{MaxWidth: frameMediumMaxWidth, Quality: frameMediumQuality, MinInterval: frameMediumInterval}
 	default:
-		return frameProfile{MaxWidth: frameSmallMaxWidth, Quality: frameSmallQuality, MinInterval: frameSmallInterval}
+		return frameProfile{MaxWidth: frameSmallWidthForDisplay(width), Quality: frameSmallQuality, MinInterval: frameSmallInterval}
 	}
+}
+
+// frameSmallWidthForDisplay picks the dock tier's encode width from the display
+// width: never narrower than the old 640, never wider than the small cap.
+func frameSmallWidthForDisplay(displayWidth int) int {
+	if displayWidth <= frameSmallMinWidth {
+		return frameSmallMinWidth
+	}
+	if displayWidth > frameSmallAbsoluteWidth {
+		return frameSmallAbsoluteWidth
+	}
+	return displayWidth
 }
 
 // defaultFrameIdleTimeout stops the capture loop when no subscriber has been
@@ -848,14 +872,41 @@ func downscaleJPEG(data []byte, maxWidth, quality int) ([]byte, error) {
 		height = 1
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, maxWidth, height))
-	// Simple nearest-neighbour downscale (good enough for preview frames).
+	// Box filter: average every source pixel that falls inside a destination pixel.
+	// This replaced a nearest-neighbour sample, which is why downsampled text grew
+	// jaggies — nearest keeps ONE pixel and throws the rest away, so thin glyph stems
+	// land or vanish depending on rounding. Averaging is the standard way to shrink an
+	// image without aliasing, and for a downscale it is also the cheapest correct
+	// filter.
 	sx := float64(bounds.Dx()) / float64(maxWidth)
 	sy := float64(bounds.Dy()) / float64(height)
 	for y := 0; y < height; y++ {
-		srcY := bounds.Min.Y + int(float64(y)*sy)
+		y0 := int(float64(y) * sy)
+		y1 := int(float64(y+1) * sy)
+		if y1 <= y0 {
+			y1 = y0 + 1
+		}
 		for x := 0; x < maxWidth; x++ {
-			srcX := bounds.Min.X + int(float64(x)*sx)
-			dst.Set(x, y, img.At(srcX, srcY))
+			x0 := int(float64(x) * sx)
+			x1 := int(float64(x+1) * sx)
+			if x1 <= x0 {
+				x1 = x0 + 1
+			}
+			var r, g, b, a, n uint64
+			for srcY := y0; srcY < y1; srcY++ {
+				for srcX := x0; srcX < x1; srcX++ {
+					sr, sg, sb, sa := img.At(bounds.Min.X+srcX, bounds.Min.Y+srcY).RGBA()
+					r += uint64(sr)
+					g += uint64(sg)
+					b += uint64(sb)
+					a += uint64(sa)
+					n++
+				}
+			}
+			if n == 0 {
+				n = 1
+			}
+			dst.Set(x, y, color.RGBA64{R: uint16(r / n), G: uint16(g / n), B: uint16(b / n), A: uint16(a / n)})
 		}
 	}
 	var buf bytes.Buffer

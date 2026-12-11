@@ -345,6 +345,12 @@ export const enProductExtraMessages = {
       imeUnsupported: "Chinese/Japanese/Korean input (IME) is not supported here — type ASCII, or paste inside the page.",
       inputNoPage: "Wait for the first frame before taking over.",
       inputFailed: "Manual input failed: {message}",
+      // Page-lifecycle failure split (P2 follow-up): reclaimed page vs dead stream.
+      pageExpired: "This page was closed after sitting idle — it has expired.",
+      streamConnectionFailed: "Cannot reach the frame stream (connection failed).",
+      reopenPage: "Reopen page",
+      reopenFailed: "Could not reopen the page: {message}",
+      fallbackDegraded: "The frame stream is unavailable, so the URL below is followed instead (fallback B).",
     },
     settings: {
       configSections: "Configuration",

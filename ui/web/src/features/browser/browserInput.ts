@@ -195,6 +195,171 @@ export function wheelActions(
   return [{ type: "scroll", x: point.x, y: point.y, delta_x: round2(dx), delta_y: round2(dy) }];
 }
 
+/**
+ * isMergeableScroll reports whether `next` can be folded into the preceding
+ * action `prev` instead of being queued on its own.
+ *
+ * Only two SCROLLS at the SAME pointer position merge, and that is the whole
+ * rule. A wheel gesture has "final position" semantics: the intermediate
+ * offsets are invisible, so replaying all of them only makes the page crawl for
+ * seconds after the user stopped moving. Anything else (a different point, or a
+ * scroll following a press/move/key) keeps its own slot: folding across an
+ * unrelated action would reorder the gesture and turn, say, a drag into a
+ * wrong-place click.
+ */
+export function isMergeableScroll(prev: BrowserInputAction | undefined, next: BrowserInputAction): boolean {
+  if (!prev || prev.type !== "scroll" || next.type !== "scroll") return false;
+  return round2(prev.x ?? 0) === round2(next.x ?? 0) && round2(prev.y ?? 0) === round2(next.y ?? 0);
+}
+
+/**
+ * enqueueInputActions appends `incoming` to `queue`, coalescing consecutive
+ * scrolls into one accumulated action.
+ *
+ * Pure and order-preserving: the queue is the one place where a gesture's order
+ * lives (down → moves → up is a drag; a reordered queue is a wrong click), so the
+ * merge is deliberately limited to the one case where order carries no meaning.
+ */
+export function enqueueInputActions(queue: BrowserInputAction[], incoming: BrowserInputAction[]): BrowserInputAction[] {
+  const next = queue.slice();
+  for (const action of incoming) {
+    const tail = next[next.length - 1];
+    if (isMergeableScroll(tail, action)) {
+      next[next.length - 1] = {
+        ...tail,
+        delta_x: round2((tail.delta_x ?? 0) + (action.delta_x ?? 0)),
+        delta_y: round2((tail.delta_y ?? 0) + (action.delta_y ?? 0)),
+      };
+      continue;
+    }
+    next.push(action);
+  }
+  return next;
+}
+
+/**
+ * InputPumpOptions wires the pump to its environment.
+ *
+ * The transport and the clock are injected rather than reached for directly so the
+ * two rules this pump exists for — coalescing and in-flight backpressure — are
+ * testable as plain functions, with no DOM, no jsdom and no real timers.
+ */
+export type InputPumpOptions = {
+  /** send delivers ONE batch (already capped) and settles when the request is done. */
+  send: (actions: BrowserInputAction[]) => Promise<void>;
+  setTimer?: (fn: () => void, ms: number) => number;
+  clearTimer?: (handle: number) => void;
+  flushMs?: number;
+  maxPerBatch?: number;
+  onSent?: () => void;
+  onError?: (err: unknown) => void;
+};
+
+/**
+ * InputPump owns the outgoing manual-input queue.
+ *
+ * Two properties decide its whole shape, and both are user-visible rather than
+ * cosmetic:
+ *
+ *  1. COALESCE. A wheel gesture fires dozens of events, but only the final scroll
+ *     position is meaningful. Every event used to be queued, so one flick of the
+ *     wheel put dozens of scrolls in front of the server and the page kept crawling
+ *     for seconds after the user stopped — the reported "scroll one notch, then it
+ *     stutters for ten seconds". Consecutive scrolls at the same pointer are now
+ *     summed into one action (see enqueueInputActions).
+ *
+ *  2. BACKPRESSURE. The flush used to fire-and-forget (`void request(...)`), so a
+ *     slow round trip stacked several requests on top of each other. At most ONE
+ *     request is in flight now; whatever arrives meanwhile is accumulated and sent
+ *     when the current one settles. Nothing is dropped: a click's down/up pairs and
+ *     a drag's down→move→up order are the reason the queue is ordered at all.
+ */
+export type InputPump = {
+  /** enqueue appends actions, coalescing scrolls, and schedules a flush. */
+  enqueue: (actions: BrowserInputAction[]) => void;
+  /** flush sends now if it can; while a request is in flight it only accumulates. */
+  flush: () => void;
+  /** reset drops everything still queued (used when the user hands the page back). */
+  reset: () => void;
+  /** pending exposes the queued actions (test/diagnostics). */
+  pending: () => BrowserInputAction[];
+  /** inFlight reports whether a request is currently outstanding. */
+  inFlight: () => boolean;
+};
+
+export function createInputPump(options: InputPumpOptions): InputPump {
+  const setTimer = options.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms) as unknown as number);
+  const clearTimer = options.clearTimer ?? ((handle: number) => clearTimeout(handle));
+  const flushMs = options.flushMs ?? INPUT_FLUSH_MS;
+  const maxPerBatch = options.maxPerBatch ?? MAX_ACTIONS_PER_BATCH;
+
+  let pending: BrowserInputAction[] = [];
+  let timer: number | null = null;
+  let inFlight = false;
+
+  const cancelTimer = () => {
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+  };
+
+  const schedule = () => {
+    if (timer !== null || inFlight) return;
+    timer = setTimer(() => {
+      timer = null;
+      pump.flush();
+    }, flushMs);
+  };
+
+  const pump: InputPump = {
+    enqueue(actions) {
+      if (actions.length === 0) return;
+      pending = enqueueInputActions(pending, actions);
+      // A full queue goes out at once instead of waiting out the window; the rest
+      // (if any) stays queued and is sent by the next round of the same pump.
+      if (pending.length >= maxPerBatch) {
+        pump.flush();
+        return;
+      }
+      schedule();
+    },
+    flush() {
+      cancelTimer();
+      // Backpressure: one request at a time. Anything queued meanwhile is kept, not
+      // dropped and not sent in parallel — the settling callback below picks it up.
+      if (inFlight || pending.length === 0) return;
+      const batch = pending.slice(0, maxPerBatch);
+      pending = pending.slice(batch.length);
+      inFlight = true;
+      Promise.resolve()
+        .then(() => options.send(batch))
+        .then(
+          () => {
+            inFlight = false;
+            options.onSent?.();
+            if (pending.length > 0) schedule();
+          },
+          (err: unknown) => {
+            inFlight = false;
+            options.onError?.(err);
+            // A failed batch must not wedge the channel: the remaining actions still
+            // belong to the user's gesture and are sent next.
+            if (pending.length > 0) schedule();
+          },
+        );
+    },
+    reset() {
+      cancelTimer();
+      pending = [];
+    },
+    pending: () => pending.slice(),
+    inFlight: () => inFlight,
+  };
+
+  return pump;
+}
+
 /** NAMED_KEYS are the non-printable keys the channel supports. */
 const NAMED_KEYS = new Set([
   "Enter",

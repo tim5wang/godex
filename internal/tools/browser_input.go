@@ -381,6 +381,15 @@ func (s *BrowserService) ApplyBrowserInput(ctx context.Context, sessionID, pageI
 	return result, nil
 }
 
+// pointerAlreadyAt reports whether a MoveTo to target would be a no-op.
+//
+// Pure on purpose: it decides whether a scroll costs ONE CDP round trip or TWO, and
+// that decision is worth pinning without a live Chromium. rod's Mouse tracks the
+// position it last dispatched, so this compares the tracked point with the planned one.
+func pointerAlreadyAt(current proto.Point, target proto.Point) bool {
+	return current.X == target.X && current.Y == target.Y
+}
+
 // applyBrowserInputAction dispatches one planned action through rod's LOW-level
 // pointer/keyboard API. Element-level helpers (Element.Click and friends) are
 // deliberately not used: they are selector semantics and would re-resolve the DOM
@@ -410,9 +419,13 @@ func applyBrowserInputAction(page *rod.Page, plan plannedBrowserInput) error {
 	case "scroll":
 		target := proto.Point{X: plan.Point.X, Y: plan.Point.Y}
 		// The wheel goes to whatever is under the pointer (scrollable inner panes),
-		// so the pointer has to be parked there first.
-		if err := page.Mouse.MoveTo(target); err != nil {
-			return err
+		// so the pointer has to be parked there first — but NOT once per event of the
+		// same gesture: the position is unchanged, and every MoveTo is a full CDP
+		// round trip on the lock the whole batch holds.
+		if !pointerAlreadyAt(page.Mouse.Position(), target) {
+			if err := page.Mouse.MoveTo(target); err != nil {
+				return err
+			}
 		}
 		return page.Mouse.Scroll(plan.Action.DeltaX, plan.Action.DeltaY, 1)
 	case "key":

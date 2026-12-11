@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-rod/rod/lib/proto"
 	"github.com/tim5wang/godex/internal/core/config"
 )
 
@@ -447,5 +448,32 @@ func TestTakeoverTimestampUsesTheServiceClock(t *testing.T) {
 	}
 	if !state.StartedAt.Equal(fixed) {
 		t.Fatalf("expected the injected clock %v, got %v", fixed, state.StartedAt)
+	}
+}
+
+// TestPointerAlreadyAt pins the scroll cost optimization: a wheel action at the
+// pointer's current position must NOT cost a second CDP round trip. Every skipped
+// MoveTo is one less round trip inside the page lock the whole batch holds, which is
+// what made a coalesced scroll burst still crawl.
+func TestPointerAlreadyAt(t *testing.T) {
+	current := proto.Point{X: 320, Y: 200}
+	if !pointerAlreadyAt(current, proto.Point{X: 320, Y: 200}) {
+		t.Fatal("an unchanged pointer position must not be moved again")
+	}
+	// Any real change still has to move the pointer: the wheel goes to whatever is
+	// under the cursor, so skipping a genuine move would scroll the wrong pane.
+	if pointerAlreadyAt(current, proto.Point{X: 321, Y: 200}) {
+		t.Fatal("a changed X must trigger a move")
+	}
+	if pointerAlreadyAt(current, proto.Point{X: 320, Y: 201}) {
+		t.Fatal("a changed Y must trigger a move")
+	}
+	// The fresh-page case: rod reports (0,0) before anything moved, so a scroll at the
+	// box origin is still a position change and must move.
+	if pointerAlreadyAt(proto.Point{}, proto.Point{X: 0, Y: 0}) != true {
+		t.Fatal("the zero position is a real position; comparing it must stay honest")
+	}
+	if pointerAlreadyAt(proto.Point{}, proto.Point{X: 10, Y: 0}) {
+		t.Fatal("scrolling away from the origin must move the pointer")
 	}
 }

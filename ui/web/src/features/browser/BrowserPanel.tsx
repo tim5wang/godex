@@ -22,6 +22,8 @@ import {
   MAX_ACTIONS_PER_BATCH,
   type BoxRect,
   type BrowserInputAction,
+  type InputPump,
+  createInputPump,
   inputBatch,
   isHoverDue,
   keyActions,
@@ -30,6 +32,7 @@ import {
   pressActions,
   wheelActions,
 } from "./browserInput";
+import { type FramePageStatus, recoveryDecision } from "./frameRecovery";
 
 /**
  * Browser use dock panel (PRD docs/prd-browser-use-inside.md, 方案 A).
@@ -124,8 +127,34 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
   const [previewOpen, setPreviewOpen] = useState(false);
   const [actionLogExpanded, setActionLogExpanded] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  // Why the picture is missing, in terms the user can act on:
+  //   none       — nothing wrong yet
+  //   expired    — the page this panel was watching was reclaimed (reopen it)
+  //   connection — the stream failed for any other reason (retrying/refresh helps)
+  // Kept apart because "page expired" and "connection failed" used to share one
+  // message ("frame stream unavailable"), leaving the user unable to tell whether
+  // to refresh or whether the page was simply gone.
+  const [streamFailure, setStreamFailure] = useState<"none" | "expired" | "connection">("none");
   const wsRef = useRef<WebSocket | null>(null);
   const firstFrameTimerRef = useRef<number | null>(null);
+  // Reopen bookkeeping for the automatic path: how many times the panel already
+  // reopened a reclaimed page for THIS failure episode. Reset as soon as frames flow
+  // again, so a later reclaim still gets its one silent repair. The counter is what
+  // keeps automatic recovery from becoming a reconnect storm.
+  const autoReopenAttemptsRef = useRef(0);
+  const hadFrameRef = useRef(false);
+  // Latest URL the panel saw. A reclaimed page is reopened AT that URL, and the
+  // recovery callback must not capture a stale one (the agent may have navigated
+  // between the reclaim and the reopen).
+  const currentUrlRef = useRef("");
+  // Assigned right after `connect` is defined: the recovery path rebuilds the socket
+  // without forcing every callback to depend on `connect` (a dependency that would
+  // rebuild the socket on unrelated re-renders).
+  const reconnectRef = useRef<() => void>(() => {});
+  // Same reason for the failure handler: it depends on the translator, and routing a
+  // LOCALE change through `connect` would tear down a healthy stream just because the
+  // user switched language. The socket handler calls through this ref instead.
+  const handleStreamFailureRef = useRef<(pageID: string) => void>(() => {});
   const mock = useMemo(mockEnabled, []);
 
   // ---- manual input (P2) --------------------------------------------------
@@ -140,10 +169,6 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
   // several pages and acting on "the default one" could click in the wrong tab.
   const takeoverRef = useRef(false);
   const pageIDRef = useRef("");
-  // Queued actions, flushed in order: a click is down+mouseup+click and a drag is
-  // down+moves+up, so dropping the order would silently turn a drag into a click.
-  const pendingInputRef = useRef<BrowserInputAction[]>([]);
-  const flushTimerRef = useRef<number | null>(null);
   const hoverSentAtRef = useRef(0);
   const frameBoxRef = useRef<HTMLDivElement | null>(null);
   // Latest frame/box sizes for the flush callback (a request must use the size at
@@ -159,17 +184,11 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
     return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
   }, []);
 
-  // flushInput sends the queued batch. It is deliberately best-effort: a failed
-  // input must never take the picture down, so the error is shown and the frame
-  // stream is left alone.
-  const flushInput = useCallback(() => {
-    if (flushTimerRef.current) {
-      window.clearTimeout(flushTimerRef.current);
-      flushTimerRef.current = null;
-    }
-    const actions = pendingInputRef.current;
-    pendingInputRef.current = [];
-    if (actions.length === 0) return;
+  // sendInputBatch delivers ONE batch over the wire. Assigning it to a ref keeps the
+  // pump's closures from freezing the first render's session/token/page, while the
+  // pump itself stays a stable object (its queue must survive re-renders).
+  const sendInputBatchRef = useRef<(actions: BrowserInputAction[]) => Promise<void>>(async () => {});
+  sendInputBatchRef.current = async (actions: BrowserInputAction[]) => {
     const rect = boxRect();
     if (!rect) return;
     const batch = inputBatch(
@@ -180,34 +199,37 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
       pageIDRef.current || undefined,
     );
     if (!batch) return;
-    void request("/browser/input", { method: "POST", body: JSON.stringify(batch) }, token ?? null)
-      .then(() => setInputError(null))
-      .catch((err: unknown) => {
-        // Surface the server's message: it names WHICH action could not be mapped or
-        // which key is unsupported, which is the only way to fix a mis-scaled panel.
-        const message = err instanceof Error ? err.message : String(err);
-        setInputError(t("browser.inputFailed", { message }, `Manual input failed: ${message}`));
-      });
-  }, [boxRect, sessionId, t, token]);
+    // Best-effort by design: a rejected input must never take the picture down, so
+    // the error is surfaced and the frame stream is left alone.
+    try {
+      await request("/browser/input", { method: "POST", body: JSON.stringify(batch) }, token ?? null);
+      setInputError(null);
+    } catch (err: unknown) {
+      // Surface the server's message: it names WHICH action could not be mapped or
+      // which key is unsupported, which is the only way to fix a mis-scaled panel.
+      const message = err instanceof Error ? err.message : String(err);
+      setInputError(t("browser.inputFailed", { message }, `Manual input failed: ${message}`));
+    }
+  };
+
+  // One pump for the panel's lifetime. It owns scroll coalescing and the single
+  // in-flight request: a wheel flick produces ONE accumulated scroll instead of
+  // dozens of queued ones, and a slow round trip accumulates rather than stacking
+  // requests (the "scroll once, then it stutters for ten seconds" report).
+  const [inputPump] = useState<InputPump>(() =>
+    createInputPump({
+      send: (actions) => sendInputBatchRef.current(actions),
+      flushMs: INPUT_FLUSH_MS,
+      maxPerBatch: MAX_ACTIONS_PER_BATCH,
+    }),
+  );
 
   const queueInput = useCallback(
     (actions: BrowserInputAction[]) => {
       if (actions.length === 0) return;
-      const queue = pendingInputRef.current;
-      for (const action of actions) {
-        if (queue.length >= MAX_ACTIONS_PER_BATCH) break;
-        queue.push(action);
-      }
-      // A full queue goes out immediately instead of being capped and dropped.
-      if (queue.length >= MAX_ACTIONS_PER_BATCH) {
-        flushInput();
-        return;
-      }
-      if (flushTimerRef.current === null) {
-        flushTimerRef.current = window.setTimeout(flushInput, INPUT_FLUSH_MS);
-      }
+      inputPump.enqueue(actions);
     },
-    [flushInput],
+    [inputPump],
   );
 
   const setTakeoverState = useCallback(
@@ -217,14 +239,10 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
       if (!active) {
         // Handing back drops anything queued: those bytes belonged to the moment
         // the user gave the page away and must not arrive after the agent resumes.
-        pendingInputRef.current = [];
-        if (flushTimerRef.current) {
-          window.clearTimeout(flushTimerRef.current);
-          flushTimerRef.current = null;
-        }
+        inputPump.reset();
       }
     },
-    [],
+    [inputPump],
   );
 
   const toggleTakeover = useCallback(() => {
@@ -388,9 +406,9 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
   // whose mouseup was the last event before unmount would otherwise be swallowed.
   useEffect(() => {
     return () => {
-      if (pendingInputRef.current.length > 0) flushInput();
+      inputPump.flush();
     };
-  }, [flushInput]);
+  }, [inputPump]);
 
   // Container ref for the frame viewport (the box that gets fullscreened).
   const surfaceRef = useRef<HTMLDivElement | null>(null);
@@ -400,6 +418,7 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
 
   const currentUrl = frameInfo.url || view?.url || "";
   const currentTitle = frameInfo.title || view?.title || "";
+  currentUrlRef.current = currentUrl;
 
   const teardown = useCallback(() => {
     if (firstFrameTimerRef.current) {
@@ -416,6 +435,12 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
 
   const handleFrame = useCallback((msg: FrameMessage) => {
     setStreamState("live");
+    // Frames are flowing again, so the failure episode is over: the reopen budget is
+    // restored and the expired/connection notice is cleared. Without this reset a
+    // single reclaim would permanently disable the (allowed one) silent repair.
+    hadFrameRef.current = true;
+    autoReopenAttemptsRef.current = 0;
+    setStreamFailure("none");
     // Remember which page the frames come from: manual input acts on THAT page.
     // Both spellings are accepted (page_id on the wire, pageID from the mock).
     const incomingPageID = (msg.page_id || msg.pageID || "").trim();
@@ -473,6 +498,82 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, handleFrame]);
 
+  // Reopen, automatically at most once per failure episode.
+  //
+  // The POST is the only thing here that CREATES a page, so it is deliberately
+  // reachable from exactly two places: the automatic path below (which runs only
+  // when the probe says the page was reclaimed, and only while the attempt budget
+  // lasts) and the user's button. A reconnect on its own never opens anything.
+  const reopenPage = useCallback(async (): Promise<boolean> => {
+    try {
+      const result = await request<{ page_id?: string }>(
+        "/browser/frames/reopen",
+        { method: "POST", body: JSON.stringify({ session: sessionId, url: currentUrlRef.current || undefined }) },
+        token ?? null,
+      );
+      // The page ID the panel holds is the RECLAIMED one: drop it so nothing (input
+      // especially) targets a page that no longer exists, and let the fresh frames
+      // re-teach it.
+      pageIDRef.current = result?.page_id || "";
+      // Control over a page that no longer exists cannot survive it: the takeover
+      // record died with the page, so the badge must not keep claiming it.
+      setTakeoverState(false);
+      return true;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      setInputError(t("browser.reopenFailed", { message }, `Could not reopen the page: ${message}`));
+      return false;
+    }
+  }, [sessionId, setTakeoverState, t, token]);
+
+  // handleStreamFailure decides WHY the picture stopped, then does the one thing the
+  // answer allows. It is the only place that tells "your page expired" apart from
+  // "the stream is broken", which the panel used to collapse into one message.
+  const handleStreamFailure = useCallback(
+    (pageID: string) => {
+      setStreamState((prev) => (prev === "live" ? prev : "degraded"));
+      const probePath = `/browser/frames/status?session=${encodeURIComponent(sessionId)}${
+        pageID ? `&page=${encodeURIComponent(pageID)}` : ""
+      }`;
+      void request<FramePageStatus>(probePath, { method: "GET" }, token ?? null)
+        .then((status) => {
+          const decision = recoveryDecision(status, autoReopenAttemptsRef.current, hadFrameRef.current);
+          switch (decision.action) {
+            case "auto-reopen":
+              // Counted BEFORE the attempt so a reopen that hangs still consumes the
+              // single allowance; the budget is restored by handleFrame when frames
+              // flow again, never by a failure path.
+              autoReopenAttemptsRef.current += 1;
+              return reopenPage().then((ok) => {
+                if (ok) {
+                  setStreamFailure("none");
+                  reconnectRef.current();
+                  return;
+                }
+                setStreamFailure("expired");
+              });
+            case "offer-reopen":
+              setStreamFailure("expired");
+              return;
+            default:
+              // Either the page is alive (the failure is transport-side) or there was
+              // never a page. Never a reopen: opening a page the agent did not ask for
+              // to cover up a network problem is exactly the wrong repair.
+              setStreamFailure(hadFrameRef.current ? "connection" : "none");
+          }
+        })
+        .catch(() => {
+          // The probe itself failed, which says nothing about the PAGE — but it does say
+          // the server could not be reached, so this is reported as a connection
+          // failure. Never a reopen: opening a page to cover a network problem would
+          // hide the problem behind a duplicate tab.
+          setStreamFailure("connection");
+        });
+    },
+    [reopenPage, sessionId, token],
+  );
+  handleStreamFailureRef.current = handleStreamFailure;
+
   const connect = useCallback(() => {
     teardown();
     if (!sessionId) {
@@ -508,14 +609,20 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
     // not implemented yet — fall back to the URL card (方案 B).
     firstFrameTimerRef.current = window.setTimeout(() => {
       if (ws.readyState !== WebSocket.OPEN) return;
+      // A handshake that opens and then never delivers a frame is a transport/tier
+      // problem, not a reclaim: the page check would say "live". Reported as a
+      // connection failure so the user is not told their page expired.
       setStreamState((prev) => (prev === "live" ? prev : "degraded"));
+      setStreamFailure((prev) => (prev === "none" ? "connection" : prev));
     }, 6000);
     ws.onmessage = (ev) => {
       if (typeof ev.data !== "string") return;
       try {
         const msg = JSON.parse(ev.data) as FrameMessage;
         if (msg.error) {
-          setStreamState("degraded");
+          // The stream itself reported a failure. Ask WHY before deciding: the page
+          // may have been reclaimed (answerable) or the pump may have died (not).
+          handleStreamFailureRef.current(pageIDRef.current);
           return;
         }
         handleFrame(msg);
@@ -524,13 +631,29 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
       }
     };
     ws.onclose = () => {
-      setStreamState((prev) => (prev === "live" ? prev : "degraded"));
+      // onclose also fires when the panel itself tore the socket down (teardown
+      // nulls the handlers first, so this only sees genuine drops).
+      handleStreamFailureRef.current(pageIDRef.current);
     };
     ws.onerror = () => {
-      setStreamState((prev) => (prev === "live" ? prev : "degraded"));
+      handleStreamFailureRef.current(pageIDRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, token, mock, teardown, startMock]);
+
+  // Assigned here (not in the dependency lists above) so the recovery path can
+  // rebuild the socket without making every callback depend on `connect`.
+  reconnectRef.current = connect;
+
+  // handleReopenClick is the user-initiated recovery. It refreshes the socket after a
+  // successful reopen and, on failure, leaves the expired card in place rather than
+  // looping: the automatic path is capped at one attempt, and the manual button is
+  // the user asking again explicitly.
+  const handleReopenClick = useCallback(() => {
+    void reopenPage().then((ok) => {
+      if (ok) reconnectRef.current();
+    });
+  }, [reopenPage]);
 
   useEffect(() => {
     connect();
@@ -861,9 +984,25 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={
-              <Typography.Text style={{ color: "#ccc", fontSize: 12 }}>
-                {mock ? "Mock frame stream (browserMock=1)" : t("browser.streamUnavailable", undefined, "Frame stream unavailable")}
-              </Typography.Text>
+              <Space direction="vertical" align="center" size={6}>
+                <Typography.Text style={{ color: "#ccc", fontSize: 12 }} data-testid="browser-stream-failure">
+                  {mock
+                    ? "Mock frame stream (browserMock=1)"
+                    : streamFailure === "expired"
+                      ? t("browser.pageExpired", undefined, "This page was closed after sitting idle — it has expired.")
+                      : streamFailure === "connection"
+                        ? t("browser.streamConnectionFailed", undefined, "Cannot reach the frame stream (connection failed).")
+                        : t("browser.streamUnavailable", undefined, "Frame stream unavailable")}
+                </Typography.Text>
+                {/* The recovery action is only offered for a RECLAIMED page: for a
+                    connection failure reopening would open a duplicate tab and still
+                    show nothing, which is the confusion this whole card removes. */}
+                {!mock && streamFailure === "expired" ? (
+                  <Button size="small" type="primary" data-testid="browser-reopen-page" onClick={handleReopenClick}>
+                    {t("browser.reopenPage", undefined, "Reopen page")}
+                  </Button>
+                ) : null}
+              </Space>
             }
             style={{ margin: 0 }}
           />
@@ -877,7 +1016,11 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               {mock
                 ? "联调 mock：按约定消息契约 {page_id,url,title,jpeg,width,height} 生成合成帧"
-                : "帧流不可用，已降级为 URL 跟随（方案 B）。"}
+                : t(
+                    "browser.fallbackDegraded",
+                    undefined,
+                    "The frame stream is unavailable, so the URL below is followed instead (fallback B).",
+                  )}
             </Typography.Text>
             <Button size="small" icon={<ChromeOutlined />} onClick={openPreview} data-testid="browser-open-preview">
               {previewOpen ? "Close Preview iframe" : "Open Preview iframe"}

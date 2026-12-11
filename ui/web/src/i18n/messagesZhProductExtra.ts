@@ -345,6 +345,12 @@ export const zhProductExtraMessages = {
       imeUnsupported: "此处不支持中文/日文输入法（IME）——请用 ASCII 输入，或在页面内粘贴。",
       inputNoPage: "等首帧到达后再接管。",
       inputFailed: "手动操作失败：{message}",
+      // 页面生命周期失败区分（P2 补修）：页面被空闲回收 vs 帧流连不上。
+      pageExpired: "该页面空闲一段时间后已被关闭，已过期。",
+      streamConnectionFailed: "无法连接帧流（连接失败）。",
+      reopenPage: "重新打开页面",
+      reopenFailed: "重新打开页面失败：{message}",
+      fallbackDegraded: "帧流不可用，已降级为 URL 跟随（方案 B）。",
     },
     settings: {
       configSections: "配置分类",

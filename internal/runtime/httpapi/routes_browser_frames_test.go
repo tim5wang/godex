@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -423,5 +425,320 @@ func TestBrowserFramesWSUplinkViewportRetiers(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatalf("expected the stream to keep accepting viewport updates after ignored messages")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Reclaimed-page semantics (缺陷 B)
+//
+// A page the idle reclaimer closed and a page that never belonged to the caller
+// both used to end as the same flat 403 text, so the panel could only show its
+// generic "frame stream unavailable" — the user could not tell "refresh" from
+// "the page is gone, reopen it". These tests pin the machine-readable answer.
+// ---------------------------------------------------------------------------
+
+// reclaimingFrameProvider models the idle reclaimer: the page it was seeded with
+// is gone from the session registry, exactly like cleanupExpiredLocked leaves it.
+type reclaimingFrameProvider struct {
+	fakeFrameProvider
+	// opened records the URLs the reopen endpoint asked to open.
+	opened []string
+	openTo tools.BrowserPage
+	openFn func(url string) (tools.BrowserPage, error)
+}
+
+func (f *reclaimingFrameProvider) Open(ctx context.Context, sessionID, rawURL string) (tools.BrowserPage, error) {
+	f.opened = append(f.opened, rawURL)
+	if f.openFn != nil {
+		return f.openFn(rawURL)
+	}
+	page := f.openTo
+	if page.PageID == "" {
+		page = tools.BrowserPage{PageID: "page-2", SessionID: sessionID, URL: rawURL}
+	}
+	// A reopened page joins the session registry, so a subsequent status probe
+	// reports it live — which is what the panel relies on after reopening.
+	f.pages = append(f.pages, page)
+	return page, nil
+}
+
+// postReopenJSON issues the reopen request and returns the raw response.
+func postReopenJSON(t *testing.T, srv *httptest.Server, token string, body any) *http.Response {
+	t.Helper()
+	payload, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/browser/frames/reopen", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("post reopen: %v", err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp
+}
+
+// TestBrowserFramesReclaimedPageCarriesMachineCode is the core of 缺陷 B: the 403
+// body must name the reclaim so the panel can tell it from a dead network.
+func TestBrowserFramesReclaimedPageCarriesMachineCode(t *testing.T) {
+	// The session still holds page-2, but the panel is holding the reclaimed page-1.
+	// This is exactly the observed production shape (page-1 -> 403 unknown page_id
+	// while page-2 exists).
+	provider := &reclaimingFrameProvider{fakeFrameProvider: fakeFrameProvider{
+		pages: []tools.BrowserPage{{PageID: "page-2", SessionID: "session-1", URL: "https://example.com"}},
+	}}
+	srv := newFramesTestServer(t, provider, "secret-token")
+
+	conn, resp, err := dialFrames(t, srv, "session=session-1&page=page-1", "secret-token")
+	if err == nil {
+		conn.Close()
+		t.Fatalf("expected the reclaimed page to be refused")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for a reclaimed page, got %+v", resp)
+	}
+	var body struct {
+		Error  string   `json:"error"`
+		Code   string   `json:"code"`
+		PageID string   `json:"page_id"`
+		Pages  []string `json:"pages"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode refusal body: %v", err)
+	}
+	if body.Code != framePageReclaimedCode {
+		t.Fatalf("expected code %q so the panel can recognize a reclaim, got %+v", framePageReclaimedCode, body)
+	}
+	if body.PageID != "page-1" {
+		t.Fatalf("expected the refused page id to be echoed, got %+v", body)
+	}
+	if len(body.Pages) != 1 || body.Pages[0] != "page-2" {
+		t.Fatalf("expected the session's surviving pages to be listed, got %+v", body.Pages)
+	}
+	if body.Error == "" {
+		t.Fatalf("expected a human-readable error alongside the code, got %+v", body)
+	}
+}
+
+// TestBrowserFramesReclaimedPageEmptySession covers the other half of the reclaim:
+// every page of the session is gone, so the code must still be recognizable (the
+// panel offers a reopen) while the page list is empty.
+func TestBrowserFramesReclaimedPageEmptySession(t *testing.T) {
+	provider := &reclaimingFrameProvider{}
+	srv := newFramesTestServer(t, provider, "secret-token")
+
+	conn, resp, err := dialFrames(t, srv, "session=session-1&page=page-1", "secret-token")
+	if err == nil {
+		conn.Close()
+		t.Fatalf("expected refusal for a session with no pages")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403, got %+v", resp)
+	}
+	var body struct {
+		Code  string   `json:"code"`
+		Pages []string `json:"pages"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode refusal body: %v", err)
+	}
+	if body.Code != framePageReclaimedCode {
+		t.Fatalf("expected %q even when the session has no pages left, got %+v", framePageReclaimedCode, body)
+	}
+	if len(body.Pages) != 0 {
+		t.Fatalf("expected an empty page list, got %+v", body.Pages)
+	}
+}
+
+// TestBrowserFramesCrossSessionRefusalLeaksNoPages makes sure the improved refusal
+// does not become a cross-session peek: only the CALLER's pages are ever listed.
+func TestBrowserFramesCrossSessionRefusalLeaksNoPages(t *testing.T) {
+	provider := &reclaimingFrameProvider{fakeFrameProvider: fakeFrameProvider{
+		pages: []tools.BrowserPage{
+			{PageID: "secret-A", SessionID: "session-A", URL: "https://a.example.com"},
+			{PageID: "mine-B", SessionID: "session-B", URL: "https://b.example.com"},
+		},
+	}}
+	srv := newFramesTestServer(t, provider, "secret-token")
+
+	// session-B asks for session-A's page.
+	conn, resp, err := dialFrames(t, srv, "session=session-B&page=secret-A", "secret-token")
+	if err == nil {
+		conn.Close()
+		t.Fatalf("expected cross-session access to be refused")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403, got %+v", resp)
+	}
+	var body struct {
+		Pages []string `json:"pages"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode refusal body: %v", err)
+	}
+	for _, id := range body.Pages {
+		if id == "secret-A" {
+			t.Fatalf("refusal must not reveal another session's page, got %+v", body.Pages)
+		}
+	}
+	if len(body.Pages) != 1 || body.Pages[0] != "mine-B" {
+		t.Fatalf("expected only the caller's pages, got %+v", body.Pages)
+	}
+}
+
+// TestBrowserFramesStatusDistinguishesReclaimFromUnavailable pins the status probe
+// the panel uses to choose between "reopen the page" and "the stream failed".
+func TestBrowserFramesStatusDistinguishesReclaimFromUnavailable(t *testing.T) {
+	provider := &reclaimingFrameProvider{fakeFrameProvider: fakeFrameProvider{
+		pages: []tools.BrowserPage{{PageID: "page-2", SessionID: "session-1", URL: "https://example.com"}},
+	}}
+	srv := newFramesTestServer(t, provider, "secret-token")
+
+	probe := func(query string) browserFrameStatus {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/browser/frames/status?"+query, nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer secret-token")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("probe status: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 from the status probe, got %d", resp.StatusCode)
+		}
+		var status browserFrameStatus
+		if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+			t.Fatalf("decode status: %v", err)
+		}
+		return status
+	}
+
+	if got := probe("session=session-1&page=page-2"); got.State != framePageLive {
+		t.Fatalf("a page the session holds must probe live, got %+v", got)
+	}
+	// The reclaimed page: not live, and flagged with the same code the WS refusal uses.
+	got := probe("session=session-1&page=page-1")
+	if got.State != framePageReclaimed {
+		t.Fatalf("a page the session lost must probe reclaimed, got %+v", got)
+	}
+	if got.Code != framePageReclaimedCode {
+		t.Fatalf("expected the reclaim code, got %+v", got)
+	}
+	if len(got.Pages) != 1 || got.Pages[0] != "page-2" {
+		t.Fatalf("expected the surviving pages, got %+v", got.Pages)
+	}
+	// A session that never had a page: nothing to reopen, which is NOT a reclaim.
+	if got := probe("session=nobody"); got.State != framePageUnavailable {
+		t.Fatalf("a session without pages must probe unavailable, got %+v", got)
+	}
+}
+
+// TestBrowserFramesStatusRequiresSession keeps the probe from answering for a
+// nameless session (which would list every page in the process).
+func TestBrowserFramesStatusRequiresSession(t *testing.T) {
+	provider := &reclaimingFrameProvider{}
+	srv := newFramesTestServer(t, provider, "secret-token")
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/browser/frames/status", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer secret-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("probe status: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 without a session, got %d", resp.StatusCode)
+	}
+}
+
+// TestBrowserFramesReopenReusesLivePage: recovery must not open a duplicate tab when
+// the session already has a page.
+func TestBrowserFramesReopenReusesLivePage(t *testing.T) {
+	provider := &reclaimingFrameProvider{fakeFrameProvider: fakeFrameProvider{
+		pages: []tools.BrowserPage{{PageID: "page-2", SessionID: "session-1", URL: "https://example.com"}},
+	}}
+	srv := newFramesTestServer(t, provider, "secret-token")
+
+	resp := postReopenJSON(t, srv, "secret-token", map[string]any{"session": "session-1", "url": "https://example.com"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var body framePageReopenResponse
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode reopen body: %v", err)
+	}
+	if body.PageID != "page-2" || !body.Reused {
+		t.Fatalf("expected the live page to be reused, got %+v", body)
+	}
+	if len(provider.opened) != 0 {
+		t.Fatalf("expected no new page to be opened, got %+v", provider.opened)
+	}
+}
+
+// TestBrowserFramesReopenOpensWhenSessionIsEmpty: the reclaim case, where recovery
+// means opening the last known URL again.
+func TestBrowserFramesReopenOpensWhenSessionIsEmpty(t *testing.T) {
+	provider := &reclaimingFrameProvider{}
+	srv := newFramesTestServer(t, provider, "secret-token")
+
+	resp := postReopenJSON(t, srv, "secret-token", map[string]any{"session": "session-1", "url": "https://example.com/after-reclaim"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var body framePageReopenResponse
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode reopen body: %v", err)
+	}
+	if body.PageID != "page-2" || body.Reused {
+		t.Fatalf("expected a freshly opened page, got %+v", body)
+	}
+	if len(provider.opened) != 1 || provider.opened[0] != "https://example.com/after-reclaim" {
+		t.Fatalf("expected the panel's last URL to be reopened, got %+v", provider.opened)
+	}
+	// The reopened page is registered, so the panel's next status probe is live.
+	if got := provider.ListPages("session-1"); len(got) != 1 || got[0].PageID != "page-2" {
+		t.Fatalf("expected the new page to join the session, got %+v", got)
+	}
+}
+
+// TestBrowserFramesReopenWithoutURLIsRefused: with nothing to reuse and no URL
+// there is no recovery, and inventing one (about:blank) would hide the dead end.
+func TestBrowserFramesReopenWithoutURLIsRefused(t *testing.T) {
+	provider := &reclaimingFrameProvider{}
+	srv := newFramesTestServer(t, provider, "secret-token")
+
+	resp := postReopenJSON(t, srv, "secret-token", map[string]any{"session": "session-1"})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 when there is nothing to reopen, got %d", resp.StatusCode)
+	}
+	if len(provider.opened) != 0 {
+		t.Fatalf("expected no page to be opened, got %+v", provider.opened)
+	}
+}
+
+// TestBrowserFramesReopenRequiresSession and the auth gate are separate concerns
+// from the reopen logic but are the ones a wrong wiring breaks silently.
+func TestBrowserFramesReopenGuardsSession(t *testing.T) {
+	provider := &reclaimingFrameProvider{}
+	srv := newFramesTestServer(t, provider, "secret-token")
+
+	if resp := postReopenJSON(t, srv, "secret-token", map[string]any{"url": "https://example.com"}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 without a session, got %d", resp.StatusCode)
+	}
+	if resp := postReopenJSON(t, srv, "", map[string]any{"session": "session-1", "url": "https://example.com"}); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without a token, got %d", resp.StatusCode)
 	}
 }

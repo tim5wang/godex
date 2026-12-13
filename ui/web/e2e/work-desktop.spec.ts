@@ -2148,6 +2148,45 @@ test("recalls facts by scope, reviews a candidate and submits a memory candidate
   expect(store.writes).toContain("POST /v1/work-contexts/ctx-1/facts/fact-1/memory-candidate");
 });
 
+test("groups knowledge by blueprint area and rules on several entries at once", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 1024);
+  const seed = seededStore();
+  seed.architectures = { "ctx-1": blueprintDoc() };
+  const base = seed.facts![0]!;
+  // What an agent writes as it works: observed, never confirmed by anyone. The server files
+  // each under the blueprint node it is about.
+  seed.facts = [
+    { ...base, id: "n1", title: "会话调度入口", content: "一轮对话从 runner.Run 进入，先取会话锁", status: "observed", area: "core" },
+    { ...base, id: "n2", title: "调度重试", content: "失败的轮次最多重试两次", status: "observed", area: "core" },
+    { ...base, id: "n3", title: "迁移顺序", content: "迁移按 schemaVersion 顺序执行", status: "observed", area: "db" },
+    { ...base, id: "n4", title: "提交规范", content: "提交信息用英文", status: "confirmed", verified_at: NOW },
+  ] as typeof seed.facts;
+  const store = await install(page, seed);
+  await openSection(page, "知识");
+
+  const list = boards(page).getByTestId("wd-knowledge-list");
+  // Observed entries are IN USE, not waiting: nobody has to approve them before agents get them.
+  await expect(list.locator(".ant-segmented-item-selected")).toContainText("在用 4");
+  // The list reads without opening rows: each shows the first line of what was learned.
+  await expect(list.getByText("一轮对话从 runner.Run 进入，先取会话锁")).toBeVisible();
+  // Grouped under blueprint nodes, in blueprint order, with the unfiled ones last.
+  await expect(list.locator(".wd-knowledge-group-head")).toHaveText([/会话运行时\s*2/, /存储\s*1/, /未归板块\s*1/]);
+
+  // Narrow to one area.
+  await boards(page).getByTestId("wd-knowledge-area").click();
+  await page.locator(".ant-select-item-option-content", { hasText: "会话运行时" }).click();
+  await expect(list.locator(".wd-knowledge")).toHaveCount(2);
+
+  // Confirm both in one go: select the group, one click, one message.
+  await list.getByRole("button", { name: "全选", exact: true }).click();
+  const bulk = boards(page).getByTestId("wd-knowledge-bulk");
+  await expect(bulk).toContainText("已选 2 条");
+  await bulk.getByRole("button", { name: rx("确认") }).click();
+  await expect.poll(() => store.facts.filter((fact) => fact.status === "confirmed").length).toBe(3);
+  await expect(page.getByText("已处理 2 条", { exact: true })).toBeVisible();
+  await expect(bulk).toHaveCount(0);
+});
+
 test("edits, freezes and restores a desk memory from its revision history", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) < 1024);
   const store = await install(page, seededStore());
@@ -2689,15 +2728,21 @@ test("resolves one memory conflict group and keeps archived evidence accessible"
   await openSection(page, "知识");
   await expect(boards(page).getByText("需要判断的记忆冲突", { exact: true })).toBeVisible();
   await expect(boards(page).getByText("保留的历史证据", { exact: true })).toHaveCount(0);
-  await boards(page).getByRole("button", { name: "查看归档", exact: true }).click();
+  // Retired entries are a view of the list, not a toggle beside it.
+  const retiredView = boards(page).getByTestId("wd-knowledge-list").locator(".ant-segmented-item", { hasText: "已弃用" });
+  await retiredView.click();
   await expect(boards(page).getByText("保留的历史证据", { exact: true })).toBeVisible();
+  await boards(page).getByTestId("wd-knowledge-list").locator(".ant-segmented-item", { hasText: "在用" }).click();
   await boards(page).getByRole("button", { name: "采用此条，归档其余", exact: true }).first().click();
   await expect.poll(() => resolution).toEqual({ keep_id: original.id, versions: { [original.id]: 2, "other-claim": 3 } });
   await expect(boards(page).getByText("需要判断的记忆冲突", { exact: true })).toHaveCount(0);
   const card = boards(page).locator(".wd-knowledge").filter({ hasText: original.title }).first();
   await card.locator(".wd-knowledge-head").click();
-  await card.getByRole("button", { name: "归档记录", exact: true }).click();
-  await expect(card.getByText("已归档", { exact: true })).toBeVisible();
+  // One "retire" action whatever the entry's state; it then lives in the retired view.
+  await card.getByRole("button", { name: rx("弃用"), exact: true }).click();
+  await retiredView.click();
+  // An entry that was never confirmed is rejected rather than archived; both are retired.
+  await expect(card.getByText(/^(已归档|已拒绝)$/)).toBeVisible();
 });
 
 test("desktop leadership can be reassigned without promoting execution Agents", async ({ page }) => {

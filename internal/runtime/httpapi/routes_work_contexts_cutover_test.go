@@ -133,11 +133,13 @@ func TestWorkContextHTTPFactCutover(t *testing.T) {
 	}
 	var fact workcontext.Fact
 	call(alice, "POST", base+"/facts", input, 200, &fact)
-	if fact.Status != "candidate" || fact.Version != 1 || fact.ID == "" {
-		t.Fatalf("candidate: %+v", fact)
+	// A note written through the API is an observation: usable at once, and not an item
+	// in the owner's review queue. Confirming it remains possible and is one request.
+	if fact.Status != "observed" || fact.Version != 1 || fact.ID == "" {
+		t.Fatalf("observed note: %+v", fact)
 	}
-	if candidates, err := s.ListCandidateFacts(ctx, scope, 1); err != nil || len(candidates) != 1 || candidates[0].ID != fact.ID {
-		t.Fatalf("candidate attention: %+v, %v", candidates, err)
+	if candidates, err := s.ListCandidateFacts(ctx, scope, 1); err != nil || len(candidates) != 0 {
+		t.Fatalf("a written note asked for review: %+v, %v", candidates, err)
 	}
 	review := workcontext.FactReview{Status: "confirmed", IfVersion: fact.Version}
 	call(alice, "PATCH", base+"/facts/"+fact.ID, review, 200, &fact)

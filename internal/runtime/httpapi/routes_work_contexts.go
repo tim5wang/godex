@@ -164,7 +164,23 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 		if err := decodeJSON(r, &input); err != nil {
 			return nil, invalidJSON(err)
 		}
-		return s.CreateFact(r.Context(), scope, id(r), input)
+		// A note a person writes is used straight away, like one an agent writes: it is an
+		// observation, not a proposal waiting for its own author to approve it. Only a
+		// replacement of an existing fact keeps the review step.
+		if strings.TrimSpace(input.SupersedesID) != "" {
+			return s.CreateFact(r.Context(), scope, id(r), input)
+		}
+		if strings.TrimSpace(input.Scope) == "" {
+			input.Scope = workcontext.ScopeForArea(id(r), "")
+		}
+		if strings.TrimSpace(input.ObservedAt) == "" {
+			input.ObservedAt = time.Now().UTC().Format(time.RFC3339)
+		}
+		if strings.TrimSpace(input.Kind) == "" {
+			input.Kind = "fact"
+		}
+		fact, _, err := s.CaptureObservation(r.Context(), scope, id(r), input)
+		return fact, err
 	})
 	handle("PATCH /v1/work-contexts/{id}/facts/{factID}", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		var input workcontext.FactReview
@@ -175,7 +191,11 @@ func registerWorkContextRoutes(mux *http.ServeMux, service *backend.Service, pro
 	})
 	handle("PATCH /v1/work-contexts/{id}/facts/{factID}/curation", curateWorkFact)
 	handle("GET /v1/work-contexts/{id}/recall", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
-		return s.Recall(r.Context(), scope, id(r), r.URL.Query().Get("scope"), r.URL.Query().Get("q"))
+		facts, err := s.Recall(r.Context(), scope, id(r), r.URL.Query().Get("scope"), r.URL.Query().Get("q"))
+		if err != nil {
+			return nil, err
+		}
+		return s.AnnotateAreas(r.Context(), scope, id(r), facts), nil
 	})
 	handle("POST /v1/work-contexts/{id}/facts/{factID}/memory-candidate", func(r *http.Request, s *workcontext.Store, scope workcontext.Scope) (any, error) {
 		return service.ProposeWorkMemory(r.Context(), scope, id(r), r.PathValue("factID"))

@@ -76,6 +76,8 @@ export interface WorkRelation {
 }
 
 export interface WorkFact {
+  /** Blueprint node this fact is filed under; derived by the server, empty when unfiled. */
+  area?: string;
   frozen?: boolean;
   recall?: { matched_terms?: string[]; matched_entities?: string[] };
   valid_until?: string;

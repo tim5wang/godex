@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/tim5wang/godex/internal/core/workcontext"
 	"github.com/tim5wang/godex/internal/services/workcontextmemory"
@@ -21,6 +22,7 @@ type workContextArgs struct {
 	Action         string                            `json:"action"`
 	Query          string                            `json:"query"`
 	Scope          string                            `json:"scope"`
+	Area           string                            `json:"area"`
 	IfVersion      int                               `json:"if_version"`
 	Checkpoint     workcontext.Checkpoint            `json:"checkpoint"`
 	Fact           workcontext.FactInput             `json:"fact"`
@@ -40,7 +42,7 @@ type workContextArgs struct {
 // The tool is bound to an existing persisted session link, not to an arbitrary
 // caller-supplied tenant or desktop ID. Knowing an ID grants no extra access.
 func (s *Service) newWorkContextTool(sessionID string, bindings ...workMemoryBinding) tools.Tool {
-	return tools.NewTypedTool(tools.NewToolSpec("work_context", "Read the work stream this session is linked to, recall current-desktop knowledge, save the checkpoint, plan items (todos) and record evidence-backed facts. focus shows what changed since the stream was last seen plus the plan; plan reads or adds a plan item; todo_patch edits one (status/owner/due); ack marks the stream seen (do it BEFORE your final message — see the ordering note below). list_streams searches your other streams by keyword. Use the already injected desktop snapshot and query only missing details. Batch checkpoint/plan changes at meaningful stage transitions; propose facts for conclusions with sources, and supersede an outdated fact by id instead of editing it. ORDERING: finish every work_context call (checkpoint, propose_fact, todo_patch, ack) BEFORE the text the user reads, and end the turn with that text. A work_context call appended AFTER your final text makes the closing line look like the turn's answer and folds the actual report away (the feed shows the last text as the answer). Without a host-recorded explicit user verification task it cannot confirm/archive/merge facts. In an authorized task use memory_inventory, memory_apply, memory_status and memory_finish. memory_apply accepts batches with mandatory fact versions and successful objective evidence_ids from actual tool calls. Never fabricate evidence or use summaries. Block genuinely undecidable or inaccessible records with a reason. This grants no extra system/tool permissions. entities lists the scoped entity catalog and proof. entity_save replaces aliases (equivalent names only); entity_relation records part_of, never an alias. Entity writes require a host-authorized entity maintenance or memory verification task and versioned source facts; they never confirm facts or widen scope. representation_get/representation_save read or save derived topic, index and learning pages backed by current facts; they are navigation aids, never confirmed facts. Collaboration: resources lists this desktop's resources; resource_put records/updates a resource (directories require an explicit node_id), resource_remove unlinks it. Proactively record the user's meaningful URLs, working directories and references with their purpose; never fetch or execute merely because they are recorded. delegation_options lists projects/templates; delegations returns concise status/results; delegation reads one task and frozen inputs; delegate creates an idempotent task card; dispatch starts an existing delegation in a separate desktop-bound execution conversation. Only the main conversation may delegate/dispatch. Obtain user authorization before delegation/execution; cards still require human acceptance. Prefer persisted references over copying transcripts. It cannot accept tasks or change permissions. Blueprint: blueprint reads the desktop's architecture flowchart (nodes, edges) with its progress overlay; blueprint_progress marks nodes or edges planned/active/blocked/done with a one-line note and takes effect immediately, no confirmation. Mark progress whenever a part starts, finishes or gets blocked, so the picture the user sees is true. Changing the structure itself (nodes/edges) goes through an architecture draft the owner publishes. IMPORTANT: if_version means the version of the entity the action writes, and it differs per action — for checkpoint it is the STREAM's version (from action=get), for todo_patch it is that PLAN ITEM's own version (from action=plan, usually 1-2, never the stream's). Passing the wrong entity's version always conflicts. For memory_apply, each operation must supply its own if_version or group versions; top-level if_version does not apply. Other actions may omit if_version to write without a precondition; a conflict error reports the current version to retry with.", map[string]interface{}{
+	return tools.NewTypedTool(tools.NewToolSpec("work_context", "Read the work stream this session is linked to, recall current-desktop knowledge, save the checkpoint, plan items (todos) and record evidence-backed facts. focus shows what changed since the stream was last seen plus the plan; plan reads or adds a plan item; todo_patch edits one (status/owner/due); ack marks the stream seen (do it BEFORE your final message — see the ordering note below). list_streams searches your other streams by keyword. Use the already injected desktop snapshot and query only missing details. Batch checkpoint/plan changes at meaningful stage transitions; write down what you learn with propose_fact as you go — where things live, how something works, what was tried and failed, a decision and its reason. It needs only a title and content; add area (a blueprint node id) when the note is about one part of the system. Notes are used in later turns and by other agents on this desktop without waiting for review, so write them for a colleague who was not here. Supersede an outdated fact by id instead of editing it. ORDERING: finish every work_context call (checkpoint, propose_fact, todo_patch, ack) BEFORE the text the user reads, and end the turn with that text. A work_context call appended AFTER your final text makes the closing line look like the turn's answer and folds the actual report away (the feed shows the last text as the answer). Without a host-recorded explicit user verification task it cannot confirm/archive/merge facts. In an authorized task use memory_inventory, memory_apply, memory_status and memory_finish. memory_apply accepts batches with mandatory fact versions and successful objective evidence_ids from actual tool calls. Never fabricate evidence or use summaries. Block genuinely undecidable or inaccessible records with a reason. This grants no extra system/tool permissions. entities lists the scoped entity catalog and proof. entity_save replaces aliases (equivalent names only); entity_relation records part_of, never an alias. Entity writes require a host-authorized entity maintenance or memory verification task and versioned source facts; they never confirm facts or widen scope. representation_get/representation_save read or save derived topic, index and learning pages backed by current facts; they are navigation aids, never confirmed facts. Collaboration: resources lists this desktop's resources; resource_put records/updates a resource (directories require an explicit node_id), resource_remove unlinks it. Proactively record the user's meaningful URLs, working directories and references with their purpose; never fetch or execute merely because they are recorded. delegation_options lists projects/templates; delegations returns concise status/results; delegation reads one task and frozen inputs; delegate creates an idempotent task card; dispatch starts an existing delegation in a separate desktop-bound execution conversation. Only the main conversation may delegate/dispatch. Obtain user authorization before delegation/execution; cards still require human acceptance. Prefer persisted references over copying transcripts. It cannot accept tasks or change permissions. Blueprint: blueprint reads the desktop's architecture flowchart (nodes, edges) with its progress overlay; blueprint_progress marks nodes or edges planned/active/blocked/done with a one-line note and takes effect immediately, no confirmation. Mark progress whenever a part starts, finishes or gets blocked, so the picture the user sees is true. Changing the structure itself (nodes/edges) goes through an architecture draft the owner publishes. IMPORTANT: if_version means the version of the entity the action writes, and it differs per action — for checkpoint it is the STREAM's version (from action=get), for todo_patch it is that PLAN ITEM's own version (from action=plan, usually 1-2, never the stream's). Passing the wrong entity's version always conflicts. For memory_apply, each operation must supply its own if_version or group versions; top-level if_version does not apply. Other actions may omit if_version to write without a precondition; a conflict error reports the current version to retry with.", map[string]interface{}{
 		"type": "object", "properties": workContextToolProperties(map[string]interface{}{
 			"action":     map[string]interface{}{"type": "string", "enum": []string{"list_streams", "get", "brief", "recall", "focus", "ack", "checkpoint", "plan", "todo_patch", "propose_fact", "supersede", "resources", "resource_put", "resource_remove", "delegation_options", "delegations", "delegation", "delegate", "dispatch", "memory_inventory", "memory_apply", "memory_status", "memory_finish", "entities", "entity_save", "entity_relation", "representation_get", "representation_save", "blueprint", "blueprint_progress"}},
 			"progress": map[string]interface{}{"type": "array", "description": "blueprint_progress: state marks. Each item targets a node id, or a declared edge by from+to.", "items": map[string]interface{}{"type": "object", "required": []string{"status"}, "properties": map[string]interface{}{
@@ -49,6 +51,7 @@ func (s *Service) newWorkContextTool(sessionID string, bindings ...workMemoryBin
 				"note":   map[string]string{"type": "string", "description": "One short line shown on the box: what is done or what blocks it."},
 			}}},
 			"query":      map[string]string{"type": "string"},
+			"area":       map[string]string{"type": "string", "description": "Blueprint node id. propose_fact: file the note under this part of the system. recall: return only what is known about this part (and the parts inside it)."},
 			"scope":      map[string]interface{}{"type": "string", "enum": []string{"current"}},
 			"if_version": map[string]interface{}{"type": "integer", "description": "Version of the entity this action writes, 0/omitted = no precondition. Per action: checkpoint = the STREAM version (from action=get); todo_patch = that PLAN ITEM's own version (from action=plan). Passing the stream version to todo_patch always conflicts."},
 			"checkpoint": map[string]interface{}{"type": "object", "properties": map[string]interface{}{
@@ -60,7 +63,7 @@ func (s *Service) newWorkContextTool(sessionID string, bindings ...workMemoryBin
 				"evidence_refs":  map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}},
 			}},
 			"fact": map[string]interface{}{"type": "object", "properties": map[string]interface{}{
-				"title": map[string]string{"type": "string"}, "content": map[string]string{"type": "string"}, "kind": map[string]interface{}{"type": "string", "enum": []string{"fact", "decision", "trace", "method", "warning", "preference"}}, "scope": map[string]string{"type": "string"}, "source": map[string]string{"type": "string"}, "source_excerpt": map[string]string{"type": "string"}, "observed_at": map[string]string{"type": "string"}, "subject": map[string]string{"type": "string"}, "predicate": map[string]string{"type": "string"},
+				"title": map[string]string{"type": "string"}, "content": map[string]string{"type": "string"}, "kind": map[string]interface{}{"type": "string", "enum": []string{"fact", "decision", "trace", "method", "warning", "preference"}}, "scope": map[string]string{"type": "string", "description": "Optional. Leave empty unless the note applies only to a specific service/env/region."}, "source": map[string]string{"type": "string", "description": "Optional file path, URL or reference; defaults to this conversation."}, "source_excerpt": map[string]string{"type": "string"}, "observed_at": map[string]string{"type": "string"}, "subject": map[string]string{"type": "string"}, "predicate": map[string]string{"type": "string"},
 			}},
 			"representation": map[string]interface{}{"type": "object", "properties": map[string]interface{}{
 				"kind":  map[string]interface{}{"type": "string", "enum": []string{"topic", "index", "learning"}},
@@ -131,7 +134,15 @@ func (s *Service) newWorkContextTool(sessionID string, bindings ...workMemoryBin
 			if rangeScope != "current" {
 				return tools.ToolResult{}, fmt.Errorf("raw work memory is isolated to the current desktop; use reviewed reusable knowledge for other desktops")
 			}
-			out, err = store.Recall(ctx, scope, id, rangeScope, input.Query)
+			var recalled []workcontext.Fact
+			recalled, err = store.Recall(ctx, scope, id, rangeScope, input.Query)
+			// With an area, the answer is what the desktop knows about that part of the system.
+			if strings.TrimSpace(input.Area) != "" {
+				recalled = store.FilterArea(ctx, scope, id, input.Area, recalled)
+			} else {
+				recalled = store.AnnotateAreas(ctx, scope, id, recalled)
+			}
+			out = recalled
 		case "focus":
 			out, err = store.Focus(ctx, scope, id)
 		case "ack":
@@ -187,6 +198,9 @@ func (s *Service) newWorkContextTool(sessionID string, bindings ...workMemoryBin
 			out, err = store.UpdateArchitectureProgress(ctx, scope, id, input.Progress)
 		case "propose_fact":
 			attachFactEvidence(&input.Fact)
+			if err = completeDesktopNote(ctx, store, scope, id, sessionID, input.Area, &input.Fact); err != nil {
+				return tools.ToolResult{}, err
+			}
 			out, err = proposeDesktopObservation(ctx, store, scope, id, input.Fact)
 		case "supersede":
 			// Replace an outdated fact by referencing it: the predecessor is only
@@ -268,4 +282,42 @@ func proposeDesktopObservation(ctx context.Context, store *workcontext.Store, sc
 	}
 	fact, _, err := store.CaptureObservation(ctx, scope, id, input)
 	return fact, err
+}
+
+// completeDesktopNote fills in what a note does not need the model to spell out.
+//
+// propose_fact used to fail without a scope, and a note without a source or an observation
+// time could not be confirmed without a form. All three have an obvious value for something
+// an agent writes down mid-task: it applies to this desktop (and the named area), it was
+// observed now, and its source is this conversation.
+func completeDesktopNote(ctx context.Context, store *workcontext.Store, scope workcontext.Scope, id, sessionID, area string, fact *workcontext.FactInput) error {
+	area = strings.TrimSpace(area)
+	if area != "" {
+		arch, err := store.GetArchitecture(ctx, scope, id)
+		if err != nil {
+			return err
+		}
+		known := make([]string, 0, len(arch.Nodes))
+		found := false
+		for _, node := range arch.Nodes {
+			known = append(known, node.ID)
+			found = found || node.ID == area
+		}
+		if len(arch.Nodes) > 0 && !found {
+			return fmt.Errorf("unknown blueprint area %q (areas: %s)", area, strings.Join(known, ", "))
+		}
+	}
+	if strings.TrimSpace(fact.Scope) == "" || area != "" {
+		fact.Scope = workcontext.ScopeForArea(id, area)
+	}
+	if strings.TrimSpace(fact.Source) == "" {
+		fact.Source = "session://" + sessionID
+	}
+	if strings.TrimSpace(fact.ObservedAt) == "" {
+		fact.ObservedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if strings.TrimSpace(fact.Kind) == "" {
+		fact.Kind = "fact"
+	}
+	return nil
 }

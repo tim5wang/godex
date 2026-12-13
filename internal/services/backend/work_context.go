@@ -86,6 +86,7 @@ func (s *Service) WorkContextDetail(ctx context.Context, scope workcontext.Scope
 	if err != nil {
 		return WorkContextView{}, err
 	}
+	detail.Facts = store.AnnotateAreas(ctx, scope, id, detail.Facts)
 	out := WorkContextView{Detail: detail, Delegations: make([]WorkDelegationView, 0, len(detail.Delegations))}
 	ledger := s.TaskboardLedger()
 	for _, link := range detail.Delegations {

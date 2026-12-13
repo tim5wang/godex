@@ -844,3 +844,25 @@
 .wd-now-value .wd-inline-list { margin: 0; padding-left: 18px; }
 .wd-now-stamp { align-self: flex-end; font-size: 11px; }
 .wd-lifecycle { justify-content: flex-end; opacity: 0.75; }
+
+/* ---------------------------------------------------------------------------
+   Knowledge list (KnowledgeList / KnowledgeCard): grouped by area, readable without
+   opening rows, and selectable for bulk rulings.
+   --------------------------------------------------------------------------- */
+.wd-knowledge-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.wd-knowledge-area { min-width: 132px; }
+.wd-knowledge-bulk {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; border: 1px solid var(--godex-accent); border-radius: 8px; background: var(--godex-panel);
+}
+.wd-knowledge-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.wd-knowledge-group-head { display: flex; align-items: baseline; gap: 8px; padding: 4px 2px 0; }
+.wd-knowledge-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; text-align: left; }
+.wd-knowledge-preview {
+  color: var(--godex-muted); font-size: 12px; font-weight: 400; line-height: 1.5;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+}
+/* A collapsed row is its head only; the empty body used to draw a second, blank box under it. */
+.wd-knowledge[data-expanded="false"] > .ant-card-body { display: none; }
+.wd-knowledge[data-expanded="false"] > .ant-card-head { border-bottom: 0; }

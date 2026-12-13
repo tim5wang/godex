@@ -175,7 +175,7 @@ func (w *desktopMemory) Search(options memory.SearchOptions) ([]memory.StoredMem
 		if options.Tag != "" && !strings.EqualFold(options.Tag, f.Status) && !strings.EqualFold(options.Tag, f.Kind) {
 			continue
 		}
-		if options.Automatic && !f.Current(time.Now()) {
+		if options.Automatic && !f.Usable(time.Now()) {
 			continue
 		}
 		out = append(out, r)
@@ -216,10 +216,10 @@ func (w *desktopMemory) remember(input memory.SaveInput, background bool) (*memo
 	if !input.ExpiresAt.IsZero() {
 		expiry = input.ExpiresAt.Format(time.RFC3339Nano)
 	}
-	capture := w.store.CreateObservation
-	if background {
-		capture = w.store.CaptureObservation
-	}
+	// Both paths record an observation. An explicit "remember" used to land as a candidate
+	// awaiting review, which made the thing the user asked to keep the one thing not used.
+	_ = background
+	capture := w.store.CaptureObservation
 	f, _, err := capture(context.Background(), w.binding.Scope, w.binding.ContextID, workcontext.FactInput{
 		ValidUntil: expiry, Title: input.Title, Content: input.Content,
 		Kind: desktopMemoryKind(input.Type), Scope: `{"work_context":"` + w.binding.ContextID + `"}`,

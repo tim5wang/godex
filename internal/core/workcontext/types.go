@@ -139,6 +139,9 @@ type Delegation struct {
 	CreatedAt string `json:"created_at"`
 }
 type Fact struct {
+	// Area is the blueprint node this fact is filed under. Derived for readers by
+	// AnnotateAreas and never stored, so it must stay empty on every fact that is written.
+	Area              string             `json:"area,omitempty"`
 	Frozen            bool               `json:"frozen,omitempty"`
 	Recall            *retrieval.Signals `json:"recall,omitempty"`
 	ValidUntil        string             `json:"valid_until,omitempty"`

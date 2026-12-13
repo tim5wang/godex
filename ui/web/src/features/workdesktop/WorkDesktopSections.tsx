@@ -21,7 +21,8 @@ import { InfoHint } from "./workDesktopHints";
 import { WorkEventEntry } from "./WorkEventEntry";
 import { AttentionInbox } from "./AttentionInbox";
 import { AttentionLedger } from "./AttentionLedger";
-import { KnowledgeCard } from "./KnowledgeCard";
+import type { KnowledgeCard } from "./KnowledgeCard";
+import { KnowledgeList, type KnowledgeView } from "./KnowledgeList";
 import { WorkMemoryPanel } from "./WorkMemoryPanel";
 import { InlineEdit } from "./workDesktopInline";
 import { DelegationCard } from "./DelegationCard";
@@ -39,7 +40,7 @@ import { DELEGATION_STATUS_FILTERS, filterDelegationsByStatus, type DelegationSt
 import { otherSide } from "./workDesktopView";
 import { useWorkDesktopStore, sectionForTarget } from "./workDesktopStore";
 import { useOpenWorkConversation, type WorkDesktopData } from "./useWorkDesktopData";
-import type { WorkFact, WorkTodo, WorkTodoInput } from "../../lib/apiWorkContext";
+import type { WorkTodo, WorkTodoInput } from "../../lib/apiWorkContext";
 
 // Fixed palette per status: a status never borrows another status's colour, so the
 // rail, the header and the delegation rows cannot disagree about what "in_review" looks like.
@@ -69,8 +70,7 @@ function SectionHead(props: { icon: ReactNode; title: string; hint?: ReactNode; 
  * to. Only one tab is mounted at a time, which is why this is a switch.
  */
 export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesktopData }) {
-  const [showArchivedFacts, setShowArchivedFacts] = useState(false);
-  const [factStatus, setFactStatus] = useState("all");
+  const [knowledgeView, setKnowledgeView] = useState<KnowledgeView>("active");
   // Transient like the plan filter: which slice you last looked at is not a property
   // of the delegated cards, so remounting the dock shows every delegation again.
   const [delegationFilter, setDelegationFilter] = useState<DelegationStatusFilter>("all");
@@ -139,11 +139,12 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
   }
 
   if (props.section === "knowledge") {
-    const knownFacts = showArchivedFacts ? data.detail?.facts ?? facts : facts.filter((fact) => !["archived", "superseded", "rejected"].includes(fact.status));
-    const visibleFacts = knownFacts.filter((fact) =>
+    // Retired entries are not part of a recall, so that view reads the full detail instead.
+    const source = knowledgeView === "retired" ? data.detail?.facts ?? facts : facts;
+    const query = recallQuery.trim().toLowerCase();
+    const listed = source.filter((fact) =>
       (!focusedFact || focusedFact.contextId !== contextId || focusedFact.id === fact.id) &&
-      (factStatus === "all" || (factStatus === "frozen" ? fact.frozen : fact.status === factStatus)) &&
-      (!showArchivedFacts || !recallQuery || [fact.title, fact.content, fact.source].some((text) => text.toLowerCase().includes(recallQuery.toLowerCase()))),
+      (knowledgeView !== "retired" || !query || [fact.title, fact.content, fact.source].some((text) => text.toLowerCase().includes(query))),
     );
     const history = new Map<string, NonNullable<Parameters<typeof KnowledgeCard>[0]["history"]>>();
     for (const record of revisions.data ?? []) {
@@ -157,48 +158,45 @@ export function WorkDesktopSectionBoard(props: { section: string; data: WorkDesk
     }
     return (
       <div className="wd-stack">
-        <WorkMemoryPanel contextId={contextId!} readOnly={readOnly} onChanged={data.invalidateDetail} facts={facts} />
-        <DesktopMemoryGraph key={contextId} contextId={contextId!} onFact={(factId) => {
-          setFocusedFact({ contextId: contextId!, id: factId });
-          setFactStatus("all");
-          setRecallScope("current");
-          setRecallQuery("");
-          setShowArchivedFacts(true);
-        }} />
+        {/* The knowledge itself comes first. The organize panel and the concept graph are
+            tools for tending it, and used to push the list below a screen of controls. */}
         <SectionHead
           icon={<FileTextOutlined aria-hidden="true" />}
           title={tr("knowledge")}
           hint={<InfoHint title={tr("showHint")} text={`${tr("recallHint")} ${tr("governanceHint")}`} />}
-          actions={<>
-            <Typography.Text type="secondary">{tr("searchCount", { count: visibleFacts.length })}</Typography.Text>
-            <Button size="small" onClick={() => setShowArchivedFacts(!showArchivedFacts)}>{tr(showArchivedFacts ? "hideArchivedFacts" : "showArchivedFacts")}</Button>
-            <Button size="small" icon={<PlusOutlined aria-hidden="true" />} disabled={readOnly} onClick={() => openEditor("fact")}>{tr("addFact")}</Button>
-          </>}
+          actions={<Button size="small" icon={<PlusOutlined aria-hidden="true" />} disabled={readOnly} onClick={() => openEditor("fact")}>{tr("addFact")}</Button>}
         />
         <div className="wd-recall-tools">
           <Input prefix={<SearchOutlined aria-hidden="true" />} aria-label={tr("recallPlaceholder")} placeholder={tr("recallPlaceholder")} value={recallQuery} allowClear onChange={(event) => setRecallQuery(event.target.value)} />
-          <Select aria-label={tr("recallScope")} value={recallScope} onChange={setRecallScope} options={[{ value: "current", label: tr("scopeCurrent") }, { value: "related", label: tr("scopeRelated") }, { value: "all", label: tr("scopeAll") }]} />
-          <Select aria-label={tr("factFilter")} value={factStatus} onChange={(status) => { setFactStatus(status); if (status === "archived") setShowArchivedFacts(true); }} options={[
-            { value: "all", label: tr("factAll") }, { value: "frozen", label: tr("factFrozen") },
-            ...["confirmed", "observed", "candidate", "stale", "archived"].map((value) => ({ value, label: trLabel("factStatus", value) })),
-          ]} />
+          <Select aria-label={tr("recallScope")} value={recallScope} onChange={setRecallScope} popupMatchSelectWidth={false} options={[{ value: "current", label: tr("scopeCurrent") }, { value: "related", label: tr("scopeRelated") }, { value: "all", label: tr("scopeAll") }]} />
           {focusedFact?.contextId === contextId && <Button size="small" onClick={() => setFocusedFact(undefined)}>{tr("factClearFocus")}</Button>}
         </div>
-        {recallResult.isLoading ? <Spin /> : visibleFacts.length ? visibleFacts.map((fact) => <KnowledgeCard
-          key={fact.id}
-          fact={fact}
-          contextTitle={contexts.find((item) => item.id === fact.context_id)?.title}
-          statusColor={factStatusColor[fact.status] ?? "default"}
-          readOnly={readOnly || fact.context_id !== contextId}
-          tr={tr}
-          trLabel={trLabel}
-          onAccept={(item: WorkFact, evidence) => data.reviewMutation.mutate({ factId: item.id, status: "confirmed", version: item.version, evidence })}
-          onDismiss={(item: WorkFact) => data.reviewMutation.mutate({ factId: item.id, status: "rejected", version: item.version })}
-          onPromote={(item: WorkFact) => data.promoteMutation.mutate(item.id)}
-          onArchive={fact.context_id === contextId ? (item) => data.reviewMutation.mutate({ factId: item.id, status: "archived", version: item.version }) : undefined}
-          history={history.get(fact.id)}
-          onEdit={(item, input) => data.factEditMutation.mutateAsync({ fact: item, input })}
-        />) : <Empty description={tr("noChanges")} />}
+        {recallResult.isLoading ? <Spin /> : (
+          <KnowledgeList
+            facts={listed}
+            contextId={contextId!}
+            architecture={architecture}
+            contextTitles={new Map(contexts.map((item) => [item.id, item.title]))}
+            statusColor={factStatusColor}
+            readOnly={readOnly}
+            view={knowledgeView}
+            onViewChange={setKnowledgeView}
+            history={history}
+            onReview={(item, status, evidence) => data.reviewMutation.mutate({ factId: item.id, status, version: item.version, evidence })}
+            onBulk={data.bulkReviewFacts}
+            onPromote={(item) => data.promoteMutation.mutate(item.id)}
+            onEdit={(item, input) => data.factEditMutation.mutateAsync({ fact: item, input })}
+            tr={tr}
+            trLabel={trLabel}
+          />
+        )}
+        <WorkMemoryPanel contextId={contextId!} readOnly={readOnly} onChanged={data.invalidateDetail} facts={facts} />
+        <DesktopMemoryGraph key={contextId} contextId={contextId!} onFact={(factId) => {
+          setFocusedFact({ contextId: contextId!, id: factId });
+          setKnowledgeView("active");
+          setRecallScope("current");
+          setRecallQuery("");
+        }} />
       </div>
     );
   }

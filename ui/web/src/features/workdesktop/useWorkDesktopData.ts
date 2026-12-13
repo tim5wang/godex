@@ -58,6 +58,7 @@ import {
   type WorkTodoStatus,
 } from "../../lib/apiWorkContext";
 import { useWorkDesktopStore, sectionForTarget, type EditorValues } from "./workDesktopStore";
+import { confirmEvidence } from "./KnowledgeCard";
 import { delegationsNeedingReview, isReadOnly, splitContextsByArchived, splitLines } from "./workDesktopView";
 
 /**
@@ -305,6 +306,27 @@ export function useWorkDesktopData() {
     onError: (error) => (isConflict(error) ? void message.error(tr("conflict409")) : fail(error, "saveFailed")),
   });
 
+  // Many rulings, one refresh and one message. Each entry is still its own versioned
+  // request, so one that changed underneath fails alone instead of failing the batch.
+  const bulkReviewFacts = async (items: WorkFact[], action: "confirm" | "retire") => {
+    let done = 0;
+    for (const fact of items) {
+      // An organizer-derived entry has no source of its own; it is confirmed one at a time,
+      // where the evidence can be named.
+      if (action === "confirm" && fact.source.startsWith("dream://")) continue;
+      const status = action === "confirm" ? "confirmed" : fact.status === "confirmed" ? "archived" : "rejected";
+      try {
+        await reviewWorkFact(token || null, contextId!, fact.id, status, fact.version, action === "confirm" ? confirmEvidence(fact) : undefined);
+        done += 1;
+      } catch {
+        // Counted below; the rest of the batch still runs.
+      }
+    }
+    invalidateDetail();
+    if (done === items.length) void message.success(tr("factBulkDone", { count: done }));
+    else void message.warning(tr("factBulkPartial", { done, failed: items.length - done }));
+  };
+
   const factEditMutation = useMutation({
     mutationFn: ({ fact, input }: { fact: WorkFact; input: WorkFactEdit }) => editWorkFact(token || null, fact, input),
     onSuccess: () => { invalidateDetail(); void message.success(tr("saved")); },
@@ -550,7 +572,7 @@ export function useWorkDesktopData() {
     createMutation, patchContextMutation, checkpointMutation, topicMutation, mainSessionMutation,
     architectureMutation,
     resourceMutation, removeResourceMutation, resourceUpdateMutation,
-    relationMutation, removeRelationMutation, factMutation, reviewMutation, factEditMutation, promoteMutation,
+    relationMutation, removeRelationMutation, factMutation, reviewMutation, bulkReviewFacts, factEditMutation, promoteMutation,
     organizeMutation, todoCreateMutation, todoPatchMutation, todoDeleteMutation,
     markSeenMutation, attentionActionMutation, attentionUndoMutation, sessionMutation, unlinkSessionMutation, delegationMutation,
     executeMutation, reviewCardMutation, cancelExecutionMutation, recoverExecutionMutation,

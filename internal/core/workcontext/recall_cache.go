@@ -117,7 +117,7 @@ func rankCurrentSnapshot(query string, snapshot recallSnapshot, trace *retrieval
 	facts := make([]Fact, 0, len(snapshot.facts))
 	excluded := map[string]int{}
 	for _, f := range snapshot.facts {
-		if f.Current(now) {
+		if f.Usable(now) {
 			facts = append(facts, f)
 		} else if trace != nil {
 			reason := f.Status

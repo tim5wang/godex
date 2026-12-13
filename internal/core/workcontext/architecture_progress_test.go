@@ -119,3 +119,66 @@ func TestStaleArchitectureDraftIsReportedAndDiscardable(t *testing.T) {
 		t.Fatalf("after discard cards = %+v", cards)
 	}
 }
+
+func TestObservedNotesAreUsedAndFiledByArea(t *testing.T) {
+	store := newTestStore(t)
+	ctx, scope := context.Background(), testScope()
+	desk := mustCreate(t, store, scope, "notes")
+	if _, err := store.SaveArchitecture(ctx, scope, desk.ID, Architecture{Nodes: []ArchitectureNode{
+		{ID: "entry", Name: "入口层", Kind: "layer"},
+		{ID: "browser", Name: "浏览器控制", ParentID: "entry", Paths: []string{"internal/browser"}},
+		{ID: "store", Name: "存储", Paths: []string{"internal/core/workcontext"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	// A note needs only a title and content; the caller's defaults supply the rest.
+	note := func(title, content, area string) Fact {
+		t.Helper()
+		f, _, err := store.CaptureObservation(ctx, scope, desk.ID, FactInput{Title: title, Content: content, Kind: "fact", Scope: ScopeForArea(desk.ID, area)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	explicit := note("会话复用", "标签页按 session 复用，关闭由调用方负责", "browser")
+	inferred := note("迁移编号", "迁移在 internal/core/workcontext/store.go 里按 schemaVersion 顺序执行", "")
+	named := note("层次", "入口层只做鉴权和路由", "")
+	loose := note("约定", "提交信息用英文", "")
+	proposal, err := store.CreateFact(ctx, scope, desk.ID, FactInput{Title: "待审", Content: "标签页按 session 复用 的替代说法", Kind: "fact", Scope: `{"env":"test"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Observed notes reach automatic recall without anyone confirming them; a candidate does not.
+	hits, err := store.RecallCurrent(ctx, scope, desk.ID, "标签页 session 复用")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, f := range hits {
+		found[f.ID] = true
+	}
+	if !found[explicit.ID] || found[proposal.ID] {
+		t.Fatalf("recall = %v; want the observed note and not the candidate", found)
+	}
+	if explicit.Current(time.Now()) || !explicit.Usable(time.Now()) {
+		t.Fatal("an observed note is usable without being a confirmed fact")
+	}
+
+	all, err := store.Recall(ctx, scope, desk.ID, "current", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	areas := map[string]string{}
+	for _, f := range store.AnnotateAreas(ctx, scope, desk.ID, all) {
+		areas[f.ID] = f.Area
+	}
+	if areas[explicit.ID] != "browser" || areas[inferred.ID] != "store" || areas[named.ID] != "entry" || areas[loose.ID] != "" {
+		t.Fatalf("areas = %v", areas)
+	}
+	// Asking for a frame returns what is filed under the nodes inside it too.
+	under := store.FilterArea(ctx, scope, desk.ID, "entry", all)
+	if len(under) != 2 {
+		t.Fatalf("entry area holds %d facts, want the layer's own and its child's", len(under))
+	}
+}

@@ -34,11 +34,22 @@ export function KnowledgeCard(props: {
   onArchive?: (fact: WorkFact) => void;
   history?: Array<{ actor: string; at: string; reason: string; before?: WorkFact; after: WorkFact }>;
   onEdit?: (fact: WorkFact, input: WorkFactEdit) => Promise<WorkFact>;
+  /** Selection for bulk actions; absent means the list offers none. */
+  selected?: boolean;
+  onSelect?: (fact: WorkFact, selected: boolean) => void;
+  /** Name of the blueprint node the fact is filed under. */
+  areaName?: string;
+  open?: boolean;
+  onOpenChange?: (fact: WorkFact, open: boolean) => void;
 }) {
-  const { fact, contextTitle, statusColor, readOnly, tr, trLabel, onAccept, onDismiss, onPromote, onArchive, onEdit, history = [] } = props;
+  const { fact, contextTitle, statusColor, readOnly, tr, trLabel, onAccept, onDismiss, onPromote, onArchive, onEdit, history = [], selected, onSelect, areaName } = props;
+  // Open state can be owned by the list: ruling on an entry moves it to another group, and
+  // a row that closed itself the moment it was confirmed hid the result of the click.
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = props.open ?? ownOpen;
+  const setOpen = (next: boolean) => (props.onOpenChange ? props.onOpenChange(fact, next) : setOwnOpen(next));
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewForm] = Form.useForm<{ observed: Dayjs; source: string }>();
-  const [open, setOpen] = useState(false);
   const [editVersion, setEditVersion] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [editForm] = Form.useForm<{ title: string; content: string; frozen: boolean; reason: string; confirm: boolean }>();
@@ -55,6 +66,18 @@ export function KnowledgeCard(props: {
     } finally {
       setSaving(false);
     }
+  };
+
+  const preview = fact.content.replace(/[#*`>_-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
+  const extraScope = scopeBeyondDesktop(fact.scope);
+  const retired = ["archived", "superseded", "rejected"].includes(fact.status);
+  const retirable = !readOnly && !retired && (fact.frozen ? !!onEdit : true);
+  const retire = () => {
+    // A frozen entry can only be changed through the audited edit path; the rest follow
+    // their state: an unconfirmed one is rejected, a confirmed one archived.
+    if (fact.frozen) void onEdit?.(fact, { if_version: fact.version, use: false, reason: tr("factRetire") }).catch(() => {});
+    else if (fact.status === "confirmed" && onArchive) onArchive(fact);
+    else onDismiss(fact);
   };
 
   // Label describes what the NEXT click does, which is the disclosure convention.
@@ -75,16 +98,25 @@ export function KnowledgeCard(props: {
           className="wd-knowledge-head"
           aria-expanded={open}
           title={toggleLabel}
-          onClick={() => setOpen((prev) => !prev)}
+          onClick={() => setOpen(!open)}
         >
           {open ? <DownOutlined aria-hidden="true" /> : <RightOutlined aria-hidden="true" />}
           <Tag>{trLabel("factKind", fact.kind)}</Tag>
           {/* pre-wrap: an entry title can carry its own line break, and the card
               head's default `white-space: normal` collapses it into one run-on line. */}
-          <span className="wd-knowledge-title whitespace-pre-wrap break-words">{fact.title}</span>
+          <span className="wd-knowledge-text">
+            <span className="wd-knowledge-title whitespace-pre-wrap break-words">{fact.title}</span>
+            {/* The first line of the content, so the list can be read without opening rows:
+                a title alone rarely says what was actually learned. */}
+            {!open && preview ? <span className="wd-knowledge-preview">{preview}</span> : null}
+          </span>
         </button>
       }
-      extra={<Space size={2}>{fact.frozen && <Tag color="geekblue">{tr("factFrozen")}</Tag>}<Tag color={statusColor}>{trLabel("factStatus", fact.status)}</Tag></Space>}
+      extra={<Space size={4}>
+        {fact.frozen && <Tag color="geekblue">{tr("factFrozen")}</Tag>}
+        <Tag color={statusColor}>{trLabel("factStatus", fact.status)}</Tag>
+        {onSelect && !readOnly ? <Checkbox aria-label={`${tr("factSelect")}: ${fact.title}`} checked={!!selected} onChange={(event) => onSelect(fact, event.target.checked)} /> : null}
+      </Space>}
     >
       {open ? <>
         {/* forceMarkdown, not the usual "does it look like markdown?" heuristic: a
@@ -95,14 +127,18 @@ export function KnowledgeCard(props: {
         {!!(fact.recall?.matched_terms?.length || fact.recall?.matched_entities?.length) && <div className="wd-muted">
           {tr("factRecallMatch")} · {[...new Set([...(fact.recall?.matched_terms ?? []), ...(fact.recall?.matched_entities ?? [])])].join(" · ")}
         </div>}
-        <div className="wd-muted">{tr("factScopeLabel")} · {fact.scope || tr("noItems")}</div>
-        <div className="wd-muted">{tr("factObserved")} · {formatTimestamp(fact.observed_at) || tr("noItems")}</div>
-        {fact.valid_until && <div className="wd-muted">{tr("factValidUntil")} · {formatTimestamp(fact.valid_until)}</div>}
-        {fact.verified_at && <div className="wd-muted">{tr("verifiedAt")} · {formatTimestamp(fact.verified_at)}</div>}
-        {fact.source && <div className="wd-muted">{tr("factSource")} · <Typography.Text code className="wd-wrap">{fact.source}</Typography.Text></div>}
-        {fact.source_transcript && <div className="wd-muted">
-          <Typography.Text code className="wd-wrap">{fact.source_session_id || "-"} / {fact.source_turn_id || "-"} / {fact.source_transcript}</Typography.Text>
-        </div>}
+        {/* One line of provenance instead of six: when, where from, which area. The raw scope
+            object is shown only when it says more than "this desktop". */}
+        <div className="wd-muted">
+          {[
+            formatTimestamp(fact.observed_at || fact.created_at),
+            areaName,
+            fact.verified_at ? `${tr("verifiedAt")} ${formatTimestamp(fact.verified_at)}` : "",
+            fact.valid_until ? `${tr("factValidUntil")} ${formatTimestamp(fact.valid_until)}` : "",
+          ].filter(Boolean).join(" · ")}
+        </div>
+        {fact.source && !fact.source.startsWith("session://") && <div className="wd-muted">{tr("factSource")} · <Typography.Text code className="wd-wrap">{fact.source}</Typography.Text></div>}
+        {extraScope && <div className="wd-muted">{tr("factScopeLabel")} · {extraScope}</div>}
         {/* Evidence keeps its own line breaks: excerpts are quoted from logs/reports
             where the original layout is the evidence. */}
         {fact.source_excerpt && <Typography.Paragraph type="secondary" className="whitespace-pre-wrap break-words">“{fact.source_excerpt}”</Typography.Paragraph>}
@@ -110,20 +146,27 @@ export function KnowledgeCard(props: {
 
         <Space wrap style={{ marginTop: 12 }}>
           {contextTitle && <Tag>{contextTitle}</Tag>}
-          {["candidate", "observed"].includes(fact.status) && !readOnly && !fact.frozen && <>
-            <Button size="small" type="primary" onClick={() => { if (!fact.observed_at || !fact.source || fact.source.startsWith("dream://")) { reviewForm.setFieldsValue({ source: fact.source.startsWith("dream://") ? "" : fact.source, observed: fact.observed_at ? dayjs(fact.observed_at) : undefined }); setReviewOpen(true); } else onAccept(fact); }}>{tr("accept")}</Button>
-            <Button size="small" danger onClick={() => onDismiss(fact)}>{tr("dismiss")}</Button>
-          </>}
-          {!fact.memory_candidate_id && fact.status === "confirmed" && !readOnly && <Button size="small" icon={<ThunderboltOutlined aria-hidden="true" />} onClick={() => onPromote(fact)}>{tr("promoteMemory")}</Button>}
-          {fact.memory_candidate_id && <Tag color="purple">{tr("memoryCandidate")}</Tag>}
-          {onArchive && !readOnly && !fact.frozen && !["archived", "superseded", "rejected"].includes(fact.status) && <Button size="small" onClick={() => onArchive(fact)}>{tr("archiveFact")}</Button>}
+          {/* Confirming is one click. It used to open a form asking for an observation time
+              and a source whenever either was missing, which is most of what an agent writes;
+              the time it was recorded and the conversation it came from are the honest defaults. */}
+          {["candidate", "observed", "stale"].includes(fact.status) && !readOnly && !fact.frozen &&
+            <Button size="small" type="primary" onClick={() => {
+              // The one case that still asks: an entry the organizer derived has no source of
+              // its own, and confirming it means naming the evidence it stands on.
+              if (fact.source.startsWith("dream://")) {
+                reviewForm.setFieldsValue({ source: "", observed: fact.observed_at ? dayjs(fact.observed_at) : undefined });
+                setReviewOpen(true);
+              } else onAccept(fact, confirmEvidence(fact));
+            }}>{tr("accept")}</Button>}
+          {/* One way to stop using an entry, whatever state it is in. There used to be three
+              (reject, archive, stop using) that differed only in bookkeeping. */}
+          {retirable && <Button size="small" danger onClick={retire}>{tr("factRetire")}</Button>}
           {onEdit && !readOnly && <Button size="small" onClick={() => {
             editForm.setFieldsValue({ title: fact.title, content: fact.content, frozen: true, reason: "", confirm: false });
             setEditVersion(fact.version);
           }}>{tr("factEdit")}</Button>}
-          {onEdit && !readOnly && !["archived", "superseded", "rejected"].includes(fact.status) && <Button size="small" onClick={() => {
-            void onEdit(fact, { if_version: fact.version, use: false, reason: tr("factStopUsing") }).catch(() => {});
-          }}>{tr("factStopUsing")}</Button>}
+          {!fact.memory_candidate_id && fact.status === "confirmed" && !readOnly && <Button size="small" type="text" icon={<ThunderboltOutlined aria-hidden="true" />} onClick={() => onPromote(fact)}>{tr("promoteMemory")}</Button>}
+          {fact.memory_candidate_id && <Tag color="purple">{tr("memoryCandidate")}</Tag>}
           {onEdit && !readOnly && history.some((entry) => entry.actor && entry.before && entry.after.version === fact.version) && <Button size="small" onClick={() => {
             void onEdit(fact, { if_version: fact.version, undo: true, reason: tr("factUndo") }).catch(() => {});
           }}>{tr("factUndo")}</Button>}
@@ -156,4 +199,24 @@ export function KnowledgeCard(props: {
       </Modal>
     </Card>
   );
+}
+
+/** What a confirmation records when the entry itself does not say: when it was written down,
+ *  and the conversation (or the review itself) as its source. */
+export function confirmEvidence(fact: WorkFact): { observed_at: string; source: string } | undefined {
+  if (fact.observed_at && fact.source) return undefined;
+  return {
+    observed_at: fact.observed_at || fact.created_at || new Date().toISOString(),
+    source: fact.source || (fact.source_session_id ? `session://${fact.source_session_id}` : "review://owner"),
+  };
+}
+
+/** The scope dimensions other than "this desktop" and the area, e.g. env=staging. */
+function scopeBeyondDesktop(scope: string): string {
+  try {
+    const parsed = JSON.parse(scope) as Record<string, unknown>;
+    return Object.entries(parsed).filter(([key]) => key !== "work_context" && key !== "area").map(([key, value]) => `${key}=${String(value)}`).join(" · ");
+  } catch {
+    return scope;
+  }
 }

@@ -503,6 +503,28 @@ func main() {
 			// is a helper).
 			wireForwardAudit(forwardHandler, meteringService)
 			root.Handle("/control/nodes/{id}/forward", forwardHandler)
+			// Remote-desktop viewing (方案 C): the center terminates the WebSocket and
+			// pumps opaque RFB bytes into a relay TCP stream toward the node's own VNC
+			// server (macOS Screen Sharing, tcp 5900). Signal half (session creation +
+			// authorization + session audit) is POST /desktop/vnc/session behind the
+			// same credential + NodeAccess gate as the proxy above; the WS carries
+			// media bytes only, so it cannot become a side channel around that gate.
+			desktopVNC := relay.NewDesktopVNCHandler(relayHub, nodeProxyAuthorize(manager, nodeProxyToken, accountsService))
+			desktopVNC.AuthorizeNode = proxy.AuthorizeNode
+			// The center IS a machine too: watching its own screen must not require a
+			// loopback relay connection, so the self node dials in-process — behind the
+			// SAME default-deny allowlist the node-side agent applies to tcp_open. A
+			// local dial that skipped AllowForward would make this the one path where
+			// "forward_allow empty denies everything" (safety constraint ⑤) is false.
+			desktopVNC.SetLocalNode(selfNode.ID, func(ctx context.Context, target string) (io.ReadWriteCloser, error) {
+				if !relay.AllowForward(manager.Current().Control.ForwardAllow, target) {
+					return nil, fmt.Errorf("%w: add %q to control.forward_allow", relay.ErrDesktopForwardNotAllowed, target)
+				}
+				return relay.DialLocalTCP(ctx, target)
+			})
+			wireDesktopVNCAudit(desktopVNC, meteringService)
+			root.Handle("/desktop/vnc", desktopVNC)
+			root.Handle("/desktop/vnc/session", desktopVNC)
 			// Web Push: in-memory subscriptions, VAPID keys persisted across
 			// restarts so browser subscriptions keep working. The center only
 			// relays live events — no durable push history.
@@ -651,6 +673,40 @@ func wireForwardAudit(forwardHandler *relay.ForwardHandler, meteringService *met
 			Reason:   attempt.Reason,
 			At:       attempt.At.UTC().Format(time.RFC3339Nano),
 		})
+	}
+}
+
+// wireDesktopVNCAudit routes remote-desktop viewing sessions into the metering
+// store's session audit table.
+//
+// A session is not an attempt: it starts, runs for a while, then ends, and the
+// question the trail must answer is "who watched which node's screen, from when
+// to when". forward_audit records a single target per attempt with no end time,
+// so reusing it would leave that question unanswerable — hence a dedicated table
+// written twice per session (creation, then end).
+//
+// Same composition-point shape as wireForwardAudit: package relay keeps no
+// storage dependency. Carries no framebuffer bytes and no RFB credential.
+func wireDesktopVNCAudit(handler *relay.DesktopVNCHandler, meteringService *metering.Service) {
+	if handler == nil || meteringService == nil {
+		return
+	}
+	handler.AuditRecorder = func(event relay.DesktopAudit) {
+		record := metering.DesktopSessionRecord{
+			SessionID: event.SessionID,
+			TenantID:  event.TenantID,
+			UserID:    event.UserID,
+			NodeID:    event.NodeID,
+			Target:    event.Target,
+			Allowed:   event.Allowed,
+			Reason:    event.Reason,
+			At:        event.At.UTC().Format(time.RFC3339Nano),
+		}
+		if !event.EndedAt.IsZero() {
+			record.EndedAt = event.EndedAt.UTC().Format(time.RFC3339Nano)
+			record.Outcome = event.Outcome
+		}
+		meteringService.RecordDesktopSessionQuiet(record)
 	}
 }
 

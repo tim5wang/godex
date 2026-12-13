@@ -117,6 +117,29 @@ func (s *Service) init() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_forward_audit_at ON forward_audit(at)`,
 		`CREATE INDEX IF NOT EXISTS idx_forward_audit_tenant_at ON forward_audit(tenant_id, at)`,
+		// One row per remote-desktop VIEWING SESSION (安全约束②).
+		//
+		// A third table rather than a reuse of forward_audit: forward_audit records
+		// one attempt per target with no notion of a session that later ENDS, so it
+		// cannot answer "who watched which node's screen, from when to when". The
+		// row is opened when the session is created and closed by an UPDATE, which
+		// keeps one session to one row.
+		`CREATE TABLE IF NOT EXISTS desktop_session_audit (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			session_id TEXT NOT NULL,
+			at TEXT NOT NULL,
+			tenant_id TEXT NOT NULL DEFAULT '',
+			user_id TEXT NOT NULL DEFAULT '',
+			node_id TEXT NOT NULL DEFAULT '',
+			target TEXT NOT NULL DEFAULT '',
+			allowed INTEGER NOT NULL DEFAULT 0,
+			reason TEXT NOT NULL DEFAULT '',
+			outcome TEXT NOT NULL DEFAULT '',
+			ended_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_desktop_session_audit_at ON desktop_session_audit(at)`,
+		`CREATE INDEX IF NOT EXISTS idx_desktop_session_audit_tenant_at ON desktop_session_audit(tenant_id, at)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_desktop_session_audit_sid ON desktop_session_audit(session_id)`,
 	}
 	for _, statement := range statements {
 		if _, err := s.db.Exec(statement); err != nil {

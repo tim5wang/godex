@@ -338,6 +338,11 @@ func NewHandlerWithDependencies(deps Dependencies) http.Handler {
 	registerVoiceRoutes(mux, service, manager, centerLocal, func() string { return manager.Current().WebToken })
 	registerBrowserFrameRoutes(mux, service, centerLocal, func() string { return manager.Current().WebToken })
 	registerDesktopRoutes(mux, service, centerLocal)
+	// Node-local remote-desktop probe (方案 C): whether this machine's own VNC
+	// server is listening, and the credential release for an already-authorized
+	// viewer. Mounted here rather than at the wiring site because it answers about
+	// THIS machine and must sit behind the same centerLocal gate as /desktop.
+	registerDesktopVNCRoutes(mux, centerLocal)
 	registerPreviewRoutes(mux, manager)
 	registerGitRoutes(mux, centerLocal, manager)
 	// Watch surface (wrist remote control). The device registry is created on

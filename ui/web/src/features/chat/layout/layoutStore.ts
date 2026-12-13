@@ -5,9 +5,13 @@ import { create } from "zustand";
 // hand-rolled pattern as store/layoutPersistence.ts, kept independent
 // so the global workspace layout is untouched).
 
-export type DockTab = "files" | "terminal" | "workdesk" | "preview" | "status" | "browser";
+export type DockTab = "files" | "terminal" | "workdesk" | "preview" | "status" | "browser" | "screen";
 
-export const DOCK_TABS: ReadonlyArray<DockTab> = ["files", "terminal", "workdesk", "preview", "status", "browser"];
+// "screen" is the remote-screen viewer (方案 C, M2). It is its own tab rather than a
+// mode of "browser" because the two show unrelated things — the agent's browser page
+// vs. a machine's whole desktop — and nesting one inside the other would make the
+// Browser panel depend on the desktop viewer.
+export const DOCK_TABS: ReadonlyArray<DockTab> = ["files", "terminal", "workdesk", "preview", "status", "browser", "screen"];
 
 /** The chat left rail has two views. "directory" is the original list of
  *  conversations grouped by workspace; "desktop" replaces it with the work

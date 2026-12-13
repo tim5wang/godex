@@ -4,6 +4,7 @@ import { enProductMessages } from "./messagesEnProduct";
 import { zhCoreMessages } from "./messagesZhCore";
 import { zhProductMessages } from "./messagesZhProduct";
 import { workDesktopMessages } from "../features/workdesktop/workDesktopMessages";
+import { desktopViewMessages } from "../features/desktop/desktopViewMessages";
 import { codexMessages } from "./messagesCodex";
 
 export const messages = {
@@ -11,6 +12,7 @@ export const messages = {
     ...enCoreMessages,
     ...enProductMessages,
     workDesktop: workDesktopMessages.en,
+    desktopView: desktopViewMessages.en,
     codex: codexMessages.en,
     settings: { ...enCoreMessages.settings, ...enProductMessages.settings },
   },
@@ -18,6 +20,7 @@ export const messages = {
     ...zhCoreMessages,
     ...zhProductMessages,
     workDesktop: workDesktopMessages.zh,
+    desktopView: desktopViewMessages.zh,
     codex: codexMessages.zh,
     settings: { ...zhCoreMessages.settings, ...zhProductMessages.settings },
   },

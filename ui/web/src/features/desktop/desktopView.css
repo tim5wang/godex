@@ -1,0 +1,95 @@
+/* Remote-screen dock panel (方案 C, M2).
+   Kept in its own file, imported by DesktopPanel.tsx only, so the panel's CSS never
+   enters the shared chat stylesheet — the same pattern workdesktop/ uses. */
+
+.desktop-view-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  height: 100%;
+  min-height: 0;
+}
+
+.desktop-view-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.desktop-view-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.desktop-view-subtitle {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.desktop-view-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.desktop-view-targets .ant-tag {
+  margin: 0;
+  font-size: 11px;
+}
+
+/* The stage is the positioned box noVNC paints into. It must be the only element
+   that grows, or a long Alert would push the picture out of the pane. */
+.desktop-view-stage {
+  position: relative;
+  flex: 1;
+  min-height: 180px;
+  border: 1px solid var(--godex-border, rgba(128, 128, 128, 0.25));
+  border-radius: 6px;
+  background: #111;
+  overflow: hidden;
+}
+
+.desktop-view-canvas-host {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+/* noVNC injects a .noVNC_screen div holding the canvas; make it fill the host
+   instead of collapsing to the framebuffer's intrinsic size. */
+.desktop-view-canvas-host > div,
+.desktop-view-canvas-host canvas {
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+}
+
+.desktop-view-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  text-align: center;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.75);
+  pointer-events: none;
+}
+
+.desktop-view-footnote {
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
+.desktop-view-detail {
+  font-size: 11px;
+  word-break: break-word;
+}

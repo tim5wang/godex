@@ -349,6 +349,17 @@
   padding: 0 8px;
   border-bottom: 1px solid var(--godex-border);
   background: var(--godex-panel);
+  /* The tab switcher must never spill out of the centre column. The dock is half the
+     window (see RIGHT_DOCK.widthRatio), so this bar is often ~280px wide while the
+     tabs alone need ~180px: without min-width:0 the flex children refuse to shrink
+     below their content, the row overflows to the right, and the last tab lands UNDER
+     the right dock's resize handle — visible but unclickable. */
+  min-width: 0;
+  gap: 4px;
+}
+
+.chat-v2-topbar > .chat-v2-topbar-title {
+  min-width: 0;
 }
 
 .chat-v2-topbar-title {
@@ -389,6 +400,36 @@
   display: flex;
   align-items: center;
   gap: 2px;
+  /* Shrink instead of spilling out of the centre column.
+     The dock takes half the window (RIGHT_DOCK.widthRatio), so this bar is often only
+     ~280px wide while seven dock tabs plus the collapse button need more than that.
+     A flex item's default min-width:auto refuses to go below its content, the row then
+     overflows to the right, and the last tabs end up UNDER the right dock's resize
+     handle: visible, but unclickable. */
+  min-width: 0;
+}
+
+.chat-v2-topbar-tabs > .ant-space-item {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+/* Icon-only tabs shrink toward 18px instead of forcing the row wider than the column.
+   18px still leaves a usable hit area for a 14px icon. */
+.chat-v2-topbar-tab.ant-btn {
+  flex: 0 1 24px;
+  min-width: 18px;
+  padding: 0;
+}
+
+/* The action row (tab switcher + collapse button) is the flex item that carries the
+   overflow, so it must be allowed to shrink too. */
+.chat-v2-topbar-actions {
+  min-width: 0;
+}
+
+.chat-v2-topbar-actions > .ant-space-item {
+  min-width: 0;
 }
 
 .chat-v2-topbar-tab {

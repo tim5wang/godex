@@ -49,6 +49,8 @@ export function apiURL(path: string) {
 //                 answer from the wrong instance (or 403 there)
 //   /push..       center web-push subscriptions (VAPID keys, browser subs)
 //   /relay        relay control websocket
+//   /desktop/vnc  the remote-screen media websocket, which the center terminates
+//                 (the node proxy path cannot carry a WS upgrade)
 //   /auth..       credential operations (login/register/logout/me/accept-invite).
 //                 These authenticate the CALLER to THIS instance; the node has its
 //                 own account store and has never heard of this principal
@@ -70,6 +72,15 @@ const CENTER_LOCAL_EXACT = new Set([
   "/meta",
   "/relay",
   "/usage/relay",
+  // Remote-desktop media socket (方案 C). The center TERMINATES this WebSocket and
+  // pumps opaque RFB bytes into a relay TCP stream, because the forward path under
+  // /control/nodes/{id}/proxy has no Hijack and cannot carry an upgrade. Proxying it
+  // would therefore not just answer from the wrong place — it would fail the upgrade.
+  // The node-scoped halves (/desktop/vnc/status, /desktop/vnc/credentials) are
+  // different paths and DO proxy; only this exact path stays local. No path-boundary
+  // collision: isCenterLocal matches on a boundary, so /desktop/vnc/status keeps
+  // going to the node while /desktop/vnc does not.
+  "/desktop/vnc",
 ]);
 
 const CENTER_LOCAL_PREFIXES = [

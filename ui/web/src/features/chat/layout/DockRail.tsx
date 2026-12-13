@@ -7,6 +7,7 @@ import {
   EyeOutlined,
   FolderOpenOutlined,
   DesktopOutlined,
+  FundProjectionScreenOutlined,
 } from "@ant-design/icons";
 import { DOCK_TABS, type DockTab } from "./layoutStore";
 
@@ -17,6 +18,7 @@ export const DOCK_TAB_META: Record<DockTab, { label: string; icon: ReactNode }> 
   preview: { label: "Preview", icon: <EyeOutlined /> },
   status: { label: "Status", icon: <DashboardOutlined /> },
   browser: { label: "Browser", icon: <ChromeOutlined /> },
+  screen: { label: "Screen", icon: <FundProjectionScreenOutlined /> },
 };
 
 interface DockRailProps {

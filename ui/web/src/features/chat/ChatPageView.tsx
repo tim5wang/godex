@@ -32,6 +32,7 @@ import { WorkDesktopPanel } from "../workdesktop/WorkDesktopPanel";
 import { TerminalPanel } from "../terminal/TerminalPanel";
 import { PreviewPanel } from "../preview/PreviewPanel";
 import { BrowserPanel } from "../browser/BrowserPanel";
+import { DesktopPanel } from "../desktop/DesktopPanel";
 import { ReviewMergeCenterPanel } from "./ReviewMergeCenterPanel";
 import { type TimelineFilterState, defaultTimelineFilters, appendTimelineEvent, mergeChronologicalFeedItems, pendingSendToFeedItem, mergeSubagentItems, subagentJobToFeedItem, collectSubagentJobs, buildContextStatusSummary, shortTurnId } from "../../lib/timelineUtils";
 import { compactWorkspaceName, noteContextMetadata, NoteContextBanner } from "./panels/NoteContextBanner";
@@ -832,6 +833,15 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
                 {mountedDockTabs.has("status") ? (
                   <div className="chat-v2-dock-tab-pane" data-active={v2ActiveDockTab === "status" ? "true" : "false"}>
                     {inspectorPanel}
+                  </div>
+                ) : null}
+                {/* Remote-screen viewer (方案 C, M2). Its own tab on purpose: the
+                    Browser panel shows the page the AGENT drives, this shows one
+                    machine's whole desktop, and the two share no state — nesting one
+                    inside the other would couple features/browser to features/desktop. */}
+                {mountedDockTabs.has("screen") ? (
+                  <div className="chat-v2-dock-tab-pane" data-active={v2ActiveDockTab === "screen" ? "true" : "false"}>
+                    <DesktopPanel token={token} />
                   </div>
                 ) : null}
               </div>

@@ -77,10 +77,17 @@ const CENTER_LOCAL_EXACT = new Set([
   // /control/nodes/{id}/proxy has no Hijack and cannot carry an upgrade. Proxying it
   // would therefore not just answer from the wrong place — it would fail the upgrade.
   // The node-scoped halves (/desktop/vnc/status, /desktop/vnc/credentials) are
-  // different paths and DO proxy; only this exact path stays local. No path-boundary
-  // collision: isCenterLocal matches on a boundary, so /desktop/vnc/status keeps
-  // going to the node while /desktop/vnc does not.
+  // different paths and DO proxy; only these exact paths stay local. No
+  // path-boundary collision: EXACT is a set lookup, not a prefix, so
+  // /desktop/vnc/status keeps going to the node.
+  //
+  // /desktop/vnc/session MUST be listed too. It mints the ticket and only the
+  // CENTER has that route, so leaving it out sent the create call to the node's
+  // proxy path, which answered 404 — the panel failed before it ever opened the
+  // socket. The e2e did not catch it because it never selected a remote node;
+  // with no node active nodeProxyPath returns null and everything stays local.
   "/desktop/vnc",
+  "/desktop/vnc/session",
 ]);
 
 const CENTER_LOCAL_PREFIXES = [

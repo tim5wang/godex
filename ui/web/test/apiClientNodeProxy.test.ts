@@ -106,6 +106,39 @@ describe("apiURL: node-scoped paths still proxy", () => {
     expect(apiURL("/usage/keys")).toBe(PROXIED("/usage/keys"));
     expect(apiURL("/usage/relay")).toBe("/api/usage/relay");
   });
+
+  // The remote-desktop trio splits across the boundary, and getting it wrong is
+  // silent: the panel looks like it is connecting and then fails.
+  //
+  //   /desktop/vnc          media socket  -> CENTER terminates the WS upgrade
+  //   /desktop/vnc/session  ticket mint   -> CENTER owns the route
+  //   /desktop/vnc/status   port probe    -> NODE answers for its own loopback
+  //
+  // /desktop/vnc/session was missing from the center-local set, so selecting a
+  // remote node sent the create call to /control/nodes/{id}/proxy/desktop/vnc/
+  // session, which the node answers 404 — connecting to a remote screen was
+  // impossible. The e2e never caught it because it ran with no node selected,
+  // where nodeProxyPath returns null and every path stays local.
+  it("mints a desktop ticket on the CENTER even when a remote node is active", () => {
+    useNodeContextStore.getState().setNode(REMOTE, "Remote");
+    expect(apiURL("/desktop/vnc/session")).toBe("/api/desktop/vnc/session");
+    // With the node it targets, which is how the panel calls it.
+    expect(apiURL("/desktop/vnc/session?node=linux-min")).toBe(
+      "/api/desktop/vnc/session?node=linux-min",
+    );
+  });
+
+  it("keeps the desktop media socket on the CENTER", () => {
+    useNodeContextStore.getState().setNode(REMOTE, "Remote");
+    expect(apiURL("/desktop/vnc")).toBe("/api/desktop/vnc");
+  });
+
+  it("still sends the desktop status probe to the NODE", () => {
+    // The counterpart of the two above: the node's own loopback port is only
+    // knowable by the node, so this one must keep proxying.
+    useNodeContextStore.getState().setNode(REMOTE, "Remote");
+    expect(apiURL("/desktop/vnc/status")).toBe(PROXIED("/desktop/vnc/status"));
+  });
 });
 
 describe("apiURL: with no remote node", () => {

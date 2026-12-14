@@ -107,7 +107,18 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// SPA fallback: unknown routes get index.html.
+	// A missing /assets/ file must 404, not fall through to the SPA shell. The
+	// caller asked for a SCRIPT and would receive HTML typed text/html, which the
+	// browser rejects as a syntax error and the whole app fails to boot. That is
+	// exactly what a stale index.html does: it names chunks a newer deploy no
+	// longer ships, so "we deployed but nothing changed" is really "the old shell
+	// is still running and its scripts no longer exist".
+	if strings.HasPrefix(urlPath, "assets/") {
+		http.NotFound(w, r)
+		return
+	}
+
+	// SPA fallback: unknown ROUTES get index.html.
 	if info, err := fs.Stat(h.fs, "index.html"); err == nil && !info.IsDir() {
 		h.serveFile(w, r, "index.html", info, true)
 		return
@@ -126,7 +137,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // (~1.3MB) does no compression work at all.
 func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, urlPath string, info fs.FileInfo, spaFallback bool) {
 	if strings.HasPrefix(urlPath, "assets/") {
+		// Hashed names: the bytes behind a name never change, so they can be cached
+		// forever.
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else if urlPath == "index.html" {
+		// The entry HTML is NOT hashed and names the hashed chunks, so it must be
+		// revalidated. Without this it went out with no Cache-Control, no ETag and a
+		// zero Last-Modified (embed.FS has no mtime), leaving the browser to apply
+		// heuristic caching — the shell could keep pointing at chunks that no longer
+		// exist long after a deploy.
+		w.Header().Set("Cache-Control", "no-cache")
 	}
 
 	// http.FileServer resolves its argument from r.URL.Path, so the fallback

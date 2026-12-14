@@ -163,3 +163,86 @@ func TestHandlerRoutesV1PrefixToAPI(t *testing.T) {
 		t.Fatalf("expected 2 api calls (one per path), got %d", apiCalls)
 	}
 }
+
+// TestHandlerMissingAssetIs404NotSPA covers the defect that made every deploy look
+// like it changed nothing: a request for a chunk that no longer exists fell through
+// to the SPA shell, so the browser received index.html typed as a script. A stale
+// index.html names chunks the new build no longer ships, and rather than a clean
+// 404 the page got HTML-as-JS — a syntax error that breaks the whole app.
+func TestHandlerMissingAssetIs404NotSPA(t *testing.T) {
+	dist := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dist, "index.html"), []byte("<html>app</html>"), 0644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dist, "assets"), 0755); err != nil {
+		t.Fatalf("mkdir assets: %v", err)
+	}
+
+	handler, err := NewHandler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), dist)
+	if err != nil {
+		t.Fatalf("new handler: %v", err)
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	resp, err := http.Get(server.URL + "/assets/index-OLDBUILD.js")
+	if err != nil {
+		t.Fatalf("get missing asset: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing asset: want 404, got %d (body %q)", resp.StatusCode, string(body))
+	}
+	if strings.Contains(string(body), "<html>") {
+		t.Fatalf("missing asset must not fall back to the SPA shell, got %q", string(body))
+	}
+	// A real SPA route must still work: only /assets/ is carved out.
+	routeResp, err := http.Get(server.URL + "/chat/demo")
+	if err != nil {
+		t.Fatalf("get spa route: %v", err)
+	}
+	routeBody, _ := io.ReadAll(routeResp.Body)
+	routeResp.Body.Close()
+	if !strings.Contains(string(routeBody), "<html>") {
+		t.Fatalf("SPA route should still serve index.html, got %q", string(routeBody))
+	}
+}
+
+// TestHandlerIndexHtmlIsRevalidated pins the other half: the entry HTML is not
+// hashed, so it must not be cached as immutable. In the embedded FS its ModTime is
+// zero, which means without an explicit Cache-Control the browser is free to apply
+// heuristic caching and keep serving a shell that points at deleted chunks.
+func TestHandlerIndexHtmlIsRevalidated(t *testing.T) {
+	dist := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dist, "index.html"), []byte("<html>app</html>"), 0644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+
+	handler, err := NewHandler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), dist)
+	if err != nil {
+		t.Fatalf("new handler: %v", err)
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	resp, err := http.Get(server.URL + "/")
+	if err != nil {
+		t.Fatalf("get index: %v", err)
+	}
+	resp.Body.Close()
+	if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "no-cache") {
+		t.Fatalf("index.html must be revalidated, got Cache-Control %q", cc)
+	}
+
+	// The SPA fallback serves the same file, so it needs the same header.
+	routeResp, err := http.Get(server.URL + "/chat/demo")
+	if err != nil {
+		t.Fatalf("get spa route: %v", err)
+	}
+	routeResp.Body.Close()
+	if cc := routeResp.Header.Get("Cache-Control"); !strings.Contains(cc, "no-cache") {
+		t.Fatalf("SPA fallback must also be revalidated, got Cache-Control %q", cc)
+	}
+}

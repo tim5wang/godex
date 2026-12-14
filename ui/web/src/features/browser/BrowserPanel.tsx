@@ -12,7 +12,7 @@ import {
   UpOutlined,
   UserSwitchOutlined,
 } from "@ant-design/icons";
-import { apiURL, request } from "../../lib/apiClient";
+import { apiURL, authHeaders, request } from "../../lib/apiClient";
 import { useI18n } from "../../i18n";
 import { useBrowserViewStore } from "./browserViewStore";
 import { BrowserActionLog } from "./BrowserActionLog";
@@ -135,7 +135,20 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
   // message ("frame stream unavailable"), leaving the user unable to tell whether
   // to refresh or whether the page was simply gone.
   const [streamFailure, setStreamFailure] = useState<"none" | "expired" | "connection">("none");
-  const wsRef = useRef<WebSocket | null>(null);
+  // The live frame stream's handles.
+  //
+  // The transport is a fetch/SSE stream, NOT a WebSocket: a remote node is reached
+  // through /control/nodes/{id}/proxy, and that forward path cannot carry an
+  // upgrade (no Hijack on the node-side writer, and Connection/Upgrade headers are
+  // not forwarded). Connecting a WebSocket there failed at the target's own
+  // upgrader with a 400 — the panel was black on every remote node. A flushed
+  // text/event-stream response needs no upgrade and travels the same path the
+  // remote chat streams already use.
+  const streamAbortRef = useRef<AbortController | null>(null);
+  // The display box the CURRENT stream was opened with. An SSE stream has no
+  // uplink channel, so a changed box is re-negotiated by reconnecting with the new
+  // query params (the page and its pump are shared; only the subscriber moves).
+  const streamViewportRef = useRef<{ width: number; height: number } | null>(null);
   const firstFrameTimerRef = useRef<number | null>(null);
   // Reopen bookkeeping for the automatic path: how many times the panel already
   // reopened a reclaimed page for THIS failure episode. Reset as soon as frames flow
@@ -436,12 +449,13 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
       window.clearTimeout(firstFrameTimerRef.current);
       firstFrameTimerRef.current = null;
     }
-    if (wsRef.current) {
-      wsRef.current.onclose = null;
-      wsRef.current.onerror = null;
-      wsRef.current.close();
-      wsRef.current = null;
+    if (streamAbortRef.current) {
+      // Aborting is the only teardown an SSE read needs: it also cancels the fetch,
+      // which closes the response body instead of leaking a connection.
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
     }
+    streamViewportRef.current = null;
   }, []);
 
   const handleFrame = useCallback((msg: FrameMessage) => {
@@ -500,11 +514,9 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
       // viewport size the real backend now reports.
       handleFrame({ page_id: `mock-${seq}`, url, title, jpeg, width: 640, height: 400 });
     }, 500);
-    wsRef.current = {
-      close: () => window.clearInterval(timer),
-      onclose: null,
-      onerror: null,
-    } as unknown as WebSocket;
+    streamAbortRef.current = {
+      abort: () => window.clearInterval(timer),
+    } as unknown as AbortController;
     return timer;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, handleFrame]);
@@ -610,49 +622,80 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
     // recently used page" AT SUBSCRIBE TIME, so a page the agent opens a moment
     // later stays invisible to this socket until the panel is remounted.
     if (streamPageRef.current) params.set("page", streamPageRef.current);
-    const path = apiURL("/browser/frames");
-    const wsURL = `${window.location.origin.replace(/^http/, "ws")}${path}?session=${encodeURIComponent(sessionId)}&${params.toString()}`;
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(wsURL);
-    } catch {
-      setStreamState("degraded");
-      return;
-    }
-    wsRef.current = ws;
-    // If the first frame does not arrive in time the endpoint is most likely
-    // not implemented yet — fall back to the URL card (方案 B).
+    const path = apiURL("/browser/frames/stream");
+    const url = `${path}?session=${encodeURIComponent(sessionId)}&${params.toString()}`;
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+    streamViewportRef.current = initialViewport;
+    // If the first frame does not arrive in time the pump is most likely dead — fall
+    // back to the URL card (方案 B). Cleared by handleFrame the moment one arrives.
     firstFrameTimerRef.current = window.setTimeout(() => {
-      if (ws.readyState !== WebSocket.OPEN) return;
-      // A handshake that opens and then never delivers a frame is a transport/tier
+      // A stream that opens and then never delivers a frame is a transport/tier
       // problem, not a reclaim: the page check would say "live". Reported as a
       // connection failure so the user is not told their page expired.
       setStreamState((prev) => (prev === "live" ? prev : "degraded"));
       setStreamFailure((prev) => (prev === "none" ? "connection" : prev));
     }, 6000);
-    ws.onmessage = (ev) => {
-      if (typeof ev.data !== "string") return;
+    void (async () => {
       try {
-        const msg = JSON.parse(ev.data) as FrameMessage;
-        if (msg.error) {
-          // The stream itself reported a failure. Ask WHY before deciding: the page
-          // may have been reclaimed (answerable) or the pump may have died (not).
+        const resp = await fetch(url, {
+          method: "GET",
+          headers: { Accept: "text/event-stream", ...authHeaders(token ?? null) },
+          signal: controller.signal,
+        });
+        if (!resp.ok || !resp.body) {
+          // 404 means the session has no page yet; 403 means the page was reclaimed or
+          // is not this session's. Both are questions the status probe answers — never
+          // guessed here, because "expired" and "broken transport" need opposite fixes.
           handleStreamFailureRef.current(pageIDRef.current);
           return;
         }
-        handleFrame(msg);
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary = buffer.indexOf("\n\n");
+          while (boundary >= 0) {
+            const raw = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            boundary = buffer.indexOf("\n\n");
+            // Only "data:" lines are frames. The server's ": keepalive" comments hold
+            // the stream open across a static page and carry nothing to render.
+            const payload = raw
+              .split("\n")
+              .filter((line) => line.startsWith("data:"))
+              .map((line) => line.slice(5).trim())
+              .join("\n");
+            if (!payload) continue;
+            try {
+              const msg = JSON.parse(payload) as FrameMessage;
+              if (msg.error) {
+                // The stream itself reported a failure. Ask WHY before deciding: the
+                // page may have been reclaimed (answerable) or the pump may have died.
+                handleStreamFailureRef.current(pageIDRef.current);
+                continue;
+              }
+              handleFrame(msg);
+            } catch {
+              // Non-JSON payload — ignore (contract messages are JSON).
+            }
+          }
+        }
+        // A stream that ends on its own (pump stopped, page closed) delivers nothing
+        // more until the panel reconnects, so it is a failure from here.
+        if (!controller.signal.aborted) {
+          handleStreamFailureRef.current(pageIDRef.current);
+        }
       } catch {
-        // Non-JSON message — ignore (contract messages are JSON).
+        // Abort is our own teardown, not a failure; anything else is.
+        if (!controller.signal.aborted) {
+          handleStreamFailureRef.current(pageIDRef.current);
+        }
       }
-    };
-    ws.onclose = () => {
-      // onclose also fires when the panel itself tore the socket down (teardown
-      // nulls the handlers first, so this only sees genuine drops).
-      handleStreamFailureRef.current(pageIDRef.current);
-    };
-    ws.onerror = () => {
-      handleStreamFailureRef.current(pageIDRef.current);
-    };
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, token, mock, teardown, startMock]);
 
@@ -693,21 +736,25 @@ export function BrowserPanel({ sessionId, token, workspaceDir }: BrowserPanelPro
   //
   // Debounced on purpose: every announcement can relayout the page (responsive CSS
   // re-evaluates against the new viewport), so dragging the dock edge must not send
-  // one message per pixel. The size is sent as an uplink message on the EXISTING
-  // socket — the page and the stream are never recreated.
+  // one announcement per pixel. The stream transport has no uplink channel, so a
+  // settled size is applied by reopening the stream with new query params: the page
+  // and its frame pump are shared, so the picture survives a re-tier.
   const reportViewport = useCallback((width: number, height: number) => {
     const msg = viewportMessage(width, height);
     if (!msg) return;
     const prev = viewportRef.current;
     if (prev && prev.width === msg.width && prev.height === msg.height) return;
     viewportRef.current = { width: msg.width, height: msg.height };
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return; // sent as query params next connect
-    try {
-      ws.send(JSON.stringify(msg));
-    } catch {
-      // Advisory message: a failed send must never break the picture.
-    }
+    // An SSE stream has no uplink, so a changed box is applied by reconnecting with
+    // the new size. The page and its frame pump are shared, so this re-tiers the
+    // encoding without recreating the page or losing the picture.
+    //
+    // opened === null means the stream was opened before the first measurement
+    // arrived, so this IS the first size worth applying — skipping it would leave
+    // the panel encoded for a viewport that was never announced.
+    const opened = streamViewportRef.current;
+    if (opened && opened.width === msg.width && opened.height === msg.height) return;
+    reconnectRef.current();
   }, []);
 
   useEffect(() => {

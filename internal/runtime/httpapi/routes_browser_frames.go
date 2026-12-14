@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -214,6 +215,107 @@ func registerBrowserFrameRoutesWithProvider(mux *http.ServeMux, provider func() 
 		writeJSON(w, http.StatusOK, framePageReopenResponse{PageID: page.PageID, URL: page.URL})
 	})))
 
+	// SSE frame stream: the transport the dock panel actually uses.
+	//
+	// Why this exists next to the WebSocket below: the node proxy path
+	// (/control/nodes/{id}/proxy/...) carries ordinary requests and FLUSHED
+	// response chunks, but it cannot carry a WebSocket upgrade. The forward path
+	// drops Connection/Upgrade/Sec-WebSocket-* from its header allowlist, and the
+	// node-side relay agent serves the request with a writer that has no Hijack —
+	// so a remote panel's upgrade failed at the node's own upgrader with a 400
+	// (verified: remote dock frames were dead, while the HTTP halves
+	// /browser/frames/status and /browser/frames/reopen worked). A flushed
+	// text/event-stream response needs neither: it travels the same path as the
+	// chat event streams that already work remotely.
+	//
+	// Contract: one `data: <BrowserFrame JSON>\n\n` per frame, identical to the
+	// JSON the WebSocket sends, so the panel's frame handling is unchanged. The
+	// display box is negotiated with width/height query params and re-negotiated
+	// by reconnecting (the pump and the page are shared, only the subscriber
+	// moves). `: keepalive` comments keep an idle intermediary from closing a
+	// stream whose page happens to be static.
+	mux.Handle("GET /browser/frames/stream", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		browser := provider()
+		if browser == nil {
+			writeError(w, http.StatusNotFound, fmt.Errorf("browser service unavailable"))
+			return
+		}
+		sessionID := strings.TrimSpace(r.URL.Query().Get("session"))
+		if sessionID == "" {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("missing session query param"))
+			return
+		}
+		pageID, ok := resolveFramePage(r.Context(), w, browser, sessionID, strings.TrimSpace(r.URL.Query().Get("page")))
+		if !ok {
+			return
+		}
+		// A stream that cannot flush is not a stream: refusing here is the honest
+		// answer, and it is the one case a caller can actually act on (a writer
+		// wrapper that hides http.Flusher).
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			writeError(w, http.StatusInternalServerError, fmt.Errorf("frame stream requires a flushing response writer"))
+			return
+		}
+
+		var viewport tools.FrameViewport
+		if vp, ok := tools.NormalizeFrameViewport(queryInt(r, "width"), queryInt(r, "height")); ok {
+			viewport = vp
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-store")
+		// Name the proxy behaviour explicitly: a buffering reverse proxy would make
+		// this arrive as one blob at the end, which looks exactly like the bug this
+		// endpoint replaces.
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		// An opening comment does real work: the relay's stream writer only emits
+		// its first chunk once there are bytes to send, so without this the client
+		// would not see response headers until the page produced a frame. A static
+		// page could delay that well past the panel's connect timeout and look
+		// like the same broken transport this endpoint exists to replace.
+		if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
+			return
+		}
+		flusher.Flush()
+
+		frames, cancel := subscribeFrames(browser, sessionID, pageID, viewport)
+		defer cancel()
+
+		keepalive := time.NewTicker(15 * time.Second)
+		defer keepalive.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-keepalive.C:
+				if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+					return
+				}
+				flusher.Flush()
+			case frame, ok := <-frames:
+				if !ok {
+					// Stream ended (idle stop, page closed, or invalid).
+					return
+				}
+				data, err := json.Marshal(frame)
+				if err != nil {
+					return
+				}
+				if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+					return
+				}
+				flusher.Flush()
+			}
+		}
+	})))
+
+	// WebSocket frame stream. Kept for callers that already speak it on an
+	// instance they reach directly (and for the tests that pin its contract). It
+	// CANNOT work through /control/nodes/{id}/proxy: the forward path has no
+	// Hijack, so a remote upgrade dies at the target's own upgrader. The panel
+	// therefore connects to /browser/frames/stream above.
 	mux.Handle("GET /browser/frames", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		browser := provider()
 		if browser == nil {
@@ -221,34 +323,12 @@ func registerBrowserFrameRoutesWithProvider(mux *http.ServeMux, provider func() 
 			return
 		}
 		sessionID := strings.TrimSpace(r.URL.Query().Get("session"))
-		pageID := strings.TrimSpace(r.URL.Query().Get("page"))
 		if sessionID == "" {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("missing session query param"))
 			return
 		}
-		if pageID == "" {
-			// Default to the session's most recently used page (frontend can
-			// subscribe without knowing the page ID up front). Adoption runs first:
-			// with an external driver there may be pages in the shared Chromium
-			// that this session has not registered yet.
-			pages := listPagesWithAdoption(r.Context(), browser, sessionID)
-			if len(pages) == 0 {
-				writeError(w, http.StatusNotFound, fmt.Errorf("no browser pages for session"))
-				return
-			}
-			pageID = pages[0].PageID
-		} else {
-			// An explicit page id can name a page created by the external driver,
-			// so adopt before the ownership check rejects it.
-			_ = listPagesWithAdoption(r.Context(), browser, sessionID)
-		}
-		// Strong session-ownership check: the page must exist in this session.
-		// The refusal carries a machine-readable reason: a page the session no longer
-		// has (the idle reclaimer closed it) is ANSWERABLE — the panel can reopen it
-		// — while a transport failure is not. Both stay 403 so callers that branch on
-		// the status keep working; the body is what makes the two distinguishable.
-		if err := browser.ValidateFramePage(sessionID, pageID); err != nil {
-			writeFramePageRefusal(r.Context(), w, browser, sessionID, pageID, err)
+		pageID, ok := resolveFramePage(r.Context(), w, browser, sessionID, strings.TrimSpace(r.URL.Query().Get("page")))
+		if !ok {
 			return
 		}
 
@@ -299,6 +379,43 @@ func registerBrowserFrameRoutesWithProvider(mux *http.ServeMux, provider func() 
 			}
 		}
 	})))
+}
+
+// resolveFramePage applies the page resolution + ownership check both frame
+// endpoints share, writing the refusal itself. ok=false means a response was
+// already written and the caller must return.
+//
+// Resolving here rather than at each call site is what keeps the two transports
+// from drifting: "which page does this stream watch" and "may this session watch
+// it" must have exactly one answer, or the SSE path and the WebSocket path would
+// disagree about which pages are permitted.
+func resolveFramePage(ctx context.Context, w http.ResponseWriter, browser browserFrameProvider, sessionID, pageID string) (string, bool) {
+	if pageID == "" {
+		// Default to the session's most recently used page (the panel can
+		// subscribe without knowing the page ID up front). Adoption runs first:
+		// with an external driver there may be pages in the shared Chromium that
+		// this session has not registered yet.
+		pages := listPagesWithAdoption(ctx, browser, sessionID)
+		if len(pages) == 0 {
+			writeError(w, http.StatusNotFound, fmt.Errorf("no browser pages for session"))
+			return "", false
+		}
+		pageID = pages[0].PageID
+	} else {
+		// An explicit page id can name a page created by the external driver, so
+		// adopt before the ownership check rejects it.
+		_ = listPagesWithAdoption(ctx, browser, sessionID)
+	}
+	// Strong session-ownership check: the page must exist in this session. The
+	// refusal carries a machine-readable reason: a page the session no longer has
+	// (the idle reclaimer closed it) is ANSWERABLE — the panel can reopen it —
+	// while a transport failure is not. Both stay 403 so callers that branch on
+	// the status keep working; the body is what makes the two distinguishable.
+	if err := browser.ValidateFramePage(sessionID, pageID); err != nil {
+		writeFramePageRefusal(ctx, w, browser, sessionID, pageID, err)
+		return "", false
+	}
+	return pageID, true
 }
 
 // subscribeFrames prefers the viewport-aware subscription when the provider

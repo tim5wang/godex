@@ -29,6 +29,9 @@ export interface DesktopVNCStatus {
   listening: boolean;
   /** Whether a password is configured on the node — never the password itself. */
   configured: boolean;
+  /** The node's own OS (GOOS: darwin | linux | windows). Absent when unknown, which
+   *  happens for a remote node: the relay hello carries no OS. */
+  os?: string;
   hint?: string;
 }
 

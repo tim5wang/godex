@@ -19,6 +19,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -30,9 +31,12 @@ import (
 	"github.com/tim5wang/godex/internal/platform/logger"
 )
 
-// DesktopVNCDefaultTarget is the RFB endpoint of macOS' built-in Screen Sharing
-// server. Seeing it listen is exactly what "System Settings → General → Sharing
-// → Screen Sharing" turns on; no extra daemon or install is involved.
+// DesktopVNCDefaultTarget is the RFB endpoint of a machine's VNC server. On macOS
+// that server ships with the OS: seeing it listen is exactly what "System Settings →
+// General → Sharing → Screen Sharing" turns on, with no extra install. On Linux and
+// Windows it is a third-party server an operator has to install (see
+// ScreenSharingHint), which is why the port number is the stable part, not the way
+// it gets opened.
 const DesktopVNCDefaultTarget = "127.0.0.1:5900"
 
 // DesktopVNCStatusPath is the node-local route that reports whether the node's
@@ -386,7 +390,7 @@ func (h *DesktopVNCHandler) serveWS(w http.ResponseWriter, r *http.Request) {
 		// state, not a transport failure. The hint must name the ACTUAL cause —
 		// an allowlist refusal sent the operator to the Sharing pane, which is
 		// where a screen-sharing problem is fixed but a config problem is not.
-		hint := ScreenSharingHint()
+		hint := ScreenSharingHint(h.nodeOS(nodeID))
 		if errors.Is(err, ErrDesktopForwardNotAllowed) {
 			hint = ForwardAllowHint(h.target())
 		}
@@ -637,9 +641,40 @@ func DialLocalTCP(ctx context.Context, target string) (io.ReadWriteCloser, error
 var ErrDesktopForwardNotAllowed = errors.New("forward target not allowed")
 
 // ScreenSharingHint is the actionable text shown when the node's RFB port is
-// closed. macOS ships the VNC server; it only has to be switched on.
-func ScreenSharingHint() string {
-	return "Screen Sharing is off on the target machine: enable System Settings → General → Sharing → Screen Sharing, then retry"
+// closed.
+//
+// goos is the TARGET machine's OS; "" means unknown. The fix is platform-specific
+// and that is the whole point of the parameter: macOS SHIPS a VNC server, so the
+// only step is switching it on, while a Linux desktop usually has none installed at
+// all (krfb/x11vnc/vino are not part of a stock KDE/GNOME image) and Windows ships
+// none either. Sending a Linux operator to "System Settings → General → Sharing →
+// Screen Sharing" is not merely vague: that pane does not exist there, so it sends
+// them looking for a setting that cannot be found.
+func ScreenSharingHint(goos string) string {
+	switch strings.ToLower(strings.TrimSpace(goos)) {
+	case "darwin":
+		return "Screen Sharing is off on the target machine: enable System Settings → General → Sharing → Screen Sharing, then retry"
+	case "linux":
+		return "No VNC server is listening on the target machine, and most Linux desktops do not install one: install and start one (x11vnc -localhost -forever, or krfb / wl0vncserver on Wayland), set a password there, then retry"
+	case "windows":
+		return "No VNC server is listening on the target machine, and Windows does not ship one: install TightVNC or UltraVNC, run it as a service, set a password, then retry"
+	default:
+		// Unknown target OS: name each platform's fix rather than assume the macOS
+		// one. A wrong-but-specific instruction is what caused the original report.
+		return "No VNC server is listening on the target machine. macOS: enable System Settings → General → Sharing → Screen Sharing. Linux: install and start one (x11vnc or krfb). Windows: install TightVNC or UltraVNC. Then retry"
+	}
+}
+
+// nodeOS reports the target machine's OS when it is knowable.
+//
+// Only the center's own machine is knowable: the relay hello frame carries a version
+// and capabilities, not an OS, so for a remote node the answer is honestly "unknown"
+// and ScreenSharingHint names every platform instead of guessing.
+func (h *DesktopVNCHandler) nodeOS(nodeID string) string {
+	if h.targetNodeID != "" && nodeID == h.targetNodeID {
+		return runtime.GOOS
+	}
+	return ""
 }
 
 // ForwardAllowHint explains an allowlist refusal and names the exact entry to add.

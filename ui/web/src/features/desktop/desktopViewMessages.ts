@@ -5,8 +5,13 @@
 // Wording rules that are part of the feature, not decoration:
 //   - No key is a password prompt. There is no password input anywhere in this
 //     panel: the RFB credential belongs to the node (GODEX_DESKTOP_VNC_PASSWORD).
-//   - The "not listening" text names the actual macOS path (System Settings →
-//     General → Sharing → Screen Sharing), because that is the fix.
+//   - The "not listening" text has ONE key per platform (macOS / Linux / Windows /
+//     unknown), because the fix differs: macOS SHIPS the server (switch it on),
+//     while Linux and Windows usually have none installed at all. A single macOS
+//     sentence shipped for every target and pointed a Linux operator at a System
+//     Settings pane that does not exist there. The panel picks the key from the
+//     node's reported `os`; the unknown case names every platform rather than
+//     guessing one.
 //   - The read-only promise is stated on screen, so nobody waits for mouse input
 //     that will never be sent.
 export const desktopViewMessages = {
@@ -28,8 +33,11 @@ export const desktopViewMessages = {
     target: "目标：{target}",
     nodeLabel: "节点：{node}",
     localNode: "本机",
-    notListening: "目标机器未开启屏幕共享，因此没有画面可看。",
-    notListeningAction: "在那台机器上打开：系统设置 → 通用 → 共享 → 屏幕共享，然后点「重新检查」。",
+    notListening: "目标机器上没有正在监听的 VNC 服务（5900），因此没有画面可看。",
+    notListeningActionMacos: "在那台机器上打开：系统设置 → 通用 → 共享 → 屏幕共享，然后点「重新检查」。",
+    notListeningActionLinux: "那台机器上通常没有装 VNC 服务：装一个并启动（x11vnc -localhost -forever；Wayland 用 wl0vncserver 或 krfb），设好口令，然后点「重新检查」。",
+    notListeningActionWindows: "Windows 不自带 VNC 服务：安装 TightVNC 或 UltraVNC 并以服务方式运行，设好口令，然后点「重新检查」。",
+    notListeningActionUnknown: "那台机器上没有 VNC 服务在监听。macOS：打开系统设置 → 通用 → 共享 → 屏幕共享。Linux：装并启动 x11vnc 或 krfb。Windows：安装 TightVNC 或 UltraVNC。然后点「重新检查」。",
     noCredential: "这台节点没有配置 VNC 口令。目标机器需要口令时，在上那台机器上用环境变量 GODEX_DESKTOP_VNC_PASSWORD 提供。",
     noCredentialAction: "口令由节点环境变量提供，重启节点后生效；本面板不提供口令输入框。",
     forwardDenied: "中心无法连到目标机器的 5900 端口：目标机器的转发白名单没有放行它。",
@@ -69,8 +77,11 @@ export const desktopViewMessages = {
     target: "Target: {target}",
     nodeLabel: "Node: {node}",
     localNode: "this machine",
-    notListening: "The target machine is not sharing its screen, so there is nothing to show.",
-    notListeningAction: "On that machine open System Settings → General → Sharing → Screen Sharing, then press \"Check again\".",
+    notListening: "No VNC server is listening on the target machine (port 5900), so there is nothing to show.",
+    notListeningActionMacos: "On that machine open System Settings → General → Sharing → Screen Sharing, then press \"Check again\".",
+    notListeningActionLinux: "That machine most likely has no VNC server installed: install and start one (x11vnc -localhost -forever; on Wayland wl0vncserver or krfb), set a password, then press \"Check again\".",
+    notListeningActionWindows: "Windows ships no VNC server: install TightVNC or UltraVNC, run it as a service, set a password, then press \"Check again\".",
+    notListeningActionUnknown: "No VNC server is listening on that machine. macOS: System Settings → General → Sharing → Screen Sharing. Linux: install and start x11vnc or krfb. Windows: install TightVNC or UltraVNC. Then press \"Check again\".",
     noCredential: "No VNC password is configured on this node. If the target requires one, provide it there as the environment variable GODEX_DESKTOP_VNC_PASSWORD.",
     noCredentialAction: "The password comes from the node's environment and applies after a restart; this panel has no password box by design.",
     forwardDenied: "The center cannot reach the target machine's port 5900: the node's forwarding allowlist does not permit it.",

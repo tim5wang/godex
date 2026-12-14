@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -43,8 +44,13 @@ type desktopVNCStatus struct {
 	Listening bool   `json:"listening"`
 	// Configured reports whether a credential is available, never the credential.
 	Configured bool `json:"configured"`
-	// Hint is the operator-actionable next step when Listening is false.
+	// Hint is the operator-actionable next step when Listening is false, worded for
+	// THIS node's OS (see relay.ScreenSharingHint).
 	Hint string `json:"hint,omitempty"`
+	// OS is this node's own GOOS ("darwin", "linux", "windows"). It is reported so
+	// the panel can pick the matching instruction instead of assuming macOS: the
+	// node is the only party that knows which machine the operator has to walk to.
+	OS string `json:"os,omitempty"`
 }
 
 // registerDesktopVNCRoutes mounts the node-local probe and credential release.
@@ -102,19 +108,21 @@ func desktopVNCTarget(r *http.Request) string {
 
 // probeDesktopVNC reports whether a TCP listener accepts connections at target.
 //
-// A dial is the honest probe: macOS Screen Sharing is a normal VNC server, so
-// "the port accepts a connection" is exactly "the server is running". Nothing is
-// read from or written to the connection.
+// A dial is the honest probe: a VNC server is an ordinary TCP server, so "the port
+// accepts a connection" is exactly "the server is running". Nothing is read from or
+// written to the connection. The hint it returns is built from THIS machine's OS
+// (runtime.GOOS): the probe runs on the node, so that is the machine whose VNC server
+// the operator has to start.
 func probeDesktopVNC(target string) desktopVNCStatus {
 	address, err := normalizeProbeTarget(target)
-	status := desktopVNCStatus{Target: address}
+	status := desktopVNCStatus{Target: address, OS: runtime.GOOS}
 	if err != nil {
 		status.Hint = err.Error()
 		return status
 	}
 	conn, err := net.DialTimeout("tcp", address, desktopVNCProbeTimeout)
 	if err != nil {
-		status.Hint = relay.ScreenSharingHint()
+		status.Hint = relay.ScreenSharingHint(runtime.GOOS)
 		status.Configured = strings.TrimSpace(os.Getenv(DesktopVNCPasswordEnv)) != ""
 		return status
 	}

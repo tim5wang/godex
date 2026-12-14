@@ -41,6 +41,9 @@ export interface DesktopViewNotice {
   detail?: string;
   /** The RFB endpoint the notice is about, when the server named one. */
   target?: string;
+  /** The TARGET machine's OS when the node reported one, so the not-listening
+   *  instruction can name that platform's actual fix instead of assuming macOS. */
+  os?: string;
 }
 
 /**
@@ -59,7 +62,7 @@ export function screenSharingNotice(status: DesktopVNCStatus): DesktopViewNotice
   if (status.listening) {
     return null;
   }
-  return { kind: "not-listening", target: status.target, detail: status.hint };
+  return { kind: "not-listening", target: status.target, detail: status.hint, os: status.os };
 }
 
 /** True when the panel should surface the node's "no password" state as a warning. */
@@ -113,7 +116,7 @@ export function noticeForProbeError(err: unknown): DesktopViewNotice {
  */
 export function noticeForSocketFailure(probe: DesktopVNCStatus | null, detail?: string): DesktopViewNotice {
   if (probe && !probe.listening) {
-    return { kind: "not-listening", target: probe.target, detail: probe.hint };
+    return { kind: "not-listening", target: probe.target, detail: probe.hint, os: probe.os };
   }
   if (probe && probe.listening) {
     return { kind: "forward-denied", target: probe.target, detail };
@@ -140,6 +143,31 @@ export function noticeForRFBEvent(name: string, detail?: string): DesktopViewNot
       return { kind: "socket-closed", detail };
     default:
       return null;
+  }
+}
+
+/**
+ * notListeningActionKey picks the ONE instruction that matches the target machine's OS.
+ *
+ * The fix differs per platform, and that is the whole point: macOS ships a VNC server
+ * (the only step is switching Screen Sharing on), while a Linux or Windows desktop
+ * usually has none installed, so "open System Settings → Sharing" names a pane that
+ * does not exist there. A single macOS sentence was shipped for every target and sent a
+ * Linux operator looking for a setting that could not be found.
+ *
+ * The node reports its own `os`; an unknown value falls back to the key that names
+ * every platform, because guessing one is how the original defect happened.
+ */
+export function notListeningActionKey(goos?: string): string {
+  switch ((goos ?? "").trim().toLowerCase()) {
+    case "darwin":
+      return "desktopView.notListeningActionMacos";
+    case "linux":
+      return "desktopView.notListeningActionLinux";
+    case "windows":
+      return "desktopView.notListeningActionWindows";
+    default:
+      return "desktopView.notListeningActionUnknown";
   }
 }
 

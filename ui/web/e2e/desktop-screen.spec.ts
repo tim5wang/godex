@@ -18,8 +18,11 @@ import { fileURLToPath } from "node:url";
  *      canvas with the events an interactive viewer would send, that log is empty.
  *      This is stronger than asserting noVNC's `viewOnly` flag: it observes what the
  *      target machine actually received.
- *   4. The "not listening" branch is actionable: it names the macOS Screen Sharing
- *      path instead of showing a stack trace, and mints no session.
+ *   4. The "not listening" branch is actionable AND platform-correct: the node reports
+ *      its own `os`, and the panel names that platform's fix (macOS: System Settings →
+ *      Sharing → Screen Sharing; Linux: install x11vnc/krfb). A macOS sentence used to
+ *      be shown for every target, which on a KDE/X11 node named a pane that does not
+ *      exist there. No session is minted either way.
  *
  * The fixture (`.godex/tmp/vnc-poc/bin/fake_rfb`, RFB 3.8 with security type None)
  * is spawned by this spec and killed afterwards, so the test needs no pre-running
@@ -250,8 +253,8 @@ test("explains a machine that is not sharing its screen, instead of a stack trac
   await screenTab(page).click();
   await expect(page.locator('[data-testid="desktop-view-panel"]')).toBeVisible({ timeout: 20_000 });
 
-  // Stub ONLY the node status probe as "not listening": the state a user hits when
-  // Screen Sharing is off. The panel must turn it into instructions.
+  // Stub ONLY the node status probe as "not listening": the state a user hits when no
+  // VNC server is running. The panel must turn it into instructions.
   await page.route("**/api/desktop/vnc/status**", (r) =>
     r.fulfill({
       status: 200,
@@ -260,6 +263,8 @@ test("explains a machine that is not sharing its screen, instead of a stack trac
         target: VNC_TARGET,
         listening: false,
         configured: false,
+        // The node reports its OWN OS; the panel must use it to pick the instruction.
+        os: "darwin",
         hint: "Screen Sharing is off on the target machine",
       }),
     }),
@@ -277,4 +282,38 @@ test("explains a machine that is not sharing its screen, instead of a stack trac
   // never even opened.
   expect(openedSockets.filter((url) => url.includes("/api/desktop/vnc"))).toHaveLength(0);
   expect(receivedInputs()).toEqual([]);
+});
+
+// The reported defect, end to end: a Linux node was told to open the macOS Sharing
+// pane, which does not exist there, and that machine had no VNC server installed at all.
+// This asserts the rendered text, so the platform branch is verified where the user sees
+// it rather than only in the unit test on the decision function.
+test("a Linux target is told to install a VNC server, not to open macOS settings", async ({ page }) => {
+  await openChat(page);
+  await screenTab(page).click();
+  await expect(page.locator('[data-testid="desktop-view-panel"]')).toBeVisible({ timeout: 20_000 });
+
+  await page.route("**/api/desktop/vnc/status**", (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        target: VNC_TARGET,
+        listening: false,
+        configured: false,
+        os: "linux",
+        hint: "No VNC server is listening on the target machine",
+      }),
+    }),
+  );
+
+  await page.locator('[data-testid="desktop-view-start"]').click();
+
+  const notice = page.locator('[data-testid="desktop-view-notice-not-listening"]');
+  await expect(notice).toBeVisible({ timeout: 20_000 });
+  await expect(notice).toContainText(/x11vnc|krfb/);
+  // THE regression: this pane does not exist on Linux.
+  await expect(notice).not.toContainText("System Settings");
+
+  expect(openedSockets.filter((url) => url.includes("/api/desktop/vnc"))).toHaveLength(0);
 });

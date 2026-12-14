@@ -16,6 +16,7 @@ import {
   type DesktopViewNotice,
   type DesktopViewPhase,
   missesCredential,
+  notListeningActionKey,
   noticeForProbeError,
   noticeForRFBEvent,
   noticeForSessionError,
@@ -382,13 +383,16 @@ function NoticeCard({ notice }: { notice: DesktopViewNotice }) {
 }
 
 /** noticeText turns a notice kind into the two strings the Alert shows. */
-function noticeText(
+export function noticeText(
   notice: DesktopViewNotice,
   t: (key: string, vars?: Record<string, string | number>, fallback?: string) => string,
 ): { message: string; action?: string } {
   switch (notice.kind) {
     case "not-listening":
-      return { message: t("desktopView.notListening"), action: t("desktopView.notListeningAction") };
+      // The action names the fix for the TARGET machine's OS: macOS switches its
+      // built-in server on, Linux/Windows install one. Showing the macOS sentence for
+      // a Linux node pointed an operator at a settings pane that does not exist.
+      return { message: t("desktopView.notListening"), action: t(notListeningActionKey(notice.os)) };
     case "no-credential":
       return { message: t("desktopView.noCredential"), action: t("desktopView.noCredentialAction") };
     case "forward-denied":

@@ -116,6 +116,40 @@ describe("noticeForSocketFailure", () => {
     expect(notice.target).toBe("127.0.0.1:5900");
   });
 
+  // The reported defect: a node that lives on neither this instance nor its center has
+  // no dialable hop at all, and that used to fall through to the allowlist wording —
+  // sending the operator to edit a control.forward_allow that was already correct.
+  it("blames the topology when the ticket says no hop can reach the node", () => {
+    const notice = noticeForSocketFailure(STATUS_LISTENING, "close 1006", { reachable_through: "none" });
+    expect(notice.kind).toBe("node-not-local");
+    expect(notice.kind).not.toBe("forward-denied");
+  });
+
+  it("keeps the old wording when the server never answered the question", () => {
+    // An ABSENT field means an older instance (version skew), not "no hop". Treating
+    // silence as a topology claim would be the original bug with the sign flipped.
+    const notice = noticeForSocketFailure(STATUS_LISTENING, "close 1006", { reachable_through: undefined });
+    expect(notice.kind).toBe("forward-denied");
+    const noSession = noticeForSocketFailure(STATUS_LISTENING, "close 1006");
+    expect(noSession.kind).toBe("forward-denied");
+  });
+
+  it("keeps the allowlist wording when the ticket names a hop that exists", () => {
+    // "center" means a dial was attempted and refused, which IS the allowlist case; the
+    // new branch must not swallow it.
+    for (const hop of ["center", "hub", "local"] as const) {
+      const notice = noticeForSocketFailure(STATUS_LISTENING, "close 1006", { reachable_through: hop });
+      expect(notice.kind).toBe("forward-denied");
+    }
+  });
+
+  it("still prefers the server being off over any topology claim", () => {
+    // A node whose RFB server stopped listening is the more specific answer even when
+    // the ticket also says there is no hop: guessing topology over evidence is the bug.
+    const notice = noticeForSocketFailure(STATUS_OFF, "close 1006", { reachable_through: "none" });
+    expect(notice.kind).toBe("not-listening");
+  });
+
   it("falls back to a generic upgrade failure when the re-probe also failed", () => {
     expect(noticeForSocketFailure(null, "close 1006").kind).toBe("upgrade-failed");
   });

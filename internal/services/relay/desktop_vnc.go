@@ -90,6 +90,22 @@ type DesktopSession struct {
 	// it stands in for A's TURN short-TTL constraint, now bound to the godex
 	// web-token authorization chain instead of a media-relay allocation.
 	TicketTTLSeconds int `json:"ticket_ttl_seconds"`
+	// ReachableThrough names the hop this session will dial: "local" (this machine),
+	// "hub" (a node connected to this instance), "center" (a node of the center this
+	// instance belongs to), or "none" when none of the three can reach it.
+	//
+	// It is answered HERE, on the signal half, because the media half's refusal never
+	// reaches the browser: a WebSocket that is refused before the upgrade surfaces as
+	// code 1006 with no body, whatever the server wrote. The panel therefore used to
+	// infer the cause from "the node says 5900 is listening, yet the socket died" and
+	// blamed control.forward_allow — the one setting that was already correct. An
+	// answer this response can carry is the only one the panel is able to read.
+	//
+	// "none" is an EXPLICIT value rather than an omitted field so that absent keeps its
+	// only safe meaning: "this server does not answer that question" (an older instance
+	// across a version skew). The panel falls back to its previous wording then, instead
+	// of inventing a topology claim from a missing field.
+	ReachableThrough string `json:"reachable_through,omitempty"`
 }
 
 type desktopTicket struct {
@@ -126,6 +142,21 @@ type DesktopVNCHandler struct {
 	// connect to its own hub.
 	DialLocal    func(ctx context.Context, target string) (io.ReadWriteCloser, error)
 	targetNodeID string
+	// CenterDial, when set, is the THIRD path: this instance is a client of a
+	// center (control.center_url points elsewhere) and the target node is connected
+	// to that center, not to this instance's own hub. The call opens the node's RFB
+	// stream through the center (POST /control/nodes/{id}/forward + WS upgrade) so an
+	// operator watching from a node's own Web UI sees the same screen the center does.
+	//
+	// Without it, dial() had exactly two answers — in-process and this hub — so a
+	// node's UI could list a center-connected node (via the bridge) as online and
+	// still be unable to open its screen. nil means "no center", which is the
+	// center's own case.
+	CenterDial func(ctx context.Context, nodeID, target string) (io.ReadWriteCloser, error)
+	// centerNode reports whether the center knows nodeID. Used only to CLASSIFY a
+	// failure: "the center has this node, this instance cannot reach it" needs a
+	// different instruction from "nobody has this node". nil skips the lookup.
+	centerNode func(ctx context.Context, nodeID string) bool
 	// Target is the RFB endpoint dialed on the target node.
 	Target string
 	// TicketTTL bounds how long a created session may be redeemed by the WS.
@@ -159,6 +190,14 @@ func NewDesktopVNCHandler(hub *Hub, authorize func(*http.Request) bool) *Desktop
 func (h *DesktopVNCHandler) SetLocalNode(nodeID string, dial func(ctx context.Context, target string) (io.ReadWriteCloser, error)) {
 	h.targetNodeID = strings.TrimSpace(nodeID)
 	h.DialLocal = dial
+}
+
+// SetCenterDial installs the center fallback used when the target node is not
+// connected to this instance's own hub. known, when non-nil, answers whether the
+// center holds the node, so the refusal can name the topology instead of guessing.
+func (h *DesktopVNCHandler) SetCenterDial(dial func(ctx context.Context, nodeID, target string) (io.ReadWriteCloser, error), known func(ctx context.Context, nodeID string) bool) {
+	h.CenterDial = dial
+	h.centerNode = known
 }
 
 // SetNow injects the clock (tests).
@@ -239,6 +278,30 @@ func (h *DesktopVNCHandler) resolveNode(r *http.Request) string {
 	return h.targetNodeID
 }
 
+// reachableThrough names the hop dial() will use for nodeID, so the panel can word a
+// failure correctly instead of guessing. It performs no dial and makes no network call:
+// the questions it asks are all local lookups (an id comparison and a map read).
+//
+// "none" is returned as an explicit answer (not "") when no hop can reach the node. The
+// distinction matters on the wire: an OMITTED field tells the panel this instance is too
+// old to answer, and it keeps its previous wording, while "none" is this instance
+// stating that the node is on neither its own hub nor its center.
+//
+// "local" only when the dial will actually take the in-process path, which means
+// DialLocal is wired — a bare targetNodeID match with no dial is not that path.
+func (h *DesktopVNCHandler) reachableThrough(nodeID string) string {
+	if h.DialLocal != nil && h.targetNodeID != "" && nodeID == h.targetNodeID {
+		return "local"
+	}
+	if h.hub != nil && h.hub.IsOnline(nodeID) {
+		return "hub"
+	}
+	if h.CenterDial != nil {
+		return "center"
+	}
+	return "none"
+}
+
 // serveCreate mints one short-lived, single-use ticket for the WS.
 //
 // This is the SIGNALING half, and it is deliberately an ordinary HTTP request
@@ -306,6 +369,7 @@ func (h *DesktopVNCHandler) serveCreate(w http.ResponseWriter, r *http.Request) 
 		Target:           h.Target,
 		ExpiresAt:        expires,
 		TicketTTLSeconds: int(h.ticketTTL() / time.Second),
+		ReachableThrough: h.reachableThrough(nodeID),
 	})
 }
 
@@ -390,13 +454,25 @@ func (h *DesktopVNCHandler) serveWS(w http.ResponseWriter, r *http.Request) {
 		// state, not a transport failure. The hint must name the ACTUAL cause —
 		// an allowlist refusal sent the operator to the Sharing pane, which is
 		// where a screen-sharing problem is fixed but a config problem is not.
+		//
+		// The topology refusal (the node lives on the center, not here) gets its own
+		// code and its own sentence for the same reason: it is not a configuration
+		// problem at all, and answering it with forward_allow advice is what sent an
+		// operator to look at a setting that was already correct.
 		hint := ScreenSharingHint(h.nodeOS(nodeID))
-		if errors.Is(err, ErrDesktopForwardNotAllowed) {
-			hint = ForwardAllowHint(h.target())
-		}
 		status := http.StatusConflict
-		http.Error(w, fmt.Sprintf(`{"error":%q,"hint":%q,"target":%q}`,
-			err.Error(), hint, h.target()), status)
+		code := "dial_failed"
+		switch {
+		case errors.Is(err, ErrDesktopNodeNotLocal):
+			hint = DesktopNodeNotLocalHint(nodeID)
+			status = http.StatusServiceUnavailable
+			code = "node_not_local"
+		case errors.Is(err, ErrDesktopForwardNotAllowed):
+			hint = ForwardAllowHint(h.target())
+			code = "forward_denied"
+		}
+		http.Error(w, fmt.Sprintf(`{"error":%q,"hint":%q,"code":%q,"target":%q}`,
+			err.Error(), hint, code, h.target()), status)
 		return
 	}
 
@@ -593,28 +669,79 @@ func (h *DesktopVNCHandler) pruneLocked() {
 	}
 }
 
-// dial opens the byte stream to the node's RFB port: in-process for the center's
-// own machine, over the relay for any other node.
+// dial opens the byte stream to the node's RFB port. Three paths, in the order a
+// deployment can actually use them:
+//
+//  1. in-process, when the target IS this machine (the center's own screen);
+//  2. this instance's own relay hub, when the node is connected HERE;
+//  3. the center bridge, when this instance is itself a node of a center and the
+//     target is connected THERE.
+//
+// Path 3 is why a node's own Web UI can show a center-connected node's screen at
+// all. Skip it and the UI lists the node as online (that read goes through the
+// bridge) while every view attempt answers "relay node offline" — the topology bug
+// this function now closes.
 func (h *DesktopVNCHandler) dial(ctx context.Context, nodeID, target string) (io.ReadWriteCloser, error) {
 	if h.DialLocal != nil && h.targetNodeID != "" && nodeID == h.targetNodeID {
 		return h.DialLocal(ctx, target)
 	}
-	if h.hub == nil {
-		return nil, ErrNodeOffline
-	}
-	connID := idgen.New("dvc_", 8)
-	stream, err := h.hub.OpenTCPStream(ctx, nodeID, connID, target)
-	if err != nil {
-		// The node refuses an unlisted target with a tcp_close whose reason is
-		// relay/agent.go's fixed string. Translate it here so the caller gets the
-		// allowlist hint instead of the Screen Sharing one: both are "this did not
-		// connect", but only one is fixed in the Sharing pane.
-		if strings.Contains(err.Error(), desktopForwardNotAllowedReason) {
-			return nil, fmt.Errorf("%w: %s", ErrDesktopForwardNotAllowed, target)
+	if h.hub != nil {
+		connID := idgen.New("dvc_", 8)
+		stream, err := h.hub.OpenTCPStream(ctx, nodeID, connID, target)
+		if err == nil {
+			return stream, nil
 		}
-		return nil, err
+		// Only a node this hub does not hold may fall through to the center. Any
+		// other failure (the node ACKed and then refused, a broken frame, a dead
+		// write) is this hop's own answer and must not be retried a second hop away.
+		if !errors.Is(err, ErrNodeOffline) {
+			return nil, h.classifyDialError(err, target)
+		}
 	}
-	return stream, nil
+	if h.CenterDial != nil {
+		stream, err := h.CenterDial(ctx, nodeID, target)
+		if err == nil {
+			logger.Infof("desktop vnc: node=%s target=%s reached through the center bridge", nodeID, target)
+			return stream, nil
+		}
+		// The center is authoritative: if it has the node, its refusal is the real
+		// reason and this hop's "offline" was only ever a local-view fact.
+		if h.centerHasNode(ctx, nodeID) {
+			return nil, h.classifyDialError(err, target)
+		}
+	}
+	return nil, fmt.Errorf("%w: node %q is not connected to this instance and %s", ErrDesktopNodeNotLocal, nodeID, h.topologyAdvice())
+}
+
+// classifyDialError translates a node's tcp_close reason into the error the caller
+// must report.
+//
+// The node refuses an unlisted target with relay/agent.go's fixed string; translated
+// here so the caller gets the allowlist hint instead of the Screen Sharing one. Both
+// are "this did not connect", but only one is fixed in the Sharing pane.
+func (h *DesktopVNCHandler) classifyDialError(err error, target string) error {
+	if strings.Contains(err.Error(), desktopForwardNotAllowedReason) {
+		return fmt.Errorf("%w: %s", ErrDesktopForwardNotAllowed, target)
+	}
+	return err
+}
+
+// centerHasNode asks the center whether it knows this node. A nil seam, a failed
+// lookup or an empty answer all return false: the classification may only be
+// strengthened by evidence, never assumed.
+func (h *DesktopVNCHandler) centerHasNode(ctx context.Context, nodeID string) bool {
+	if h.centerNode == nil {
+		return false
+	}
+	return h.centerNode(ctx, nodeID)
+}
+
+// topologyAdvice names the hop the operator can actually use.
+func (h *DesktopVNCHandler) topologyAdvice() string {
+	if h.CenterDial != nil {
+		return "the center could not reach it either"
+	}
+	return "this instance has no center configured"
 }
 
 // desktopForwardNotAllowedReason is the reason string the node-side agent sends
@@ -639,6 +766,23 @@ func DialLocalTCP(ctx context.Context, target string) (io.ReadWriteCloser, error
 // configuration, a closed port by starting Screen Sharing. Reporting one as the
 // other sends the operator to the wrong settings screen.
 var ErrDesktopForwardNotAllowed = errors.New("forward target not allowed")
+
+// ErrDesktopNodeNotLocal marks a dial refused because the target node is connected
+// to the CENTER while this instance is only a node of that center and could not
+// reach it through the bridge.
+//
+// A separate error, and a separate HTTP status, because it was being reported as an
+// allowlist refusal: the panel saw "the node still says 5900 is listening" plus a dead
+// socket and concluded "control.forward_allow does not permit it", sending the
+// operator to edit a correct configuration on the one machine that was never
+// involved. Nothing in that configuration is wrong; the view has to go through the
+// center.
+var ErrDesktopNodeNotLocal = errors.New("desktop node is not reachable from this instance")
+
+// DesktopNodeNotLocalHint explains the topology limit in one actionable sentence.
+func DesktopNodeNotLocalHint(nodeID string) string {
+	return fmt.Sprintf("node %s is connected to the center, not to this instance: open its screen from the center's Web UI, or start the relay connection from this instance so the node is reachable here", nodeID)
+}
 
 // ScreenSharingHint is the actionable text shown when the node's RFB port is
 // closed.

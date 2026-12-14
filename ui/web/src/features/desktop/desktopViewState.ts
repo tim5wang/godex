@@ -1,5 +1,5 @@
 import { APIError } from "../../lib/apiClient";
-import type { DesktopVNCStatus } from "./apiDesktopVNC";
+import type { DesktopVNCSession, DesktopVNCStatus } from "./apiDesktopVNC";
 
 /**
  * Why this module is pure and separate from the panel.
@@ -28,6 +28,7 @@ export type DesktopViewNoticeKind =
   | "not-listening"
   | "no-credential"
   | "forward-denied"
+  | "node-not-local"
   | "forbidden"
   | "session-expired"
   | "upgrade-failed"
@@ -106,17 +107,32 @@ export function noticeForProbeError(err: unknown): DesktopViewNotice {
  * noticeForSocketFailure explains a media socket that opened and then failed.
  *
  * The socket itself says nothing useful (a pre-upgrade refusal surfaces as code 1006),
- * so the answer comes from re-probing the node:
+ * so the answer has to be reconstructed. Two inputs, in this order:
  *
  *   - probe says not listening → the server went away; that is the real cause.
- *   - probe still says listening → the center could not open a stream to it. In this
- *     deployment that is almost always the node's `control.forward_allow` default-deny
- *     allowlist (the dial is refused before any RFB byte moves), so the notice names
- *     that rather than pretending the screen is off.
+ *   - the ticket says the node is on NO hop this instance can dial
+ *     (`reachable_through: "none"`) → the view cannot be opened from here at all. That
+ *     is a topology fact, not a configuration error, and it is the defect this parameter
+ *     fixes: it used to fall through to the allowlist message and send the operator to
+ *     edit a correct `control.forward_allow` on a machine that was never involved.
+ *   - otherwise → the center could not open a stream to a node it CAN reach, which in
+ *     this deployment is the node's `control.forward_allow` default-deny refusal.
+ *
+ * `session` is optional so a caller that never minted a ticket (the probe itself
+ * failed) still gets a notice. Only the EXPLICIT "none" triggers the topology branch:
+ * an absent field means an older server that cannot answer the question, and guessing
+ * from silence is the same mistake in the other direction.
  */
-export function noticeForSocketFailure(probe: DesktopVNCStatus | null, detail?: string): DesktopViewNotice {
+export function noticeForSocketFailure(
+  probe: DesktopVNCStatus | null,
+  detail?: string,
+  session?: Pick<DesktopVNCSession, "reachable_through"> | null,
+): DesktopViewNotice {
   if (probe && !probe.listening) {
     return { kind: "not-listening", target: probe.target, detail: probe.hint, os: probe.os };
+  }
+  if (session?.reachable_through === "none") {
+    return { kind: "node-not-local", target: probe?.target, detail };
   }
   if (probe && probe.listening) {
     return { kind: "forward-denied", target: probe.target, detail };

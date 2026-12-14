@@ -299,21 +299,35 @@ func ForwardWSURL(centerURL, nodeID string) (string, error) {
 // DialForward connects a CLI forward client to the center's forward endpoint.
 // token, when non-empty, is sent as a Bearer credential.
 func DialForward(ctx context.Context, wsURL, token string) (*ForwardClient, error) {
+	client, _, err := DialForwardStatus(ctx, wsURL, token)
+	return client, err
+}
+
+// DialForwardStatus is DialForward plus the refused handshake RESPONSE.
+//
+// The response is what lets a caller tell "the center refused this credential" (401) from
+// "the center is unreachable" (a transport error) and self-heal the first case by
+// rotating its credential. Without it a caller can only report a bare "bad handshake",
+// which is indistinguishable from a network problem — and that is exactly the state a
+// node is in between a center revoking its stored token and the node noticing.
+//
+// resp is nil when the failure happened before any HTTP response existed.
+func DialForwardStatus(ctx context.Context, wsURL, token string) (*ForwardClient, *http.Response, error) {
 	headers := http.Header{}
 	if token != "" {
 		headers.Set("Authorization", "Bearer "+token)
 	}
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
-	conn, _, err := dialer.DialContext(ctx, wsURL, headers)
+	conn, resp, err := dialer.DialContext(ctx, wsURL, headers)
 	if err != nil {
-		return nil, err
+		return nil, resp, err
 	}
 	client := &ForwardClient{
 		conn:    conn,
 		streams: make(map[string]chan Frame),
 	}
 	go client.readLoop()
-	return client, nil
+	return client, nil, nil
 }
 
 // ForwardClient is the CLI-side half of a forward session.

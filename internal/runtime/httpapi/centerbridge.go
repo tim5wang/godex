@@ -290,6 +290,111 @@ func (b *CenterBridge) GetOverview(ctx context.Context, id string) (relay.NodeOv
 	return payload.Overview, nil
 }
 
+// OpenNodeStream opens a byte stream from this instance to target on a CENTER-connected
+// node, by riding the center's forward surface: a WebSocket to
+// /api/control/nodes/{id}/forward that multiplexes tcp_open/tcp_data frames.
+//
+// This is what lets a node's own Web UI watch a screen that the center serves. The
+// remote-screen handler terminates the browser's WebSocket locally and needs ONE thing
+// from the center: a byte pipe to the node's 5900. The forward surface is exactly that
+// pipe, and it already carries the NodeAccess decision, the allowlist refusal and the
+// per-attempt audit on the center side — so this is a client of existing machinery, not
+// a second, weaker way in.
+//
+// Reuses relay.DialForward/ForwardClient rather than re-implementing the frame
+// protocol: a second implementation of tcp framing is a second place for the ack
+// ordering and the close semantics to drift.
+func (b *CenterBridge) OpenNodeStream(ctx context.Context, nodeID, target string) (io.ReadWriteCloser, error) {
+	if !b.Enabled() {
+		return nil, fmt.Errorf("center bridge is not configured")
+	}
+	client, err := b.dialForward(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	stream, err := client.Open(target)
+	if err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("center forward %s: %w", nodeID, err)
+	}
+	// The stream and the session live and die together: ForwardClient holds one
+	// WebSocket for every stream it opens, so leaking the client would keep a
+	// multiplexed session alive after the viewer closed the picture.
+	return &bridgeStream{ReadWriteCloser: stream, session: client}, nil
+}
+
+// dialForward opens the forward session, rotating this node's credential once if the
+// center answers 401.
+//
+// The rotation is not optional here. The stored control.center_token is a cached copy
+// and a center can revoke it at any time — in this deployment the shipped token already
+// answers 401 to /api/control/nodes and to the forward endpoint. ServeProxy and
+// fetchNodes recover from that by rotating; a stream open that skipped the recovery
+// would fail for a reason that has nothing to do with the screen, and the user would be
+// told the node was unreachable.
+func (b *CenterBridge) dialForward(ctx context.Context, nodeID string) (*relay.ForwardClient, error) {
+	wsURL, err := relay.ForwardWSURL(b.endpoint().CenterURL, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	client, resp, err := relay.DialForwardStatus(ctx, wsURL, b.endpoint().Token)
+	if err == nil {
+		return client, nil
+	}
+	if resp == nil || resp.StatusCode != http.StatusUnauthorized || !b.rotateOnUnauthorized(ctx) {
+		return nil, fmt.Errorf("center forward dial %s: %w", nodeID, err)
+	}
+	// Rotated: drop the refused response and try once with the fresh credential, the
+	// same rule doAuthed applies to every other bridged call.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	// The URL is recomputed because rotation rewrites the endpoint token, and the
+	// center URL it carries is authoritative (a hot reload may have changed it).
+	wsURL, err = relay.ForwardWSURL(b.endpoint().CenterURL, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	client, resp, err = relay.DialForwardStatus(ctx, wsURL, b.endpoint().Token)
+	if err != nil {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, fmt.Errorf("center forward dial %s after rotation: %w", nodeID, err)
+	}
+	return client, nil
+}
+
+// bridgeStream ties a forward stream's lifetime to its forward session.
+//
+// It embeds io.ReadWriteCloser instead of declaring Read/Write: the forward client's
+// stream IS the byte pipe, and the only thing this wrapper adds is closing the session
+// that carries it.
+type bridgeStream struct {
+	io.ReadWriteCloser
+	session io.Closer
+}
+
+func (s *bridgeStream) Close() error {
+	err := s.ReadWriteCloser.Close()
+	_ = s.session.Close()
+	return err
+}
+
+// KnownNode reports whether the center's registry holds this node.
+//
+// Used only to attribute a failure: a node the center knows is one this instance may
+// still be unable to reach, which is a different instruction from a node nobody has.
+// Errors are reported as false — the answer may only be strengthened by evidence.
+func (b *CenterBridge) KnownNode(ctx context.Context, id string) bool {
+	if b == nil || !b.Enabled() || strings.TrimSpace(id) == "" {
+		return false
+	}
+	if _, err := b.GetNode(ctx, id); err != nil {
+		return false
+	}
+	return true
+}
+
 // MergeNodeViews combines the local registry view with the center's node list:
 // local entries win on id conflicts and keep their status; center-only entries
 // are marked Source="center" so the UI can label them as reachable through the

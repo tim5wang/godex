@@ -43,6 +43,19 @@ export interface DesktopVNCSession {
   expires_at: string;
   /** Seconds the single-use ticket stays redeemable (60 by default). */
   ticket_ttl_seconds: number;
+  /** The hop this session will dial: "local" (this machine), "hub" (a node connected
+   *  to this instance), "center" (a node of the center this instance belongs to), or
+   *  "none" when none of the three can reach the node.
+   *
+   *  It exists because the media socket's refusal never reaches the browser: a WS
+   *  refused before the upgrade surfaces as code 1006 with no body. Without this field
+   *  the panel inferred "the node says 5900 is listening yet the socket died" →
+   *  "control.forward_allow refused it", and pointed the operator at a correct setting.
+   *
+   *  ABSENT is meaningful and distinct from "none": it means this server is too old to
+   *  answer the question (a version skew across the center/node boundary), so the panel
+   *  must keep its previous wording rather than claim a topology it was not told about. */
+  reachable_through?: "local" | "hub" | "center" | "none";
 }
 
 /** Mirrors the node's credential-release response. */

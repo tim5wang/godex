@@ -220,3 +220,23 @@ godex node forward --node B --local <port> --target <host:port> --center <A 的�
 3. main.go 装配：bridgeProxyHandler 包装 + List/Overview 合并注入。
 4. （可选）NodesPage source Tag + i18n。
 5. 单测 + tsc/build 验证；三节点手动 e2e。
+
+## 7. 远程屏幕（desktop VNC）也必须过桥：一处拓扑限制
+
+**问题**：`/api/control/nodes` 在节点实例上经 CenterBridge 转给中心，所以节点实例的 Nodes 页能列出中心上的节点并显示 `relay: connected`；但 `relay/desktop_vnc.go` 的 `dial()` 原本只有两条路——`DialLocal`（本机）与**本实例自己的** relay hub。中心上的节点两条都不满足，于是前端看到「节点在线」却每次拨号都得到 `relay node offline`。
+
+**结论（路线 A）**：`DesktopVNCHandler.dial()` 增加第三跳——本实例是某中心的节点、且本地 hub 报 offline 时，经 `CenterBridge.OpenNodeStream` 走中心的 forward 面（WS `/api/control/nodes/{id}/forward` + `tcp_open`）拿到节点的 5900 字节流。选它而不是 B（前端改绝对中心 URL）是因为中心 URL 是运行时可热改的配置，前端不该持有；也不是 C（不支持）因为桥已经存在且中心本来就是授权判定点。复用 `relay.DialForward/ForwardClient`，不新写帧协议。
+
+**为什么走 forward 而不是新写一个 WS 透传**：forward 面已经承担了 NodeAccess 判定、节点 `forward_allow` 默认拒绝和逐次审计；复用它意味着节点实例这条新路径不会成为一个更弱的入口。中心仍是唯一做授权与审计的地方。
+
+**顺带的分层**：`relay node offline` 被前端显示成「转发白名单没有放行」，把用户引去改一个本来正确的配置。两件事必须分开：
+
+| 失败 | HTTP | `code` | 含义 |
+|---|---|---|---|
+| 节点不在本实例 hub，也没有中心可兜底 | 503 | `node_not_local` | 拓扑限制，去中心界面看，**不要**改 forward_allow |
+| 中心可达该节点但拨号被拒 | 409 | `forward_denied` | 目标机器 `control.forward_allow` 未放行 |
+| 目标机器 5900 没在听 | 409 | `dial_failed` | 去目标机器开屏幕共享 / 装 VNC |
+
+前端拿不到 WS 拒绝的 body（升级前拒绝 = code 1006），所以 `/desktop/vnc/session` 的响应新增 `reachable_through`（`local|hub|center|none`）让面板能判断。**缺省值即"该实例太旧、无法回答"**，面板保持原措辞，不把"沉默"当成拓扑结论。
+
+**验证**：`internal/services/relay/desktop_vnc_topology_test.go` 覆盖三种拓扑（节点实例跨节点 / 中心自机走 DialLocal / 本地 hub 节点）与两种归因；`internal/runtime/httpapi/centerbridge_stream_test.go` 覆盖 401 轮换后重试。真机：Mac 节点实例（:8088 的同款装配）经桥拿到 `RFB 003.008` / `ServerInit 1920x1200` / 首帧 9216000 字节。

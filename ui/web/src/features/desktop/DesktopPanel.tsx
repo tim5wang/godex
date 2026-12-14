@@ -244,16 +244,20 @@ export function DesktopPanel({ token }: DesktopPanelProps) {
         return;
       }
       // Ask the node why, so "Screen Sharing was turned off mid-session" is told apart
-      // from "the center could not open a stream" (forward_allow refusal).
+      // from "this instance has no hop to that node" (a topology fact) and from "the
+      // center could not open a stream to a node it can reach" (a forward_allow refusal).
+      // The ticket's reachable_through is the only one of those three the socket itself
+      // cannot report: a WS refused before the upgrade reaches the browser as code 1006
+      // with no body.
       void probeDesktopVNCStatus(token ?? null)
         .then((after) => {
           if (!isCurrent()) return;
           setStatus(after);
-          setNotice(noticeForSocketFailure(after));
+          setNotice(noticeForSocketFailure(after, undefined, session));
         })
         .catch(() => {
           if (!isCurrent()) return;
-          setNotice(noticeForSocketFailure(null));
+          setNotice(noticeForSocketFailure(null, undefined, session));
         })
         .finally(() => {
           if (isCurrent()) setPhase("failed");
@@ -400,6 +404,11 @@ export function noticeText(
         message: t("desktopView.forwardDenied"),
         action: t("desktopView.forwardDeniedAction", { target: notice.target ?? "" }),
       };
+    case "node-not-local":
+      // Deliberately mentions control.forward_allow ONLY to say not to touch it: the
+      // previous wording sent the operator to that setting for a failure it cannot
+      // cause, and they went looking there.
+      return { message: t("desktopView.nodeNotLocal"), action: t("desktopView.nodeNotLocalAction") };
     case "forbidden":
       return { message: t("desktopView.forbidden") };
     case "session-expired":

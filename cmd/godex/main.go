@@ -522,6 +522,16 @@ func main() {
 				}
 				return relay.DialLocalTCP(ctx, target)
 			})
+			// ...and this instance may be a NODE of a center. Its own hub then holds
+			// only the nodes that dial THIS process, while the Nodes page lists what
+			// the CENTER has (that read goes through the bridge). Without a bridged
+			// path the two disagreed: the node showed as online and every view attempt
+			// answered "relay node offline". The bridge rides the center's forward
+			// surface, so the center keeps making the NodeAccess decision, enforcing
+			// forward_allow and recording the attempt audit.
+			if bridge != nil {
+				desktopVNC.SetCenterDial(bridge.OpenNodeStream, bridge.KnownNode)
+			}
 			wireDesktopVNCAudit(desktopVNC, meteringService)
 			root.Handle("/desktop/vnc", desktopVNC)
 			root.Handle("/desktop/vnc/session", desktopVNC)

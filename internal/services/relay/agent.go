@@ -61,6 +61,29 @@ type Agent struct {
 	// bodies. Atomic because it is written by the connection loop and read by
 	// concurrent request/stream goroutines.
 	hubGzip atomic.Bool
+
+	// bodies holds request bodies that are still arriving as request_chunk
+	// frames, keyed by request id. A chunked request is not dispatched to the
+	// local handler until its request_end arrives, so this is the buffer between
+	// "body still in flight" and "handler needs the whole body".
+	bodiesMu sync.Mutex
+	bodies   map[string]*incomingBody
+}
+
+// incomingBody accumulates one chunked request body on the node side.
+//
+// ready is closed exactly once — by request_end, by an overflow, or by a
+// cancel — and the serving goroutine waits on it, so a body that never
+// finishes never leaks a blocked handler.
+type incomingBody struct {
+	mu   sync.Mutex
+	buf  []byte
+	want int64
+	err  error
+	// ready is closed when the body is complete or failed; sealed guards
+	// against closing it twice (request_end racing a cancel).
+	ready  chan struct{}
+	sealed bool
 }
 
 // NewAgent creates an agent. CenterURL, NodeID, Credential, and Handler are
@@ -72,7 +95,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	if cfg.ReconnectMax <= 0 {
 		cfg.ReconnectMax = 30 * time.Second
 	}
-	a := &Agent{cfg: cfg, dials: make(map[string]net.Conn)}
+	a := &Agent{cfg: cfg, dials: make(map[string]net.Conn), bodies: make(map[string]*incomingBody)}
 	a.forwardAllow = append([]string(nil), cfg.ForwardAllow...)
 	return a
 }
@@ -171,7 +194,7 @@ func (a *Agent) connectOnce(ctx context.Context) error {
 		NodeID:     a.cfg.NodeID,
 		Credential: a.cfg.Credential,
 		Version:    a.cfg.Version,
-		Caps:       a.cfg.Caps,
+		Caps:       a.helloCaps(),
 	}
 	if err := writeFrame(conn, hello); err != nil {
 		return err
@@ -231,22 +254,37 @@ func (a *Agent) connectOnce(ctx context.Context) error {
 			// response that will never arrive.
 			requestCtx, cancelRequest := context.WithCancel(ctx)
 			requests.Store(frame.ReqID, cancelRequest)
-			go func() {
-				defer requests.Delete(frame.ReqID)
-				defer cancelRequest()
-				defer func() {
-					if r := recover(); r != nil {
-						_ = a.sendError(conn, frame.ReqID, fmt.Errorf("handler panic: %v", r))
+			if frame.BodyStream {
+				// The body arrives in later request_chunk frames; start the serving
+				// goroutine now (so it is cancellable and panics are caught) but make
+				// it wait for the complete body before dispatching.
+				a.startStreamedRequest(requestCtx, conn, frame, &requests, cancelRequest)
+			} else {
+				go func() {
+					defer requests.Delete(frame.ReqID)
+					defer cancelRequest()
+					defer func() {
+						if r := recover(); r != nil {
+							_ = a.sendError(conn, frame.ReqID, fmt.Errorf("handler panic: %v", r))
+						}
+					}()
+					body := decodeBodyB64(frame.BodyB64, frame.Compressed)
+					if err := a.serveRequest(requestCtx, conn, frame, body); err != nil && requestCtx.Err() == nil {
+						_ = a.sendError(conn, frame.ReqID, err)
 					}
 				}()
-				if err := a.serveRequest(requestCtx, conn, frame); err != nil && requestCtx.Err() == nil {
-					_ = a.sendError(conn, frame.ReqID, err)
-				}
-			}()
+			}
+		case FrameRequestChunk:
+			a.appendRequestBody(frame)
+		case FrameRequestEnd:
+			a.finishRequestBody(frame)
 		case FrameRequestCancel:
 			if cancelRequest, ok := requests.Load(frame.ReqID); ok {
 				cancelRequest.(context.CancelFunc)()
 			}
+			// Release a half-received body: the hub abandoned this request, so the
+			// buffer would otherwise sit until the connection closed.
+			a.discardRequestBody(frame.ReqID, errors.New("request cancelled"))
 		case FrameTCPOpen:
 			a.handleTCPOpen(conn, frame)
 		case FrameTCPData:
@@ -259,8 +297,139 @@ func (a *Agent) connectOnce(ctx context.Context) error {
 	}
 }
 
-func (a *Agent) serveRequest(ctx context.Context, conn *websocket.Conn, frame Frame) error {
-	req, err := http.NewRequestWithContext(ctx, frame.Method, frame.Path, bytes.NewReader(decodeBodyB64(frame.BodyB64, frame.Compressed)))
+// helloCaps returns the capability list advertised in the hello frame: the
+// node's configured capabilities plus the relay protocol capabilities this
+// binary speaks. CapRequestChunk is added here rather than derived from config
+// because it describes the AGENT's wire support, not the node's features — it
+// is what tells the hub it may split a large request body instead of sending
+// one oversized frame that cannot finish inside the per-frame write deadline.
+func (a *Agent) helloCaps() []string {
+	caps := append([]string(nil), a.cfg.Caps...)
+	if !hasCap(caps, CapRequestChunk) {
+		caps = append(caps, CapRequestChunk)
+	}
+	return caps
+}
+
+// startStreamedRequest serves a request whose body arrives in request_chunk
+// frames. It registers the body sink, then waits for it to be sealed before
+// dispatching to the local handler.
+func (a *Agent) startStreamedRequest(ctx context.Context, conn *websocket.Conn, frame Frame, requests *sync.Map, cancelRequest context.CancelFunc) {
+	body := &incomingBody{want: frame.BodyLength, ready: make(chan struct{})}
+	a.bodiesMu.Lock()
+	a.bodies[frame.ReqID] = body
+	a.bodiesMu.Unlock()
+
+	go func() {
+		defer requests.Delete(frame.ReqID)
+		defer cancelRequest()
+		defer func() {
+			if r := recover(); r != nil {
+				_ = a.sendError(conn, frame.ReqID, fmt.Errorf("handler panic: %v", r))
+			}
+		}()
+		select {
+		case <-body.ready:
+		case <-ctx.Done():
+		}
+		a.bodiesMu.Lock()
+		delete(a.bodies, frame.ReqID)
+		a.bodiesMu.Unlock()
+
+		body.mu.Lock()
+		payload, bodyErr := body.buf, body.err
+		body.mu.Unlock()
+		if bodyErr != nil {
+			if ctx.Err() == nil {
+				status := http.StatusBadGateway
+				var tooLarge *BodyTooLargeError
+				if errors.As(bodyErr, &tooLarge) {
+					// Name the limit: the caller's next move is to shrink the body, and a
+					// 502 would tell it nothing.
+					status = http.StatusRequestEntityTooLarge
+				}
+				_ = a.sendErrorStatus(conn, frame.ReqID, status, bodyErr)
+			}
+			return
+		}
+		if err := a.serveRequest(ctx, conn, frame, payload); err != nil && ctx.Err() == nil {
+			_ = a.sendError(conn, frame.ReqID, err)
+		}
+	}()
+}
+
+// appendRequestBody adds one chunk to a half-received body. Appending in the
+// read loop is fine and keeps chunks in wire order; the loop still answers
+// pings between chunks.
+func (a *Agent) appendRequestBody(frame Frame) {
+	a.bodiesMu.Lock()
+	body := a.bodies[frame.ReqID]
+	a.bodiesMu.Unlock()
+	if body == nil {
+		// Unknown request (already finished or cancelled): drop the chunk rather
+		// than resurrect a buffer nobody will read.
+		return
+	}
+	chunk := decodeBodyB64(frame.BodyB64, frame.Compressed)
+	body.mu.Lock()
+	defer body.mu.Unlock()
+	if body.sealed {
+		return
+	}
+	if int64(len(body.buf))+int64(len(chunk)) > MaxForwardRequestBodyBytes {
+		body.err = &BodyTooLargeError{Limit: MaxForwardRequestBodyBytes, Size: int64(len(body.buf)) + int64(len(chunk))}
+		body.sealLocked()
+		return
+	}
+	body.buf = append(body.buf, chunk...)
+}
+
+// finishRequestBody seals a body at request_end, releasing the handler.
+func (a *Agent) finishRequestBody(frame Frame) {
+	a.bodiesMu.Lock()
+	body := a.bodies[frame.ReqID]
+	a.bodiesMu.Unlock()
+	if body == nil {
+		return
+	}
+	body.mu.Lock()
+	defer body.mu.Unlock()
+	// A short body means the send was truncated; fail it rather than hand the
+	// handler a silently cut-off request (a half-written upload would otherwise
+	// look like a successful one).
+	if body.err == nil && body.want > 0 && int64(len(body.buf)) != body.want {
+		body.err = fmt.Errorf("request body truncated: received %d of %d bytes", len(body.buf), body.want)
+	}
+	body.sealLocked()
+}
+
+// discardRequestBody fails a half-received body so its serving goroutine exits.
+func (a *Agent) discardRequestBody(reqID string, err error) {
+	a.bodiesMu.Lock()
+	body := a.bodies[reqID]
+	a.bodiesMu.Unlock()
+	if body == nil {
+		return
+	}
+	body.mu.Lock()
+	defer body.mu.Unlock()
+	if body.err == nil {
+		body.err = err
+	}
+	body.sealLocked()
+}
+
+// sealLocked closes ready exactly once. Caller holds body.mu.
+func (b *incomingBody) sealLocked() {
+	if b.sealed {
+		return
+	}
+	b.sealed = true
+	close(b.ready)
+}
+
+func (a *Agent) serveRequest(ctx context.Context, conn *websocket.Conn, frame Frame, body []byte) error {
+	req, err := http.NewRequestWithContext(ctx, frame.Method, frame.Path, bytes.NewReader(body))
 	if err != nil {
 		return a.sendError(conn, frame.ReqID, err)
 	}
@@ -286,13 +455,21 @@ func (a *Agent) serveRequest(ctx context.Context, conn *websocket.Conn, frame Fr
 }
 
 func (a *Agent) sendError(conn *websocket.Conn, reqID string, err error) error {
+	return a.sendErrorStatus(conn, reqID, http.StatusBadGateway, err)
+}
+
+// sendErrorStatus reports a failure with an explicit status, so a failure the
+// node can NAME (an oversized body is 413, not a generic gateway fault) survives
+// the hop as itself instead of being flattened. Without this, the proxy could
+// not tell the caller "your body is too large" from "the node broke".
+func (a *Agent) sendErrorStatus(conn *websocket.Conn, reqID string, status int, err error) error {
 	a.writeMu.Lock()
 	defer a.writeMu.Unlock()
 	return writeFrame(conn, Frame{
 		Type:   FrameError,
 		ReqID:  reqID,
 		Reason: err.Error(),
-		Status: http.StatusBadGateway,
+		Status: status,
 	})
 }
 

@@ -22,6 +22,68 @@ import (
 // ErrNodeOffline is returned when a forward targets a node with no live relay connection.
 var ErrNodeOffline = errors.New("relay node offline")
 
+// ErrTransport reports that the relay CONNECTION failed while moving a request
+// to its node (a frame write error, a half-open socket, a connection dropped
+// mid-body). Distinct from ErrNodeOffline (no connection at all) and from
+// NodeError (the node answered with its own failure), because the three need
+// different handling by whoever is looking at the failure.
+var ErrTransport = errors.New("relay transport failure")
+
+// MaxForwardRequestBodyBytes bounds one forwarded request body: at the center
+// (an early refusal) and at the node (a body that never finishes arriving).
+//
+// Well above the largest per-route cap Godex itself enforces (file upload 32
+// MiB, session attachment 128 MiB), so this is not a feature limit but the
+// point where a single forwarded request stops being something the relay can
+// hold in memory.
+const MaxForwardRequestBodyBytes int64 = 256 << 20 // 256 MiB
+
+// requestChunkSize is the raw (pre-base64) size of one FrameRequestChunk.
+//
+// Chosen against hubConn.write's 5s write deadline: one chunk is ~350 KiB on
+// the wire after base64, so a link slower than ~600 kbit/s is the point where a
+// chunk itself would time out. A single 27 MiB frame needed 36 MiB inside that
+// same 5s window, which is why large uploads failed while small ones passed.
+const requestChunkSize = 256 << 10
+
+// requestChunkThreshold is where the hub switches from a single-frame body to
+// chunked delivery (only for nodes advertising CapRequestChunk). Bodies below
+// it cost one frame today and gain nothing from chunking.
+const requestChunkThreshold = 1 << 20
+
+// NodeError reports a failure the TARGET NODE reported for one request
+// (FrameError). Kept as a type rather than a formatted string so the proxy can
+// tell "the node refused / crashed" from "the relay link broke" and say which.
+type NodeError struct {
+	NodeID string
+	Reason string
+	// Status is the status the node attached to the error (FrameError.Status),
+	// when it attached one. Carried so the proxy can preserve a node-side 413 as
+	// a 413 instead of flattening every node failure into 502.
+	Status int
+}
+
+func (e *NodeError) Error() string {
+	return fmt.Sprintf("node %s reported: %s", e.NodeID, e.Reason)
+}
+
+// BodyTooLargeError reports that a request body exceeded the relay's own limit.
+// A type (not a bare error string) so the proxy maps it to 413 with the limit
+// spelled out, rather than to the generic gateway failure.
+type BodyTooLargeError struct {
+	// Limit is the byte ceiling that was exceeded.
+	Limit int64
+	// Size is the observed size, or 0 when it was never fully read.
+	Size int64
+}
+
+func (e *BodyTooLargeError) Error() string {
+	if e.Size > 0 {
+		return fmt.Sprintf("request body of %d bytes exceeds the relay limit of %d bytes", e.Size, e.Limit)
+	}
+	return fmt.Sprintf("request body exceeds the relay limit of %d bytes", e.Limit)
+}
+
 // ForwardRequest is a user-facing API request that the hub routes to a node.
 type ForwardRequest struct {
 	Method  string
@@ -64,6 +126,10 @@ type hubConn struct {
 	// hello. The hub compresses large frame bodies sent to this node only when
 	// set; old nodes that do not advertise it keep receiving plain bodies.
 	gzip bool
+	// requestChunk records whether this node accepts a request body split across
+	// request_chunk frames. Only such a node is sent a chunked body; every other
+	// node keeps the single-frame path it has always had.
+	requestChunk bool
 }
 
 type pendingRequest struct {
@@ -253,7 +319,7 @@ func (h *Hub) Forward(ctx context.Context, nodeID string, req ForwardRequest) (*
 			}
 			chunk := decodeBodyB64(frame.BodyB64, frame.Compressed)
 			if frame.Type == FrameError {
-				return nil, fmt.Errorf("relay request to node %s failed: %s", nodeID, frame.Reason)
+				return nil, &NodeError{NodeID: nodeID, Reason: frame.Reason, Status: frame.Status}
 			}
 			body = append(body, chunk...)
 			if frame.Status != 0 {
@@ -293,7 +359,7 @@ func (h *Hub) ForwardStream(ctx context.Context, nodeID string, req ForwardReque
 			}
 			chunk := decodeBodyB64(frame.BodyB64, frame.Compressed)
 			if frame.Type == FrameError {
-				return fmt.Errorf("relay stream to node %s failed: %s", nodeID, frame.Reason)
+				return &NodeError{NodeID: nodeID, Reason: frame.Reason, Status: frame.Status}
 			}
 			if frame.Type == FrameResponse || frame.Type == FrameStreamEnd {
 				return onChunk(frame.Status, frame.Headers, chunk, true)
@@ -324,24 +390,42 @@ func (h *Hub) startRequest(nodeID string, req ForwardRequest) (<-chan Frame, fun
 	}
 	conn.pending[reqID] = request
 	gzip := conn.gzip
+	chunked := conn.requestChunk
 	conn.mu.Unlock()
 	h.mu.Unlock()
 
-	bodyB64, compressed := encodeBodyB64(req.Body, gzip)
 	frame := Frame{
-		Type:       FrameRequest,
-		ReqID:      reqID,
-		Method:     req.Method,
-		Path:       req.Path,
-		Query:      req.Query,
-		Headers:    req.Headers,
-		BodyB64:    bodyB64,
-		Compressed: compressed,
+		Type:    FrameRequest,
+		ReqID:   reqID,
+		Method:  req.Method,
+		Path:    req.Path,
+		Query:   req.Query,
+		Headers: req.Headers,
+	}
+	// Chunking is negotiated per node: a node that does not advertise it gets
+	// exactly the frame it always got. For a node that does, a body above the
+	// threshold travels as bounded chunks so no single WebSocket write has to
+	// move a 27 MiB base64 blob inside the per-frame write deadline.
+	if chunked && len(req.Body) > requestChunkThreshold {
+		frame.BodyStream = true
+		frame.BodyLength = int64(len(req.Body))
+	} else {
+		frame.BodyB64, frame.Compressed = encodeBodyB64(req.Body, gzip)
 	}
 	if err := conn.write(frame); err != nil {
 		close(request.done)
 		conn.takePending(reqID)
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: sending request frame: %v", ErrTransport, err)
+	}
+	if frame.BodyStream {
+		if err := conn.writeRequestBody(reqID, req.Body, gzip); err != nil {
+			conn.takePending(reqID)
+			close(request.done)
+			// Best effort: tell the node to drop the half-received body so it does
+			// not hold a buffer for a request that can never be answered.
+			_ = conn.write(Frame{Type: FrameRequestCancel, ReqID: reqID})
+			return nil, nil, err
+		}
 	}
 	return request.frames, func() {
 		close(request.done)
@@ -349,6 +433,34 @@ func (h *Hub) startRequest(nodeID string, req ForwardRequest) (<-chan Frame, fun
 			_ = conn.write(Frame{Type: FrameRequestCancel, ReqID: reqID})
 		}
 	}, nil
+}
+
+// writeRequestBody sends body as request_chunk frames terminated by a
+// request_end, which is what makes the node dispatch the handler. Ordering is
+// guaranteed by the single WebSocket and the write mutex, so chunks append in
+// the order written; the end frame is the only completion signal.
+//
+// Every chunk is its own WebSocket write, so each gets the full per-frame write
+// deadline instead of the whole body racing one deadline.
+func (c *hubConn) writeRequestBody(reqID string, body []byte, gzip bool) error {
+	for offset := 0; offset < len(body); offset += requestChunkSize {
+		end := min(offset+requestChunkSize, len(body))
+		bodyB64, compressed := encodeBodyB64(body[offset:end], gzip)
+		frame := Frame{
+			Type:       FrameRequestChunk,
+			ReqID:      reqID,
+			BodyB64:    bodyB64,
+			Compressed: compressed,
+		}
+		if err := c.write(frame); err != nil {
+			return fmt.Errorf("%w: sending request body chunk at offset %d of %d: %v",
+				ErrTransport, offset, len(body), err)
+		}
+	}
+	if err := c.write(Frame{Type: FrameRequestEnd, ReqID: reqID}); err != nil {
+		return fmt.Errorf("%w: sending request body end: %v", ErrTransport, err)
+	}
+	return nil
 }
 
 func (c *hubConn) takePending(reqID string) bool {
@@ -394,13 +506,14 @@ func (h *Hub) handleConn(ws *websocket.Conn) {
 	}
 
 	conn := &hubConn{
-		hub:        h,
-		nodeID:     nodeID,
-		ws:         ws,
-		pending:    make(map[string]*pendingRequest),
-		tcpStreams: make(map[string]chan Frame),
-		lastPong:   time.Now(),
-		gzip:       hasCap(hello.Caps, CapGzip),
+		hub:          h,
+		nodeID:       nodeID,
+		ws:           ws,
+		pending:      make(map[string]*pendingRequest),
+		tcpStreams:   make(map[string]chan Frame),
+		lastPong:     time.Now(),
+		gzip:         hasCap(hello.Caps, CapGzip),
+		requestChunk: hasCap(hello.Caps, CapRequestChunk),
 	}
 
 	h.mu.Lock()
@@ -414,10 +527,11 @@ func (h *Hub) handleConn(ws *websocket.Conn) {
 		h.statusHook(nodeID, true)
 	}
 
-	// Advertise the hub's own capabilities (gzip support) so the node can
-	// compress frames it sends back. Old hubs that never send a caps list are
-	// treated as non-gzip by the node.
-	if err := conn.write(Frame{Type: FrameHelloOK, Version: hello.Version, Caps: []string{CapGzip}}); err != nil {
+	// Advertise the hub's own capabilities (gzip support, chunked request bodies)
+	// so the node can compress frames it sends back and split large request
+	// bodies it sends up. Old hubs that never send a caps list are treated as
+	// plain by the node.
+	if err := conn.write(Frame{Type: FrameHelloOK, Version: hello.Version, Caps: []string{CapGzip, CapRequestChunk}}); err != nil {
 		h.removeConn(nodeID, conn)
 		return
 	}

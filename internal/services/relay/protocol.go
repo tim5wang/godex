@@ -19,6 +19,12 @@ const (
 	FrameHelloError FrameType = "hello_err"
 	// FrameRequest carries a forwarded API request from hub to node.
 	FrameRequest FrameType = "request"
+	// FrameRequestChunk carries one slice of a request body whose FrameRequest
+	// set body_stream. Chunks append in arrival order (one WebSocket is FIFO).
+	FrameRequestChunk FrameType = "request_chunk"
+	// FrameRequestEnd marks a body_stream request body complete; the node
+	// dispatches the handler only after it arrives.
+	FrameRequestEnd FrameType = "request_end"
 	// FrameRequestCancel ends one forwarded request when its caller leaves.
 	FrameRequestCancel FrameType = "request_cancel"
 	// FrameResponse carries the final response for a non-streaming request.
@@ -56,6 +62,8 @@ var validFrameTypes = map[FrameType]bool{
 	FrameHelloOK:       true,
 	FrameHelloError:    true,
 	FrameRequest:       true,
+	FrameRequestChunk:  true,
+	FrameRequestEnd:    true,
 	FrameRequestCancel: true,
 	FrameResponse:      true,
 	FrameStream:        true,
@@ -91,9 +99,18 @@ type Frame struct {
 	Status     int               `json:"status,omitempty"`
 	BodyB64    string            `json:"body_b64,omitempty"`
 	Compressed bool              `json:"compressed,omitempty"`
-	Final      bool              `json:"final,omitempty"`
-	Kind       string            `json:"kind,omitempty"`
-	Payload    json.RawMessage   `json:"payload,omitempty"`
+	// BodyStream, set on a FrameRequest, tells the node that the body arrives in
+	// FrameRequestChunk frames and is complete at FrameRequestEnd. Absent means
+	// the legacy single-frame body in BodyB64, so an old node reading it behaves
+	// exactly as before.
+	BodyStream bool `json:"body_stream,omitempty"`
+	// BodyLength is the raw (pre-base64) body size, so a chunked receiver can
+	// preallocate instead of regrowing a 27 MiB buffer, and can refuse an
+	// oversized body before any chunk reaches it.
+	BodyLength int64           `json:"body_len,omitempty"`
+	Final      bool            `json:"final,omitempty"`
+	Kind       string          `json:"kind,omitempty"`
+	Payload    json.RawMessage `json:"payload,omitempty"`
 }
 
 // CapGzip is a relay capability negotiated in the hello handshake. When both
@@ -104,6 +121,14 @@ type Frame struct {
 // per frame (Compressed), so a peer that does not advertise gzip simply never
 // sees compressed bodies — old nodes keep working unchanged.
 const CapGzip = "gzip"
+
+// CapRequestChunk is advertised by a node that accepts a request body split
+// across FrameRequestChunk frames. The hub chunks only for nodes that advertise
+// it: a single frame carrying a 27 MiB base64 body (36 MiB on the wire) blows
+// through the per-frame write deadline, so the upload fails with a bare
+// "forward failed". Old nodes keep the single-frame path and their behavior is
+// unchanged.
+const CapRequestChunk = "request_chunk"
 
 // EncodeFrame serializes a frame to its wire representation.
 func EncodeFrame(f Frame) ([]byte, error) {

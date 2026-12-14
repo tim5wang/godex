@@ -61,6 +61,18 @@ type ProxyHandler struct {
 	//
 	// nil skips the check, which keeps every existing caller working unchanged.
 	QuotaGate func(tenantID string) QuotaDecision
+	// MaxBodyBytes overrides MaxForwardRequestBodyBytes for this handler; zero
+	// uses the package default. Exists so the early-refusal path is reachable in
+	// tests without producing a 256 MiB body.
+	MaxBodyBytes int64
+}
+
+// maxBodyBytes returns the effective request body ceiling.
+func (p *ProxyHandler) maxBodyBytes() int64 {
+	if p.MaxBodyBytes > 0 {
+		return p.MaxBodyBytes
+	}
+	return MaxForwardRequestBodyBytes
 }
 
 // QuotaDecision is one tenant's forwarding allowance verdict.
@@ -152,6 +164,56 @@ type ForwardUsage struct {
 }
 
 const trustApprovedHeader = "X-Godex-Trust-Approved"
+
+// Failure classes reported in the proxy's failure body. A caller (and the Web
+// UI) can branch on Kind instead of matching prose, and each class means a
+// different next action:
+//
+//   - body_too_large: shrink the request (or split it); retrying unchanged fails.
+//   - node_error: the node ran and refused or crashed; its Detail says why.
+//   - timeout: the request may succeed later; the caller can retry.
+//   - node_offline: the node has no live relay connection; wait or fix the node.
+//   - transport: the relay link broke mid-flight; retrying MAY help.
+//
+// The original bug was precisely the absence of this: one 27 MiB upload failed
+// with {"error":"forward failed"}, which is indistinguishable from a timeout, a
+// dead node, or a node-side bug.
+const (
+	proxyFailureBodyTooLarge = "body_too_large"
+	proxyFailureNodeError    = "node_error"
+	proxyFailureTimeout      = "timeout"
+	proxyFailureNodeOffline  = "node_offline"
+	proxyFailureTransport    = "transport"
+	proxyFailureUnknown      = "unknown"
+)
+
+// proxyFailureBody is the JSON body of a failed forward.
+type proxyFailureBody struct {
+	Error string `json:"error"`
+	Kind  string `json:"kind"`
+	// NodeID names the target, so one failure logged by the caller identifies
+	// which node to investigate.
+	NodeID string `json:"node_id,omitempty"`
+	// LimitBytes is set for body_too_large: the ceiling that was exceeded.
+	LimitBytes int64 `json:"limit_bytes,omitempty"`
+	// Detail carries the underlying message (node reason, transport error).
+	// Deliberately the only free-form field: Error/Kind stay stable for clients.
+	Detail string `json:"detail,omitempty"`
+}
+
+// writeProxyFailure renders one failure body. Falls back to a status-only
+// response if marshalling fails, so a failure path can never panic or emit a
+// half-written body.
+func writeProxyFailure(w http.ResponseWriter, status int, body proxyFailureBody) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		http.Error(w, `{"error":"forward failed"}`, status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
+}
 
 // WatchScopesHeader carries the watch scopes the origin node has already
 // verified, so a node that has never seen this wrist can still act on its
@@ -326,12 +388,41 @@ func (p *ProxyHandler) serveAuthorized(w http.ResponseWriter, r *http.Request, n
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	// Read at most one byte past the limit: a body that exceeds it is refused HERE,
+	// before any relay hop, with a 413 that names the limit. Previously the body
+	// was read whole and the failure only surfaced later as a generic 502
+	// "forward failed", which said nothing about the size being the problem.
+	limit := p.maxBodyBytes()
+	// A declared length over the ceiling is refused without reading the body at
+	// all, so an oversized upload costs no buffer. ContentLength is -1 for a
+	// chunked request, which falls through to the bounded read below.
+	if r.ContentLength > limit {
+		tooLarge := &BodyTooLargeError{Limit: limit, Size: r.ContentLength}
+		writeProxyFailure(w, http.StatusRequestEntityTooLarge, proxyFailureBody{
+			Error:      tooLarge.Error(),
+			Kind:       proxyFailureBodyTooLarge,
+			LimitBytes: limit,
+			NodeID:     nodeID,
+		})
+		p.recordUsage(decision, r, nodeID, http.StatusRequestEntityTooLarge, 0, 0)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
 		http.Error(w, `{"error":"read body"}`, http.StatusBadRequest)
 		return
 	}
-
+	if int64(len(body)) > limit {
+		tooLarge := &BodyTooLargeError{Limit: limit, Size: int64(len(body))}
+		writeProxyFailure(w, http.StatusRequestEntityTooLarge, proxyFailureBody{
+			Error:      tooLarge.Error(),
+			Kind:       proxyFailureBodyTooLarge,
+			LimitBytes: limit,
+			NodeID:     nodeID,
+		})
+		p.recordUsage(decision, r, nodeID, http.StatusRequestEntityTooLarge, len(body), 0)
+		return
+	}
 	req := ForwardRequest{
 		Method: r.Method,
 		Path:   path,
@@ -413,15 +504,75 @@ func (p *ProxyHandler) serveAuthorized(w http.ResponseWriter, r *http.Request, n
 			return
 		}
 		failureStatus := http.StatusBadGateway
+		var nodeErr *NodeError
+		var tooLarge *BodyTooLargeError
 		switch {
 		case errors.Is(err, ErrNodeOffline):
 			failureStatus = http.StatusServiceUnavailable
-			http.Error(w, `{"error":"node offline"}`, failureStatus)
+			writeProxyFailure(w, failureStatus, proxyFailureBody{
+				Error:  "node offline",
+				Kind:   proxyFailureNodeOffline,
+				NodeID: nodeID,
+			})
 		case errors.Is(err, context.DeadlineExceeded):
 			failureStatus = http.StatusGatewayTimeout
-			http.Error(w, `{"error":"node timeout"}`, failureStatus)
+			writeProxyFailure(w, failureStatus, proxyFailureBody{
+				Error:  "node timeout",
+				Kind:   proxyFailureTimeout,
+				NodeID: nodeID,
+			})
+		case errors.As(err, &tooLarge):
+			// Too large: reported by the relay itself (before or during the hop), so
+			// the caller learns the limit instead of a generic gateway failure.
+			failureStatus = http.StatusRequestEntityTooLarge
+			writeProxyFailure(w, failureStatus, proxyFailureBody{
+				Error:      tooLarge.Error(),
+				Kind:       proxyFailureBodyTooLarge,
+				LimitBytes: tooLarge.Limit,
+				NodeID:     nodeID,
+			})
+		case errors.As(err, &nodeErr):
+			// The node answered with its OWN failure (handler error, its own body
+			// limit, panic). Distinct from a broken link: the request arrived and
+			// the node decided, so retrying the same request unchanged will fail the
+			// same way.
+			if nodeErr.Status == http.StatusRequestEntityTooLarge {
+				failureStatus = http.StatusRequestEntityTooLarge
+				writeProxyFailure(w, failureStatus, proxyFailureBody{
+					Error:  nodeErr.Reason,
+					Kind:   proxyFailureBodyTooLarge,
+					NodeID: nodeID,
+				})
+				break
+			}
+			failureStatus = http.StatusBadGateway
+			writeProxyFailure(w, failureStatus, proxyFailureBody{
+				Error:  "node error",
+				Kind:   proxyFailureNodeError,
+				NodeID: nodeID,
+				Detail: nodeErr.Reason,
+			})
+		case errors.Is(err, ErrTransport):
+			// The relay link failed while moving this request (frame write error,
+			// dropped connection, half-open socket). Retrying MAY help, which is the
+			// one thing that separates it from a node error.
+			failureStatus = http.StatusBadGateway
+			writeProxyFailure(w, failureStatus, proxyFailureBody{
+				Error:  "relay transport failure",
+				Kind:   proxyFailureTransport,
+				NodeID: nodeID,
+				Detail: err.Error(),
+			})
 		default:
-			http.Error(w, `{"error":"forward failed"}`, failureStatus)
+			// Unknown: still name the class and carry the message, because a bare
+			// "forward failed" is what made the original 27 MiB upload failure
+			// undiagnosable.
+			writeProxyFailure(w, failureStatus, proxyFailureBody{
+				Error:  "forward failed",
+				Kind:   proxyFailureUnknown,
+				NodeID: nodeID,
+				Detail: err.Error(),
+			})
 		}
 		// Metered even though it failed: a tenant repeatedly hammering an offline
 		// node is exactly the pattern reconciliation should surface, and recording

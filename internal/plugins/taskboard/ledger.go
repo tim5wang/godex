@@ -45,11 +45,19 @@ var (
 const humanActor = "human"
 
 // transition rules: linear flow forward plus in_review -> todo (rejection
-// bounce-back). done is reachable only via human acceptance (CompleteCard).
+// bounce-back) and in_progress -> todo (release of an attempt that can no longer
+// make progress). done is reachable only via human acceptance (CompleteCard).
+//
+// in_progress -> todo is the ledger half of the stuck-card exit: when an
+// execution has already failed (provider outage, disposable runtime) the card
+// must be able to leave in_progress for manual curation or a fresh dispatch
+// instead of being replaced by a hand-made "continuation" card. MoveCard still
+// refuses it while a running execution exists, so a live worker is never
+// recycled from under itself.
 var allowedTransitions = map[string][]string{
 	StatusBacklog:    {StatusTodo},
 	StatusTodo:       {StatusInProgress},
-	StatusInProgress: {StatusInReview},
+	StatusInProgress: {StatusInReview, StatusTodo},
 	StatusInReview:   {StatusTodo},
 	StatusDone:       {},
 }
@@ -824,6 +832,12 @@ func (l *Ledger) MoveCard(id string, ifVersion int, to, actor string) (Card, err
 		if card.Status == StatusInProgress && card.Holder != "" && card.Holder != actor && actor != humanActor {
 			return fmt.Errorf("%w: %s held by %q", ErrCardHeld, id, card.Holder)
 		}
+		// Releasing in_progress must not orphan a live worker: an execution that
+		// is still running owns the card. Close it first (taskboard action=cancel
+		// abandons a run that no longer has an active turn), then move the card.
+		if card.Status == StatusInProgress && to == StatusTodo && card.HasRunningExecution() {
+			return fmt.Errorf("%w: %s still has a running execution; abandon it first (taskboard action=cancel) before moving it back to todo", ErrRunningExecution, id)
+		}
 		card.Status = to
 		if to == StatusInProgress {
 			card.Holder = actor
@@ -1218,6 +1232,89 @@ func (l *Ledger) FinishExecutionWithObs(cardID, executionID, status, summary str
 func (l *Ledger) CancelBoundExecution(cardID, executionID, reason string) (Card, error) {
 	return l.finishExecution(cardID, executionID, ExecutionCancelled, reason,
 		ExecutionObservation{Stage: StageInterrupted, ErrorType: ErrTypeCancelled, LastError: reason}, true)
+}
+
+// AbandonExecution closes one execution that can no longer make progress and
+// releases the card, so the card does not need to be replaced by a hand-made
+// continuation card. It is the ledger half of the stuck-card exit.
+//
+// Two callers, one entry point:
+//   - a bound attempt (Host.TurnID set): the signal to a live turn is the
+//     executor's, which calls this first to fence the attempt (the same order as
+//     CancelBoundExecution: close the row, then signal);
+//   - a cold attempt with no bound turn: nothing to signal, so this alone is the
+//     complete exit — the execution is closed and the card returns to todo with
+//     the holder cleared.
+//
+// Refused only when there is nothing to abandon: a deleted card, a torn-down
+// card, or a run that already delivered its work (that card belongs in review).
+func (l *Ledger) AbandonExecution(cardID, executionID, reason string) (Card, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	card, err := l.findCardLocked(cardID)
+	if err != nil {
+		return Card{}, err
+	}
+	if card.Deleted || card.Status == StatusDone {
+		return Card{}, fmt.Errorf("%w: %s -> abandon", ErrInvalidTransition, card.Status)
+	}
+	index := -1
+	for i := range card.Executions {
+		if card.Executions[i].ID == executionID {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return Card{}, ErrCardNotFound
+	}
+	execution := card.Executions[index]
+	if execution.DeliveryID != "" {
+		return Card{}, fmt.Errorf("%w: execution %s already delivered its work; review the card", ErrInvalidTransition, executionID)
+	}
+	// Replaying an abandon is a successful no-op, so a retried tool call does not
+	// strand the caller on a version conflict.
+	//
+	// A terminal attempt keeps its recorded outcome: a run that already failed
+	// (e.g. with a provider error) is the history the board must show, so abandon
+	// only releases the card. Only an attempt that is still marked running gets
+	// rewritten to cancelled/abandoned.
+	needsClose := execution.Status == ExecutionRunning
+	if needsClose {
+		previous := *card
+		abandoned, err := l.mutateCard(cardID, card.Version, "taskboard", func(card *Card) error {
+			card.Executions = slices.Clone(card.Executions)
+			card.Executions[index].Status = ExecutionCancelled
+			card.Executions[index].Summary = strings.TrimSpace(reason)
+			card.Executions[index].EndedAt = l.now()
+			card.Executions[index].UpdatedAt = l.now()
+			applyObservation(&card.Executions[index], ExecutionObservation{
+				Stage: StageInterrupted, ErrorType: ErrTypeAbandoned, LastError: strings.TrimSpace(reason),
+			})
+			if card.Holder == card.Executions[index].SessionID {
+				card.Holder = ""
+			}
+			return nil
+		})
+		if err != nil {
+			*card = previous
+			return Card{}, err
+		}
+		card = &abandoned
+	}
+	if card.Status != StatusInProgress {
+		return *card, nil
+	}
+	// The card leaves in_progress only when no other attempt is in flight, so a
+	// second running execution is never cut loose by abandoning the first.
+	if card.HasRunningExecution() {
+		return *card, nil
+	}
+	return l.mutateCard(cardID, card.Version, "taskboard", func(card *Card) error {
+		card.Status = StatusTodo
+		card.Holder = ""
+		return nil
+	})
 }
 
 func (l *Ledger) finishExecution(cardID, executionID, status, summary string, obs ExecutionObservation, boundCancel bool) (Card, error) {

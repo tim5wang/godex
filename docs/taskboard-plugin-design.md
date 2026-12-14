@@ -118,14 +118,15 @@ type Card struct {
 | `get` | 读单卡全文（描述/prompt/评论/清单/执行记录） | 只读 |
 | `create` | 建卡（project_id/title/urgency/description/prompt/checklist） | — |
 | `update` | 改标题/描述/prompt/紧急度/清单 | model/execution 只读 |
-| `move` | 移卡 backlog→todo→in_progress→in_review | **到不了 done**；被持有不可抢；human 可越锁 |
+| `move` | 移卡 backlog→todo→in_progress→in_review；`in_progress→todo` 用于回收跑不完的尝试 | **到不了 done**；被持有不可抢；human 可越锁；仍有 running 执行时拒绝回收（需先 `cancel`） |
 | `comment_add` | 追加评论（交接/风险/进展） | — |
 | `delete` | 软删除 | 执行中不可删 |
 | `checklist` | 清单 add / check（附证据）/ uncheck | — |
 | `dispatch` | 经过 touched/observed path 冲突预检后启动卡片独立执行会话 | Gate 2；无 executor 时拒绝 |
 | `observe` | 读取执行会话快照并回写 observation | 不臆造完成 |
 | `reconcile` | 扫描运行执行并返回 results/stalled/signals | 当前手动触发；自动调度未实现 |
-| `recover` / `retry` | 恢复执行会话或重试可重试 turn | 依赖可观测 executor |
+| `recover` / `retry` | 恢复执行会话或重试可重试 turn | 依赖可观测 executor；绑定到派发 turn 的尝试会被拒绝，并指向 `cancel` |
+| `cancel` | 放弃一次已确认无活动 turn 的执行，释放 holder 并把卡退回 todo | 仍在跑或等审批时拒绝；已交付（delivery）的尝试拒绝，应走验收 |
 | `report_touched` | 上报执行实际触达路径并做动态冲突检查 | Gate 3；显式上报 baseline |
 | `merge_precheck` | 生成 path-overlap 合并预检报告 | Gate 4 baseline；非完整 Git 三方合并 |
 

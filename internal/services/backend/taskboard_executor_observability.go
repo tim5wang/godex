@@ -330,7 +330,7 @@ func (e *TaskboardExecutor) Recover(ctx context.Context, cardID, executionID, te
 		return "", fmt.Errorf("taskboard: execution %s not found on card %s", executionID, cardID)
 	}
 	if ex.Host != nil && ex.Host.TurnID != "" {
-		return "", fmt.Errorf("taskboard: resume the bound turn or cancel and preview a fresh execution")
+		return "", fmt.Errorf("taskboard: this attempt is bound to its dispatch turn, so a recovery message cannot rebind it; abandon it (action=cancel) or resume the bound turn, then dispatch again")
 	}
 	sessionID := executionSessionID(ex)
 	if sessionID == "" {
@@ -365,7 +365,7 @@ func (e *TaskboardExecutor) Retry(ctx context.Context, cardID, executionID strin
 		return "", fmt.Errorf("taskboard: execution %s not found on card %s", executionID, cardID)
 	}
 	if ex.Host != nil && ex.Host.TurnID != "" {
-		return "", fmt.Errorf("taskboard: preview and dispatch card %s again to create a new execution attempt", cardID)
+		return "", fmt.Errorf("taskboard: this attempt is bound to its dispatch turn, so it cannot be retried in place; abandon it (action=cancel) and dispatch card %s again for a fresh attempt", cardID)
 	}
 	sessionID := executionSessionID(ex)
 	if sessionID == "" {
@@ -387,6 +387,63 @@ func (e *TaskboardExecutor) Retry(ctx context.Context, cardID, executionID strin
 		return "", fmt.Errorf("taskboard: retry turn %s: %w", lastTurnID, err)
 	}
 	return result.TurnID, nil
+}
+
+// Abandon closes ONE execution that can no longer make progress and releases the
+// card, so a card whose provider/runtime died does not have to be replaced by a
+// hand-made continuation card. It is the exit the board was missing: previously
+// recover/retry refused any bound attempt, the executor's cancel path was only
+// reachable over HTTP, and move() had no in_progress -> todo transition, so the
+// only remaining action was `update blocked=true`.
+//
+// The safety fence is the whole point: abandoning is allowed only after this
+// executor CONFIRMS the attempt is not live, i.e. its session has no running turn
+// and no resumed active turn. An attempt waiting on an approval is resumable, not
+// dead, so it is refused too (approve/deny it in the session instead). A live or
+// unknown attempt is never recycled from under itself.
+func (e *TaskboardExecutor) Abandon(ctx context.Context, cardID, executionID, reason string) (taskboard.Card, error) {
+	card, err := e.ledger.GetCard(cardID)
+	if err != nil {
+		return taskboard.Card{}, err
+	}
+	ex, ok := findExecution(card, executionID)
+	if !ok {
+		return taskboard.Card{}, fmt.Errorf("taskboard: execution %s not found on card %s", executionID, cardID)
+	}
+	live, obs, err := e.executionLiveness(ctx, card, ex)
+	if err != nil {
+		return taskboard.Card{}, fmt.Errorf("taskboard: cannot confirm execution %s is inactive, so it is not abandoned: %w", executionID, err)
+	}
+	if live {
+		return taskboard.Card{}, fmt.Errorf("taskboard: execution %s is still running; stop the live turn first (board cancel button) or use recover/retry", executionID)
+	}
+	if obs.Stage == taskboard.StageWaitingApproval {
+		return taskboard.Card{}, fmt.Errorf("taskboard: execution %s is waiting for an approval and can still be resumed; approve or deny it in the execution session instead of abandoning it", executionID)
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "Execution abandoned: it can no longer make progress."
+		if obs.LastError != "" {
+			reason += " Last error: " + obs.LastError
+		}
+	}
+	return e.ledger.AbandonExecution(cardID, executionID, reason)
+}
+
+// executionLiveness reports whether an execution's attempt can still progress,
+// plus its last observation. A session that cannot be read cannot be running a
+// turn, so it is reported as not live (same convention as Observe).
+func (e *TaskboardExecutor) executionLiveness(ctx context.Context, card taskboard.Card, ex taskboard.Execution) (bool, taskboard.ExecutionObservation, error) {
+	sessionID := executionSessionID(ex)
+	if sessionID == "" {
+		return false, taskboard.ExecutionObservation{}, nil
+	}
+	snapshot, _, err := e.executionSnapshot(ctx, card, sessionID, ex, false)
+	if err != nil {
+		return false, taskboard.ExecutionObservation{}, err
+	}
+	obs, live := observeFromSnapshot(snapshot)
+	return live, obs, nil
 }
 
 // observeFromSnapshot derives the observability snapshot (stage / error / last

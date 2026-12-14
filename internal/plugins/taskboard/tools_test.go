@@ -277,18 +277,22 @@ func TestTaskboardVersionConflictMessage(t *testing.T) {
 // calls for tool-level assertion without a real session.
 type observedStub struct {
 	fakeExecutor
-	lastObserveCard  string
-	lastObserveExec  string
-	lastRecoverCard  string
-	lastRecoverExec  string
-	lastRecoverText  string
-	lastRetryCard    string
-	lastRetryExec    string
-	reconcileCalls   int
-	returnedObs      ExecutionObservation
-	returnedLive     bool
-	returnedSession  string
-	returnedTurn     string
+	lastObserveCard   string
+	lastObserveExec   string
+	lastRecoverCard   string
+	lastRecoverExec   string
+	lastRecoverText   string
+	lastRetryCard     string
+	lastRetryExec     string
+	lastAbandonCard   string
+	lastAbandonExec   string
+	lastAbandonReason string
+	reconcileCalls    int
+	returnedObs       ExecutionObservation
+	returnedLive      bool
+	returnedSession   string
+	returnedTurn      string
+	returnedCard      Card
 }
 
 func (s *observedStub) Observe(ctx context.Context, cardID, executionID string) (ExecutionObservation, bool, error) {
@@ -309,6 +313,11 @@ func (s *observedStub) Recover(ctx context.Context, cardID, executionID, text st
 func (s *observedStub) Retry(ctx context.Context, cardID, executionID string) (string, error) {
 	s.lastRetryCard, s.lastRetryExec = cardID, executionID
 	return s.returnedTurn, nil
+}
+
+func (s *observedStub) Abandon(ctx context.Context, cardID, executionID, reason string) (Card, error) {
+	s.lastAbandonCard, s.lastAbandonExec, s.lastAbandonReason = cardID, executionID, reason
+	return s.returnedCard, nil
 }
 
 func TestTaskboardToolObservabilityActions(t *testing.T) {
@@ -352,6 +361,16 @@ func TestTaskboardToolObservabilityActions(t *testing.T) {
 	res = mustExec(t, runner, map[string]interface{}{"action": "retry", "card_id": card.ID, "execution_id": "ex-1"})
 	if stub.lastRetryExec != "ex-1" || res["turn_id"] != "turn-9" {
 		t.Fatalf("retry not forwarded: %+v", stub)
+	}
+
+	// cancel forwards the abandonment (reason from text) and reports the card.
+	stub.returnedCard = Card{ID: card.ID, Status: StatusTodo}
+	res = mustExec(t, runner, map[string]interface{}{"action": "cancel", "card_id": card.ID, "execution_id": "ex-1", "text": "provider 502"})
+	if stub.lastAbandonCard != card.ID || stub.lastAbandonExec != "ex-1" || stub.lastAbandonReason != "provider 502" {
+		t.Fatalf("cancel not forwarded: %+v", stub)
+	}
+	if res["status"] != StatusTodo || res["execution_id"] != "ex-1" {
+		t.Fatalf("unexpected cancel result %v", res)
 	}
 }
 

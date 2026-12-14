@@ -343,6 +343,24 @@ func (p *Plugin) handleCancelExecution(w http.ResponseWriter, r *http.Request) (
 	return map[string]any{"execution": run}, nil
 }
 
+func (p *Plugin) handleAbandonExecution(w http.ResponseWriter, r *http.Request) (any, error) {
+	exec, err := p.requireObservedExecutor()
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		return nil, err
+	}
+	card, err := exec.Abandon(r.Context(), pathID(r), pathExecutionID(r), body.Reason)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"card": card, "execution_id": pathExecutionID(r), "status": card.Status}, nil
+}
+
 func (p *Plugin) handleReconcile(w http.ResponseWriter, r *http.Request) (any, error) {
 	exec, err := p.requireObservedExecutor()
 	if err != nil {

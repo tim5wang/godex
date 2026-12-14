@@ -920,3 +920,100 @@ func TestCreateCardExternalRequestIDScopeAndOptOut(t *testing.T) {
 		t.Fatalf("creates without an external request id must not dedupe: %q vs %q", cardA.ID, cardB.ID)
 	}
 }
+
+// A card stuck in_progress after its execution failed must have an exit that
+// does NOT require a hand-made continuation card: AbandonExecution closes the
+// attempt, clears the holder and returns the card to todo.
+func TestAbandonExecutionReleasesStuckCard(t *testing.T) {
+	l := openTestLedger(t)
+	project := seedProject(t, l)
+	card, _ := l.CreateCard(CreateCardInput{ProjectID: project.ID, Title: "stuck", StartStatus: StatusTodo})
+	card, err := l.StartExecution(card.ID, "ex-1", "session-1", "taskboard", &HostRef{SessionID: "session-1", TurnID: "turn-1"})
+	if err != nil {
+		t.Fatalf("start execution: %v", err)
+	}
+	if card.Status != StatusInProgress || card.Holder != "session-1" {
+		t.Fatalf("expected in_progress held by the session, got %+v", card)
+	}
+
+	abandoned, err := l.AbandonExecution(card.ID, "ex-1", "provider died")
+	if err != nil {
+		t.Fatalf("abandon: %v", err)
+	}
+	if abandoned.Status != StatusTodo || abandoned.Holder != "" {
+		t.Fatalf("abandon must release the card back to todo, got %+v", abandoned)
+	}
+	ex := abandoned.Executions[0]
+	if ex.Status != ExecutionCancelled || ex.ErrorType != ErrTypeAbandoned || ex.Summary != "provider died" {
+		t.Fatalf("unexpected abandoned execution: %+v", ex)
+	}
+	// The card is immediately reusable: a fresh attempt can be started.
+	next, err := l.StartExecution(abandoned.ID, "ex-2", "session-1", "taskboard", &HostRef{SessionID: "session-1", TurnID: "turn-2"})
+	if err != nil {
+		t.Fatalf("start a fresh attempt after abandon: %v", err)
+	}
+	if next.Status != StatusInProgress || next.Executions[len(next.Executions)-1].RetryOf != "ex-1" {
+		t.Fatalf("expected a linked fresh attempt, got %+v", next)
+	}
+}
+
+// Abandoning is idempotent (a retried tool call must not conflict) and refuses
+// work that already delivered: that card belongs in review, not back in todo.
+func TestAbandonExecutionRefusesDeliveredWork(t *testing.T) {
+	l := openTestLedger(t)
+	project := seedProject(t, l)
+	card, _ := l.CreateCard(CreateCardInput{ProjectID: project.ID, Title: "delivered", StartStatus: StatusTodo})
+	card, err := l.StartExecution(card.ID, "ex-1", "session-1", "taskboard", &HostRef{SessionID: "session-1", TurnID: "turn-1"})
+	if err != nil {
+		t.Fatalf("start execution: %v", err)
+	}
+	if abandoned, err := l.AbandonExecution(card.ID, "ex-1", "first"); err != nil || abandoned.Status != StatusTodo {
+		t.Fatalf("first abandon: %+v, %v", abandoned, err)
+	}
+	current, err := l.GetCard(card.ID)
+	if err != nil {
+		t.Fatalf("get card: %v", err)
+	}
+	if replay, err := l.AbandonExecution(card.ID, "ex-1", "second"); err != nil || replay.Version != current.Version {
+		t.Fatalf("replayed abandon must be a no-op, got v%d want v%d (%v)", replay.Version, current.Version, err)
+	}
+
+	delivered, _ := l.CreateCard(CreateCardInput{ProjectID: project.ID, Title: "delivered work", StartStatus: StatusTodo})
+	delivered, _ = l.StartExecution(delivered.ID, "ex-d", "session-d", "taskboard", &HostRef{SessionID: "session-d", TurnID: "turn-d"})
+	if err := l.LinkExecutionDelivery(delivered.ID, "session-d", "turn-d", "delivery-1"); err != nil {
+		t.Fatalf("link delivery: %v", err)
+	}
+	if _, err := l.AbandonExecution(delivered.ID, "ex-d", "too late"); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("expected delivered execution to be refused, got %v", err)
+	}
+}
+
+// The move half of the exit: in_progress -> todo is allowed once no execution is
+// running, and refused while one still is, so a live worker is never recycled.
+func TestMoveCardInProgressToTodoRequiresNoRunningExecution(t *testing.T) {
+	l := openTestLedger(t)
+	project := seedProject(t, l)
+	card, _ := l.CreateCard(CreateCardInput{ProjectID: project.ID, Title: "recycle", StartStatus: StatusTodo})
+	card, err := l.StartExecution(card.ID, "ex-1", "session-1", "taskboard", &HostRef{SessionID: "session-1", TurnID: "turn-1"})
+	if err != nil {
+		t.Fatalf("start execution: %v", err)
+	}
+
+	// A running execution owns the card: refusing is the fence against recycling
+	// a genuinely live worker.
+	if _, err := l.MoveCard(card.ID, card.Version, StatusTodo, humanActor); !errors.Is(err, ErrRunningExecution) {
+		t.Fatalf("expected move to refuse a running execution, got %v", err)
+	}
+
+	if _, err := l.FinishExecution(card.ID, "ex-1", ExecutionFailed, "provider 502"); err != nil {
+		t.Fatalf("finish execution: %v", err)
+	}
+	current, _ := l.GetCard(card.ID)
+	moved, err := l.MoveCard(current.ID, current.Version, StatusTodo, "pjm")
+	if err != nil {
+		t.Fatalf("move in_progress -> todo after the run ended: %v", err)
+	}
+	if moved.Status != StatusTodo || moved.Holder != "" {
+		t.Fatalf("expected todo with no holder, got %+v", moved)
+	}
+}

@@ -56,6 +56,10 @@ const (
 	ErrTypeInterrupted = "interrupted"
 	ErrTypeDispatch    = "dispatch_not_accepted"
 	ErrTypeUnknown     = "unknown"
+	// ErrTypeAbandoned marks an attempt a caller ended because it could no longer
+	// make progress (its provider died, its runtime is gone). It is kept apart
+	// from ErrTypeCancelled so the board still shows WHY the attempt stopped.
+	ErrTypeAbandoned = "abandoned"
 )
 
 // Project is one board's workspace boundary: only sessions whose workspace

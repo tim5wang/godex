@@ -240,6 +240,16 @@ func observeTaskboardExecution(ctx context.Context, executor Executor, args task
 			return tools.ToolResult{}, err
 		}
 		return tools.ToolResult{Structured: map[string]any{"turn_id": turnID, "message": "retry submitted"}}, nil
+	case actionCancel:
+		id, executionID, err := taskboardExecutionTarget(args)
+		if err != nil {
+			return tools.ToolResult{}, err
+		}
+		card, err := exec.Abandon(ctx, id, executionID, args.Text)
+		if err != nil {
+			return tools.ToolResult{}, err
+		}
+		return tools.ToolResult{Structured: map[string]any{"card": compact(card), "version": card.Version, "execution_id": executionID, "status": card.Status, "message": "execution abandoned"}}, nil
 	default:
 		return tools.ToolResult{}, fmt.Errorf("taskboard: unknown execution action %q", args.Action)
 	}

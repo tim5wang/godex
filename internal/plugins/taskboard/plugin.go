@@ -45,6 +45,11 @@ type ObservedExecutor interface {
 	Recover(ctx context.Context, cardID, executionID, text string) (string, error)
 	// Retry replays the last retryable turn of the execution session.
 	Retry(ctx context.Context, cardID, executionID string) (string, error)
+	// Abandon closes an execution that can no longer make progress after
+	// confirming its turn is not active, releases the holder and returns the card
+	// to todo. It is the exit for a card stuck in_progress after a provider or
+	// runtime failure, without replacing it with a hand-made continuation card.
+	Abandon(ctx context.Context, cardID, executionID, reason string) (Card, error)
 }
 
 // Plugin is the taskboard NativePlugin: it contributes the taskboard_*
@@ -138,6 +143,7 @@ func (p *Plugin) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /v1/taskboard/cards/{id}/executions/{executionID}/recover", json(p.handleRecoverExecution))
 	mux.Handle("POST /v1/taskboard/cards/{id}/executions/{executionID}/retry", json(p.handleRetryExecution))
 	mux.Handle("POST /v1/taskboard/cards/{id}/executions/{executionID}/cancel", json(p.handleCancelExecution))
+	mux.Handle("POST /v1/taskboard/cards/{id}/executions/{executionID}/abandon", json(p.handleAbandonExecution))
 	mux.Handle("POST /v1/taskboard/reconcile", json(p.handleReconcile))
 	mux.Handle("GET /v1/taskboard/status", json(p.handleStatus))
 }

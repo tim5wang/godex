@@ -88,6 +88,7 @@ const (
 	actionReconcile     = "reconcile"
 	actionRecover       = "recover"
 	actionRetry         = "retry"
+	actionCancel        = "cancel"
 	actionReportTouched = "report_touched"
 	actionMergePrecheck = "merge_precheck"
 	actionStatus        = "status"
@@ -122,29 +123,29 @@ func NewScopedTaskboardTool(ledger toolLedger, executor Executor, scope *CardSco
 }
 
 func newTaskboardTool(ledger toolLedger, executor Executor, scope *CardScope) tools.Tool {
-	return tools.NewTypedTool(tools.NewToolSpec("taskboard", "Cross-session project task board. Actions: list (query board), get (read one card in full — read comments before acting), create, update, move (backlog→todo→in_progress→in_review; done is human-only), comment_add, delete (soft; refused while an execution is running), checklist (add / check with evidence / uncheck), dispatch (start or reuse the card's execution session).", map[string]any{
+	return tools.NewTypedTool(tools.NewToolSpec("taskboard", "Cross-session project task board. Actions: list (query board), get (read one card in full — read comments before acting), create, update, move (backlog→todo→in_progress→in_review, plus in_progress→todo to release an attempt that cannot finish; done is human-only), comment_add, delete (soft; refused while an execution is running), checklist (add / check with evidence / uncheck), dispatch (start or reuse the card's execution session), cancel (abandon one execution whose turn is no longer active and release the card back to todo).", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type":        "string",
-				"description": "list|get|create|update|move|comment_add|delete|checklist|dispatch|observe|reconcile|recover|retry|report_touched|merge_precheck|status",
-				"enum":        []string{actionList, actionGet, actionCreate, actionUpdate, actionMove, actionCommentAdd, actionDelete, actionChecklist, actionDispatch, actionObserve, actionReconcile, actionRecover, actionRetry, actionReportTouched, actionMergePrecheck, actionStatus},
+				"description": "list|get|create|update|move|comment_add|delete|checklist|dispatch|observe|reconcile|recover|retry|cancel|report_touched|merge_precheck|status",
+				"enum":        []string{actionList, actionGet, actionCreate, actionUpdate, actionMove, actionCommentAdd, actionDelete, actionChecklist, actionDispatch, actionObserve, actionReconcile, actionRecover, actionRetry, actionCancel, actionReportTouched, actionMergePrecheck, actionStatus},
 			},
-			"card_id":        map[string]string{"type": "string", "description": "Card id (get/update/move/comment_add/delete/checklist/dispatch/observe/reconcile/recover/retry)"},
-			"version":        map[string]any{"type": "integer", "description": "Optimistic-concurrency version: pass the CURRENT version returned by create/get (not the next one). On conflict the tool auto-re-reads and retries once."},
-			"project_id":     map[string]string{"type": "string", "description": "Project filter (list) or target project (create; defaults to the built-in project)"},
-			"status":         map[string]string{"type": "string", "description": "Status filter (list): backlog|todo|in_progress|in_review|done"},
-			"urgency":        map[string]string{"type": "string", "description": "Urgency (list filter / create): urgent|normal|low"},
-			"title":          map[string]string{"type": "string", "description": "Card title (create / update)"},
-			"description":    map[string]string{"type": "string", "description": "Card description (create / update)"},
-			"prompt":         map[string]string{"type": "string", "description": "Execution prompt for the isolated session that will run this task (create / update)"},
-			"template_id":    map[string]string{"type": "string", "description": "Agent template id for the execution session (create / update / dispatch; dispatch persists the choice on the card before opening the session; empty = card/default)"},
-			"blocked":        map[string]any{"type": "boolean", "description": "Blocked flag (update)"},
-			"to":             map[string]string{"type": "string", "description": "Target status (move): todo|in_progress|in_review"},
-			"text":           map[string]string{"type": "string", "description": "Comment text (comment_add), single checklist item (checklist add), recovery message (recover), or batch via checklist array"},
-			"check_action":   map[string]string{"type": "string", "description": "checklist sub-action: add|check|uncheck"},
-			"index":          map[string]any{"type": "integer", "description": "Checklist item index (checklist check/uncheck). For several items use checks instead of calling repeatedly."},
-			"evidence":       map[string]string{"type": "string", "description": "Proof note attached when checking a checklist item"},
+			"card_id":      map[string]string{"type": "string", "description": "Card id (get/update/move/comment_add/delete/checklist/dispatch/observe/reconcile/recover/retry/cancel)"},
+			"version":      map[string]any{"type": "integer", "description": "Optimistic-concurrency version: pass the CURRENT version returned by create/get (not the next one). On conflict the tool auto-re-reads and retries once."},
+			"project_id":   map[string]string{"type": "string", "description": "Project filter (list) or target project (create; defaults to the built-in project)"},
+			"status":       map[string]string{"type": "string", "description": "Status filter (list): backlog|todo|in_progress|in_review|done"},
+			"urgency":      map[string]string{"type": "string", "description": "Urgency (list filter / create): urgent|normal|low"},
+			"title":        map[string]string{"type": "string", "description": "Card title (create / update)"},
+			"description":  map[string]string{"type": "string", "description": "Card description (create / update)"},
+			"prompt":       map[string]string{"type": "string", "description": "Execution prompt for the isolated session that will run this task (create / update)"},
+			"template_id":  map[string]string{"type": "string", "description": "Agent template id for the execution session (create / update / dispatch; dispatch persists the choice on the card before opening the session; empty = card/default)"},
+			"blocked":      map[string]any{"type": "boolean", "description": "Blocked flag (update)"},
+			"to":           map[string]string{"type": "string", "description": "Target status (move): todo|in_progress|in_review"},
+			"text":         map[string]string{"type": "string", "description": "Comment text (comment_add), single checklist item (checklist add), recovery message (recover), or batch via checklist array"},
+			"check_action": map[string]string{"type": "string", "description": "checklist sub-action: add|check|uncheck"},
+			"index":        map[string]any{"type": "integer", "description": "Checklist item index (checklist check/uncheck). For several items use checks instead of calling repeatedly."},
+			"evidence":     map[string]string{"type": "string", "description": "Proof note attached when checking a checklist item"},
 			"checks": map[string]any{"type": "array", "description": "Batch checklist check/uncheck in ONE call: [{index, evidence}] or [{index, uncheck: true}]. Prefer this over repeated single-index calls — each separate call costs a full model roundtrip.", "items": map[string]any{"type": "object", "properties": map[string]any{
 				"index":    map[string]any{"type": "integer", "description": "Checklist item index"},
 				"evidence": map[string]string{"type": "string", "description": "Proof note for this item"},
@@ -182,24 +183,24 @@ func WithWorkerTurn(ctx context.Context, guard workerTurnGuard) context.Context 
 // taskboardArgs carries the union of parameters across actions; only the
 // fields relevant to the requested action are read.
 type taskboardArgs struct {
-	Action        string    `json:"action"`
-	CardID        string    `json:"card_id"`
-	ExecutionID   string    `json:"execution_id"`
-	Version       *int      `json:"version"`
-	ProjectID     string    `json:"project_id"`
-	Status        string    `json:"status"`
-	Urgency       string    `json:"urgency"`
-	Title         *string   `json:"title"`
-	Description   *string   `json:"description"`
-	Prompt        *string   `json:"prompt"`
-	Blocked       *bool     `json:"blocked"`
-	TemplateID    string    `json:"template_id"`
-	WorkDir       string    `json:"work_dir"`
-	To            string    `json:"to"`
-	Text          string    `json:"text"`
-	CheckAction   string    `json:"check_action"`
-	Index         *int      `json:"index"`
-	Evidence      string    `json:"evidence"`
+	Action      string  `json:"action"`
+	CardID      string  `json:"card_id"`
+	ExecutionID string  `json:"execution_id"`
+	Version     *int    `json:"version"`
+	ProjectID   string  `json:"project_id"`
+	Status      string  `json:"status"`
+	Urgency     string  `json:"urgency"`
+	Title       *string `json:"title"`
+	Description *string `json:"description"`
+	Prompt      *string `json:"prompt"`
+	Blocked     *bool   `json:"blocked"`
+	TemplateID  string  `json:"template_id"`
+	WorkDir     string  `json:"work_dir"`
+	To          string  `json:"to"`
+	Text        string  `json:"text"`
+	CheckAction string  `json:"check_action"`
+	Index       *int    `json:"index"`
+	Evidence    string  `json:"evidence"`
 	// Checks batches several check/uncheck operations into one roundtrip. A
 	// worker ticks each acceptance item as it finishes the matching work, which
 	// cost one model roundtrip per item: 76% of the 418 recorded check calls sat
@@ -275,7 +276,7 @@ func dispatchTaskboard(ctx context.Context, ledger toolLedger, executor Executor
 	switch action {
 	case actionGet, actionUpdate, actionMove, actionCommentAdd, actionDelete,
 		actionChecklist, actionDispatch, actionObserve, actionRecover, actionRetry,
-		actionReportTouched, actionMergePrecheck:
+		actionCancel, actionReportTouched, actionMergePrecheck:
 		if err := guardCard(guard, allows, action, args.CardID); err != nil {
 			return tools.ToolResult{}, err
 		}
@@ -299,7 +300,7 @@ func dispatchTaskboard(ctx context.Context, ledger toolLedger, executor Executor
 		return updateTaskboardChecklist(ledger, args)
 	case actionDispatch:
 		return dispatchTaskboardCard(ctx, ledger, executor, args)
-	case actionObserve, actionReconcile, actionRecover, actionRetry:
+	case actionObserve, actionReconcile, actionRecover, actionRetry, actionCancel:
 		return observeTaskboardExecution(ctx, executor, args)
 	case actionReportTouched:
 		return reportTaskboardTouchedPaths(ledger, actor, args)

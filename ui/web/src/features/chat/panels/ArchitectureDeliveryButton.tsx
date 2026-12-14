@@ -9,6 +9,7 @@ import { useNodeContextStore } from "../../../store/nodeContext";
 import { UiCardView } from "../../../components/UiCardView";
 import { BlueprintCanvas } from "../../workdesktop/BlueprintCanvas";
 import { buildBlueprint } from "../../workdesktop/blueprintModel";
+import { draftStatusMessageKey } from "../../workdesktop/blueprintDraftStatus";
 
 export function ArchitectureDeliveryButton({ token, delivery }: { token: string | null; delivery: DeliveryRef }) {
   const { t } = useI18n();
@@ -65,7 +66,7 @@ function ArchitectureDeliveryModal({ token, delivery, onClose }: {
           <Descriptions size="small" column={1} items={[
             { key: "revision", label: t("chat.capabilities.draftBaseRevision"), children: preview.base_revision },
             { key: "expires", label: t("chat.capabilities.draftExpires"), children: formatTimelineTime(preview.expires_at) },
-            { key: "status", label: t("chat.capabilities.draftStatus"), children: t(`chat.capabilities.draftStatuses.${status}`) },
+            { key: "status", label: t("chat.capabilities.draftStatus"), children: t(draftStatusMessageKey(status)) },
           ]} />
           {/* The draft as it would be drawn: an owner ruling on a flowchart should see the
               flowchart, not only the list of rows it is made of. `wd-bp` scopes the palette. */}

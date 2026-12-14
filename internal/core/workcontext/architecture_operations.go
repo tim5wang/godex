@@ -15,7 +15,21 @@ import (
 var ErrArchitectureDenied = errors.New("work context: architecture operation denied")
 var ErrArchitectureRevisionRequired = errors.New("work context: if_revision is required for architecture replacement")
 
-const architecturePreviewTTL = 30 * time.Minute
+// architecturePreviewTTL bounds how long a saved draft may be published.
+//
+// Extended from 30 minutes to 8 hours (one working day) because 30 minutes expired a
+// draft while its author was away from the screen, and the resulting failure LOOKED
+// like a version conflict — the report that started this was exactly that.
+//
+// Extending it is safe, and that is why it was chosen over adding a reminder
+// scheduler: the TTL is NOT the correctness guard. `applyArchitectureChange` re-checks
+// `current.Revision != revision` and refuses with a conflict, so a draft that outlives
+// its TTL can never overwrite a newer blueprint. The TTL only bounds how long an
+// un-actioned proposal sits around to be published; the CAS bound is what protects the
+// document. A proactive reminder would need a scheduler plus a notification channel for
+// a deadline that no longer needs one, so the UI instead shows the remaining time and
+// warns when the window is nearly closed (workDesktop.blueprintDraftExpiresIn).
+const architecturePreviewTTL = 8 * time.Hour
 
 type ArchitectureCommand struct {
 	Action         identity.Action `json:"-"`

@@ -67,15 +67,33 @@ func (s *Store) ArchitectureDeliveries(ctx context.Context, principal identity.P
 	return out, rows.Err()
 }
 
-// draftStatus reports a draft that can no longer be published as "stale": the blueprint moved
-// on since it was drawn, or its review window closed. Offering "publish" on such a draft only
-// leads to a conflict, so the owner is told up front and given a way to discard it.
+// Draft statuses. A draft that can no longer be published is one of TWO states, and
+// conflating them sent an operator down the wrong path: `stale` means the blueprint
+// moved on (a revision conflict — publishing would overwrite someone else's work),
+// `expired` means only its review window closed (nothing changed, nothing conflicts).
+// The fix differs — redraw vs. ask again — so the states stay distinct.
+const (
+	draftStatusDraft   = "draft"
+	draftStatusStale   = "stale"
+	draftStatusExpired = "expired"
+)
+
+// draftStatus reports whether a saved draft can still be published.
+//
+// "stale" is reserved for a version conflict: the blueprint has a newer revision than
+// the one this draft was drawn on. "expired" is a closed review window with the
+// revision untouched. Reporting an expiry as "stale" told an operator the draft was
+// "based on an older blueprint" when the blueprint's revision had never moved.
 func draftStatus(status string, base, current int, expires string, now time.Time) string {
-	if status != "draft" {
+	if status != draftStatusDraft {
 		return status
 	}
-	if deadline, err := time.Parse(time.RFC3339Nano, expires); base != current || err != nil || !now.Before(deadline) {
-		return "stale"
+	if base != current {
+		return draftStatusStale
+	}
+	deadline, err := time.Parse(time.RFC3339Nano, expires)
+	if err != nil || !now.Before(deadline) {
+		return draftStatusExpired
 	}
 	return status
 }

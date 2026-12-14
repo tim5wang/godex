@@ -228,7 +228,7 @@ export interface WorkArchitecturePreview {
   preview_id: string;
   base_revision: number;
   expires_at: string;
-  preview_status?: "draft" | "committed" | "withdrawn" | "stale";
+  preview_status?: "draft" | "committed" | "withdrawn" | "stale" | "expired";
   delivery?: ArchitectureDeliveryCard;
 }
 
@@ -237,8 +237,12 @@ export interface ArchitectureDeliveryCard {
   component: string;
   summary: string;
   evidence: { kind: string; resource_id: string; id: string };
-  /** `stale`: a draft that can no longer be published (the blueprint moved on, or it expired). */
-  status: "draft" | "committed" | "withdrawn" | "stale";
+  /**
+   * `stale`: the blueprint moved on (a revision conflict) — publishing would overwrite it.
+   * `expired`: the review window closed and nothing changed. Kept apart on purpose: they
+   * need different next steps, and reporting an expiry as a conflict misdirects the owner.
+   */
+  status: "draft" | "committed" | "withdrawn" | "stale" | "expired";
   revision: number;
   expires_at: string;
 }

@@ -155,6 +155,20 @@ type forwardSession struct {
 }
 
 func (s *forwardSession) run(ctx context.Context) {
+	// A static RFB screen may have one outstanding incremental update for
+	// minutes. WebSocket ping/pong proves the bridge is still connected.
+	pong := s.conn.PingHandler()
+	s.conn.SetPingHandler(func(data string) error {
+		_ = s.conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		return pong(data)
+	})
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, stream := range s.streams {
+			_ = stream.Close()
+		}
+	}()
 	for {
 		_ = s.conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 		_, data, err := s.conn.ReadMessage()
@@ -326,6 +340,9 @@ func DialForwardStatus(ctx context.Context, wsURL, token string) (*ForwardClient
 		conn:    conn,
 		streams: make(map[string]chan Frame),
 	}
+	client.conn.SetPongHandler(func(string) error {
+		return client.conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	})
 	go client.readLoop()
 	return client, nil, nil
 }
@@ -368,6 +385,23 @@ func (c *ForwardClient) release(connID string) {
 }
 
 func (c *ForwardClient) readLoop() {
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if err := c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
+					_ = c.conn.Close()
+					return
+				}
+			}
+		}
+	}()
 	for {
 		_ = c.conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 		_, data, err := c.conn.ReadMessage()

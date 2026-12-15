@@ -45,6 +45,9 @@ const DesktopVNCDefaultTarget = "127.0.0.1:5900"
 // come from the node and be forwarded like any other node-scoped read.
 const DesktopVNCStatusPath = "/desktop/vnc/status"
 
+// DesktopVNCStartPath starts a temporary node-local X11 session after consent.
+const DesktopVNCStartPath = "/desktop/vnc/start"
+
 // DesktopCredentialsPath is the node-local route that releases the RFB
 // credential to an already-authorized caller. Kept on the node on purpose: the
 // center forwards bytes and never has to hold the secret.
@@ -161,9 +164,7 @@ type DesktopVNCHandler struct {
 	Target string
 	// TicketTTL bounds how long a created session may be redeemed by the WS.
 	TicketTTL time.Duration
-	// IdleTimeout closes a session whose client stopped sending anything. RFB is
-	// client-driven (a viewer sends update requests), so a silent viewer means a
-	// dead tab rather than an idle-but-healthy session.
+	// IdleTimeout counts WebSocket pongs as activity on a static desktop.
 	IdleTimeout time.Duration
 
 	mu      sync.Mutex
@@ -531,6 +532,12 @@ func (h *DesktopVNCHandler) bridge(conn *websocket.Conn, stream io.ReadWriteClos
 		return conn.WriteMessage(websocket.BinaryMessage, payload)
 	}
 
+	if timeout := h.idleTimeout(); timeout > 0 {
+		conn.SetPongHandler(func(string) error {
+			return conn.SetReadDeadline(time.Now().Add(timeout))
+		})
+	}
+
 	// Ping keeps intermediaries (and WebView idle timers) from dropping a view
 	// that legitimately has no frame to send while the screen is static.
 	go func() {
@@ -551,8 +558,6 @@ func (h *DesktopVNCHandler) bridge(conn *websocket.Conn, stream io.ReadWriteClos
 
 	go func() {
 		for {
-			// A viewer that stops sending its update requests is gone (RFB is
-			// client-driven), so a read timeout is the honest idle detector.
 			if h.idleTimeout() > 0 {
 				_ = conn.SetReadDeadline(time.Now().Add(h.idleTimeout()))
 			}
@@ -799,7 +804,7 @@ func ScreenSharingHint(goos string) string {
 	case "darwin":
 		return "Screen Sharing is off on the target machine: enable System Settings → General → Sharing → Screen Sharing, then retry"
 	case "linux":
-		return "No VNC server is listening on the target machine, and most Linux desktops do not install one: install and start one (x11vnc -localhost -forever, or krfb / wl0vncserver on Wayland), set a password there, then retry"
+		return "Run Godex inside the target X11 session to install or start x11vnc. On Wayland, enable a compatible VNC server such as krfb and set a password."
 	case "windows":
 		return "No VNC server is listening on the target machine, and Windows does not ship one: install TightVNC or UltraVNC, run it as a service, set a password, then retry"
 	default:

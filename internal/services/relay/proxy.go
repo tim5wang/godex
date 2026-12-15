@@ -461,6 +461,11 @@ func (p *ProxyHandler) serveAuthorized(w http.ResponseWriter, r *http.Request, n
 	timeout := p.Timeout
 	if timeout <= 0 && !isSSEStream(r) {
 		timeout = defaultForwardTimeout
+		// Allow for desktop authorization and a package download (up to
+		// two minutes) before the helper reports its listening port.
+		if r.Method == http.MethodPost && path == DesktopVNCStartPath {
+			timeout = 135 * time.Second
+		}
 	}
 	ctx := r.Context()
 	var cancel context.CancelFunc

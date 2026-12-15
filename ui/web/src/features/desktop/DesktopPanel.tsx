@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Button, Space, Spin, Tag, Typography } from "antd";
-import { ReloadOutlined, StopOutlined, DesktopOutlined } from "@ant-design/icons";
+import { Alert, Button, Popconfirm, Space, Spin, Tag, Typography } from "antd";
+import { FullscreenExitOutlined, FullscreenOutlined, ReloadOutlined, StopOutlined, DesktopOutlined } from "@ant-design/icons";
 import type RFBType from "@novnc/novnc";
 import { useI18n } from "../../i18n";
+import { getConfigView, updateConfig } from "../../lib/api";
 import { useNodeContextStore } from "../../store/nodeContext";
 import {
   type DesktopVNCSession,
@@ -11,11 +12,11 @@ import {
   desktopVNCWebSocketURL,
   fetchDesktopVNCCredentials,
   probeDesktopVNCStatus,
+  startDesktopVNC,
 } from "./apiDesktopVNC";
 import {
   type DesktopViewNotice,
   type DesktopViewPhase,
-  missesCredential,
   notListeningActionKey,
   noticeForProbeError,
   noticeForRFBEvent,
@@ -25,32 +26,8 @@ import {
 } from "./desktopViewState";
 import "./desktopView.css";
 
-/**
- * Remote-screen dock panel (方案 C, M2): read-only viewing of a node's screen.
- *
- * Shape of the connection, and why:
- *
- *   probe (node proxy) → ticket (center) → media WebSocket (center) → RFB
- *
- * The center terminates the socket — the relay forward path has no Hijack, so a WS
- * upgrade cannot be proxied through /control/nodes/{id}/proxy. Only the two NODE-scoped
- * calls go through the proxy, which is why they are separate functions in
- * apiDesktopVNC and why /desktop/vnc is center-local in apiClient.
- *
- * READ-ONLY is enforced three ways, because noVNC would otherwise send input:
- *   1. `viewOnly: true` in the RFB options — drops pointer/wheel/keyboard events
- *      before they are encoded (rfb.js `_sendMouse`/`_sendWheel`/`sendKey` all return
- *      early when `_viewOnly` is set).
- *   2. `installInputBlocker` below — a capture-phase listener on the canvas that
- *      stops pointer/key events even if a later noVNC version lost that early return.
- *      This panel must never become a remote-control surface by accident.
- *   3. No password input, no "send ctrl-alt-del", no clipboard sync: the panel's
- *      only upstream bytes are RFB's own framing handshake and update requests.
- *
- * noVNC itself is loaded with `await import("@novnc/novnc")` (same pattern as
- * DiagramBlock's plantuml-encoder) so its ~180 KB never enters the main bundle — the
- * chunk is fetched only when a user actually opens this tab AND presses Start.
- */
+// Keep the same noVNC host mounted when switching between dock and window.
+// The center terminates the WebSocket, while probes and credentials use the node proxy.
 export interface DesktopPanelProps {
   token?: string | null;
 }
@@ -58,6 +35,7 @@ export interface DesktopPanelProps {
 const PHASE_MESSAGE_KEY: Record<DesktopViewPhase, string> = {
   idle: "desktopView.idleHint",
   checking: "desktopView.checking",
+  preparing: "desktopView.preparing",
   connecting: "desktopView.connecting",
   live: "desktopView.live",
   ended: "desktopView.ended",
@@ -69,18 +47,33 @@ export function DesktopPanel({ token }: DesktopPanelProps) {
   const nodeID = useNodeContextStore((state) => state.nodeID);
   const nodeName = useNodeContextStore((state) => state.nodeName);
 
+  const [controlling, setControlling] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [phase, setPhase] = useState<DesktopViewPhase>("idle");
   const [notice, setNotice] = useState<DesktopViewNotice | null>(null);
   const [status, setStatus] = useState<DesktopVNCStatus | null>(null);
-  const [credentialWarning, setCredentialWarning] = useState(false);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const rfbRef = useRef<RFBType | null>(null);
   // Guard against a stale session's handlers writing state after a newer attempt
   // started (the user pressing Retry while the old socket is still dying).
   const attemptRef = useRef(0);
+  const setupRef = useRef<AbortController | null>(null);
+
+  const setControl = useCallback((enabled: boolean) => {
+    const rfb = rfbRef.current;
+    if (!rfb) return;
+    rfb.viewOnly = !enabled;
+    rfb.focusOnClick = enabled;
+    if (enabled) rfb.focus({ preventScroll: true });
+    else rfb.blur();
+    setControlling(enabled);
+  }, []);
 
   const teardown = useCallback(() => {
+    setupRef.current?.abort();
+    setupRef.current = null;
+    setControlling(false);
     const rfb = rfbRef.current;
     rfbRef.current = null;
     if (rfb) {
@@ -98,7 +91,21 @@ export function DesktopPanel({ token }: DesktopPanelProps) {
 
   // Unmount must close the socket: leaving it open would keep a relay TCP stream to
   // the node's 5900 alive after the user closed the dock (and the audit row "open").
-  useEffect(() => () => teardown(), [teardown]);
+  useEffect(() => () => {
+    attemptRef.current += 1;
+    teardown();
+  }, [teardown]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      setExpanded(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [expanded]);
 
   // Switching node invalidates everything on screen: the current stream belongs to
   // the previous machine, and continuing to show it would mislabel one node's screen
@@ -108,25 +115,41 @@ export function DesktopPanel({ token }: DesktopPanelProps) {
     teardown();
     setPhase("idle");
     setNotice(null);
+    setExpanded(false);
     setStatus(null);
-    setCredentialWarning(false);
-  }, [nodeID, teardown]);
+  }, [nodeID, token, teardown]);
 
-  const connect = useCallback(async () => {
+  const connect = useCallback(async (action?: "allow" | "start" | "install") => {
     const attempt = (attemptRef.current += 1);
     teardown();
     setNotice(null);
     setPhase("checking");
     setStatus(null);
-    setCredentialWarning(false);
 
-    const isCurrent = () => attemptRef.current === attempt;
+    const isCurrent = () => attemptRef.current === attempt && useNodeContextStore.getState().nodeID === nodeID;
 
-    // 1. Ask the node whether its own Screen Sharing is listening. Without this the
+    // Ask the node whether its own Screen Sharing is listening. Without this the
     //    failure mode a user actually hits (Screen Sharing off) would arrive as an
     //    unexplained socket close.
     let probe: DesktopVNCStatus;
     try {
+      if (action === "allow") {
+        // Use the normal config write route so its authorization and live reload apply.
+        const config = await getConfigView(token ?? null);
+        if (!isCurrent()) return;
+        const key = "control.forward_allow";
+        const rules = config.stored_values[key] ?? [];
+        const source = config.fields[key]?.source;
+        if (!Array.isArray(rules) || source === "env" || source === "dotenv") {
+          setNotice({ kind: "forward-denied", target: "127.0.0.1:5900", detail: t("desktopView.allowFailed") });
+          setPhase("failed");
+          return;
+        }
+        await updateConfig(token ?? null, {
+          values: { [key]: Array.from(new Set([...rules, "127.0.0.1:5900"])) },
+        });
+        if (!isCurrent()) return;
+      }
       probe = await probeDesktopVNCStatus(token ?? null);
     } catch (err) {
       if (!isCurrent()) return;
@@ -136,21 +159,32 @@ export function DesktopPanel({ token }: DesktopPanelProps) {
     }
     if (!isCurrent()) return;
     setStatus(probe);
-    setCredentialWarning(missesCredential(probe));
 
     const blocked = screenSharingNotice(probe);
-    if (blocked) {
-      setNotice(blocked);
-      setPhase("failed");
-      return;
-    }
-
-    // 2. Release the node's RFB password when it has one. There is no password input:
-    //    the credential belongs to the node (GODEX_DESKTOP_VNC_PASSWORD). If the node
-    //    has none we still try — an RFB server using security type "None" accepts the
-    //    viewer, and a server that does not will say so via `credentialsrequired`.
     let credentials: { username?: string; password?: string } | undefined;
-    if (probe.configured) {
+    if (blocked) {
+      if (blocked.kind === "not-listening" && probe.setup && action === probe.setup) {
+        try {
+          setPhase("preparing");
+          const setup = new AbortController();
+          setupRef.current = setup;
+          const started = await startDesktopVNC(token ?? null, action === "install", setup.signal);
+          if (!isCurrent()) return;
+          setupRef.current = null;
+          credentials = { password: started.password };
+        } catch (err) {
+          if (!isCurrent()) return;
+          setNotice({ ...blocked, detail: err instanceof Error ? err.message : String(err) });
+          setPhase("failed");
+          return;
+        }
+      } else {
+        if (action === "allow" && blocked.kind === "forward-denied") blocked.detail = t("desktopView.allowFailed");
+        setNotice(blocked);
+        setPhase("failed");
+        return;
+      }
+    } else if (probe.configured) {
       try {
         const released = await fetchDesktopVNCCredentials(token ?? null);
         if (released.configured && released.password) {
@@ -164,7 +198,7 @@ export function DesktopPanel({ token }: DesktopPanelProps) {
       if (!isCurrent()) return;
     }
 
-    // 3. Mint the single-use ticket (the center's signaling half).
+    // Mint the single-use ticket (the center's signaling half).
     let session: DesktopVNCSession;
     try {
       session = await createDesktopVNCSession(token ?? null);
@@ -177,8 +211,7 @@ export function DesktopPanel({ token }: DesktopPanelProps) {
     if (!isCurrent()) return;
     setPhase("connecting");
 
-    // 4. Lazy-load the viewer. This is the only place the heavy module is imported, so
-    //    its chunk is fetched per connect attempt and cached by the browser afterwards.
+    // Keep noVNC out of the initial chat bundle.
     let RFB: typeof RFBType;
     try {
       RFB = (await import("@novnc/novnc")).default;
@@ -217,30 +250,39 @@ export function DesktopPanel({ token }: DesktopPanelProps) {
     // remote geometry would alter the machine it is supposed to be watching.
     rfb.resizeSession = false;
 
-    installInputBlocker(host);
+    let connected = false;
 
     rfb.addEventListener("connect", () => {
       if (!isCurrent()) return;
+      connected = true;
       setPhase("live");
     });
     rfb.addEventListener("credentialsrequired", () => {
       if (!isCurrent()) return;
+      attemptRef.current += 1;
       setNotice(noticeForRFBEvent("credentialsrequired"));
       rfb.disconnect();
       setPhase("failed");
     });
     rfb.addEventListener("securityfailure", (event) => {
       if (!isCurrent()) return;
+      attemptRef.current += 1;
       const detail = (event as CustomEvent<{ status?: number; reason?: string }>).detail;
       setNotice(noticeForRFBEvent("securityfailure", detail?.reason ?? sessionSecurityStatus(detail?.status)));
       setPhase("failed");
     });
     rfb.addEventListener("disconnect", (event) => {
       if (!isCurrent()) return;
+      setControlling(false);
       const clean = (event as CustomEvent<{ clean?: boolean }>).detail?.clean;
       // A disconnect we asked for is not news; only report a real drop.
       if (clean) {
         setPhase("ended");
+        return;
+      }
+      if (connected) {
+        setNotice(noticeForRFBEvent("disconnect"));
+        setPhase("failed");
         return;
       }
       // Ask the node why, so "Screen Sharing was turned off mid-session" is told apart
@@ -263,27 +305,60 @@ export function DesktopPanel({ token }: DesktopPanelProps) {
           if (isCurrent()) setPhase("failed");
         });
     });
-  }, [teardown, token]);
+  }, [nodeID, teardown, token, t]);
 
   const stop = useCallback(() => {
     attemptRef.current += 1;
     teardown();
     setPhase("idle");
     setNotice(null);
+    setStatus(null);
   }, [teardown]);
 
-  const busy = phase === "checking" || phase === "connecting";
-  const running = phase === "connecting" || phase === "live";
+  // A reachable TCP port may never send an RFB greeting. Socket keepalives
+  // alone cannot distinguish that case from a healthy static desktop.
+  useEffect(() => {
+    if (phase !== "connecting") return;
+    const timeout = window.setTimeout(() => {
+      attemptRef.current += 1;
+      teardown();
+      setNotice({ kind: "upgrade-failed", detail: t("desktopView.handshakeTimeout") });
+      setPhase("failed");
+    }, 30_000);
+    return () => window.clearTimeout(timeout);
+  }, [phase, t, teardown]);
+
+  const busy = phase === "checking" || phase === "preparing" || phase === "connecting";
+  const running = busy || phase === "live";
+  const setup = notice?.kind === "not-listening" ? status?.setup : undefined;
 
   return (
-    <div className="desktop-view-panel" data-testid="desktop-view-panel">
+    <div className="desktop-view-panel" data-expanded={expanded} data-testid="desktop-view-panel">
       <div className="desktop-view-header">
-        <Space size={6} align="center">
+        <div className="desktop-view-heading">
           <DesktopOutlined />
-          <Typography.Text strong>{t("desktopView.title")}</Typography.Text>
-          <Tag color="blue">{t("desktopView.readOnlyBadge")}</Tag>
-        </Space>
+          <Typography.Text strong ellipsis title={nodeName || nodeID || t("desktopView.localNode")}>
+            {nodeName || nodeID || t("desktopView.localNode")}
+          </Typography.Text>
+          {phase === "live" && (
+            <Tag color="green" data-testid="desktop-view-status" data-phase={phase}>
+              {t("desktopView.live")}
+            </Tag>
+          )}
+        </div>
         <Space size={4}>
+          {phase === "live" && (
+            <Button
+              size="small"
+              type={controlling ? "primary" : "default"}
+              aria-pressed={controlling}
+              title={t(controlling ? "desktopView.controlHint" : "desktopView.readOnlyNote")}
+              onClick={() => setControl(!controlling)}
+              data-testid="desktop-view-control"
+            >
+              {t(controlling ? "desktopView.release" : "desktopView.control")}
+            </Button>
+          )}
           {running ? (
             <Button size="small" icon={<StopOutlined />} onClick={stop} data-testid="desktop-view-stop">
               {t("desktopView.stop")}
@@ -293,77 +368,70 @@ export function DesktopPanel({ token }: DesktopPanelProps) {
               size="small"
               type="primary"
               icon={phase === "failed" ? <ReloadOutlined /> : <DesktopOutlined />}
-              loading={busy}
               onClick={() => void connect()}
               data-testid="desktop-view-start"
             >
               {phase === "failed" ? t("desktopView.retry") : t("desktopView.start")}
             </Button>
           )}
+          <Button
+            size="small"
+            title={t(expanded ? "desktopView.dock" : "desktopView.expand")}
+            aria-label={t(expanded ? "desktopView.dock" : "desktopView.expand")}
+            icon={expanded ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+            onClick={() => {
+              setExpanded(!expanded);
+              if (controlling) rfbRef.current?.focus({ preventScroll: true });
+            }}
+            data-testid="desktop-view-expand"
+          />
         </Space>
       </div>
-      <div className="desktop-view-meta">
-        <Typography.Text type="secondary" className="desktop-view-subtitle">
-          {t("desktopView.subtitle")}
-        </Typography.Text>
-        <div className="desktop-view-targets">
-          <Tag>{t("desktopView.nodeLabel", { node: nodeID ? nodeName || nodeID : t("desktopView.localNode") })}</Tag>
-          {status?.target ? <Tag>{t("desktopView.target", { target: status.target })}</Tag> : null}
-          {/* The connection state lives here, not in the stage placeholder: that
-              overlay is unmounted once `phase === "live"` so it can stop covering the
-              canvas, which would otherwise leave a live view with NO status text at
-              all — indistinguishable from a frozen one.
-
-              ONE tag covers checking/connecting/live on purpose. Two tags (a
-              live-only one plus a phase one) both rendered "Screen connected" once
-              live, so the meta row showed the same status twice. */}
-          {phase === "checking" || phase === "connecting" || phase === "live" ? (
-            <Tag
-              color={phase === "live" ? "green" : "default"}
-              data-testid="desktop-view-status"
-              data-phase={phase}
+      {notice && (
+        <NoticeCard notice={notice} setup={setup}>
+          {notice.kind === "forward-denied" && status?.forward_allowed === false && (
+            <Popconfirm title={t("desktopView.confirmAllow")} onConfirm={() => void connect("allow")}>
+              <Button size="small" data-testid="desktop-view-allow">{t("desktopView.allow")}</Button>
+            </Popconfirm>
+          )}
+          {setup && (
+            <Popconfirm
+              title={t(setup === "install" ? "desktopView.confirmInstall" : "desktopView.confirmStart")}
+              onConfirm={() => void connect(setup)}
             >
-              {t(PHASE_MESSAGE_KEY[phase])}
-            </Tag>
-          ) : null}
-        </div>
-      </div>
-
-      {notice ? <NoticeCard notice={notice} /> : null}
-      {credentialWarning && !notice ? (
-        <Alert
-          type="info"
-          showIcon
-          message={t("desktopView.noCredential")}
-          description={t("desktopView.noCredentialAction")}
-          data-testid="desktop-view-credential-warning"
-        />
-      ) : null}
-
+              <Button size="small" data-testid="desktop-view-setup">
+                {t(setup === "install" ? "desktopView.install" : "desktopView.startX11")}
+              </Button>
+            </Popconfirm>
+          )}
+        </NoticeCard>
+      )}
       <div className="desktop-view-stage">
         {/* noVNC renders its own canvas into this host element. */}
         <div
           className="desktop-view-canvas-host"
           ref={canvasRef}
-          role="img"
-          aria-label={t("desktopView.frameLabel")}
+          role={controlling ? "application" : "img"}
+          data-control={controlling}
+          aria-label={t(controlling ? "desktopView.controlHint" : "desktopView.frameLabel")}
           data-testid="desktop-view-canvas"
         />
         {phase !== "live" ? (
           <div className="desktop-view-placeholder">
             {busy ? <Spin size="small" /> : null}
-            <span>{PHASE_MESSAGE_KEY[phase] ? t(PHASE_MESSAGE_KEY[phase]) : t("desktopView.readOnlyNote")}</span>
+            {PHASE_MESSAGE_KEY[phase] && <span>{t(PHASE_MESSAGE_KEY[phase])}</span>}
           </div>
         ) : null}
       </div>
-      <Typography.Text type="secondary" className="desktop-view-footnote">
-        {t("desktopView.readOnlyNote")}
-      </Typography.Text>
     </div>
   );
 }
 
-function NoticeCard({ notice }: { notice: DesktopViewNotice }) {
+function NoticeCard({ notice, setup, children }: {
+  notice: DesktopViewNotice;
+  setup?: DesktopVNCStatus["setup"];
+  children: React.ReactNode;
+}) {
   const { t } = useI18n();
   const text = noticeText(notice, t);
   return (
@@ -373,7 +441,8 @@ function NoticeCard({ notice }: { notice: DesktopViewNotice }) {
       message={text.message}
       description={
         <Space direction="vertical" size={2}>
-          {text.action ? <span>{text.action}</span> : null}
+          {setup ? <span>{t("desktopView.setupHint")}</span> : text.action && <span>{text.action}</span>}
+          {children}
           {notice.detail ? (
             <Typography.Text type="secondary" className="desktop-view-detail">
               {t("desktopView.serverDetail", { detail: notice.detail })}
@@ -429,37 +498,6 @@ export function noticeText(
 function sessionSecurityStatus(status?: number): string | undefined {
   if (status === undefined) return undefined;
   return `RFB security status ${status}`;
-}
-
-/**
- * installInputBlocker drops pointer and key events on the viewer's canvas.
- *
- * Defence in depth, not the primary switch: noVNC's `viewOnly` already returns early
- * in `_sendMouse`/`_sendWheel`/`sendKey`. This listener exists because the consequence
- * of that internal flag regressing (a version bump, a fork) would be this panel
- * silently becoming a remote-control surface — the one thing the feature promises it
- * is not. Capture phase so it runs before noVNC's own handlers.
- */
-function installInputBlocker(host: HTMLElement) {
-  const block = (event: Event) => {
-    event.stopImmediatePropagation();
-    // Not preventable in every case (keydown on a focused canvas is), but stopping
-    // propagation is what keeps it away from noVNC's listeners.
-  };
-  for (const type of [
-    "pointerdown",
-    "pointerup",
-    "pointermove",
-    "mousedown",
-    "mouseup",
-    "mousemove",
-    "click",
-    "dblclick",
-    "contextmenu",
-    "wheel",
-  ]) {
-    host.addEventListener(type, block, { capture: true });
-  }
 }
 
 export default DesktopPanel;

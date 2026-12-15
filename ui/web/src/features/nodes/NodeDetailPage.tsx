@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Alert, App, Button, Card, Collapse, Descriptions, Empty, Progress, Space, Table, Tag, Tooltip, Typography } from "antd";
-import { ApiOutlined, ArrowLeftOutlined, CheckOutlined, CodeOutlined, DesktopOutlined, FileTextOutlined, ProfileOutlined, ReloadOutlined, CommentOutlined, SettingOutlined, StopOutlined } from "@ant-design/icons";
+import { FundProjectionScreenOutlined, ApiOutlined, ArrowLeftOutlined, CheckOutlined, CodeOutlined, DesktopOutlined, FileTextOutlined, ProfileOutlined, ReloadOutlined, CommentOutlined, SettingOutlined, StopOutlined } from "@ant-design/icons";
 import { useNavigate, useParams } from "react-router-dom";
 import { useI18n } from "../../i18n";
 import { approveNodePermission, denyNodePermission, getNodeOverview } from "../../lib/api";
@@ -47,8 +47,11 @@ export function NodeDetailPage() {
     }
   };
 
-  const openRemote = (page: "chat" | "terminal" | "files" | "taskboard" | "business-agents" | "workdesk") => {
+  const openRemote = (page: "chat" | "terminal" | "files" | "taskboard" | "business-agents" | "workdesk" | "screen") => {
     setNode(id, node?.name);
+    if (page === "screen") {
+      useConversationLayoutStore.getState().activateDockTab("screen");
+    }
     if (page === "files") {
       navigate("/files");
       return;
@@ -86,6 +89,11 @@ export function NodeDetailPage() {
           <Tooltip title={node?.relay_status !== "connected" ? t("nodes.remoteDisabledHint") : undefined}>
             <Button icon={<CommentOutlined />} disabled={node?.relay_status !== "connected"} onClick={() => openRemote("chat")}>
               {t("nodes.openChat")}
+            </Button>
+          </Tooltip>
+          <Tooltip title={node?.relay_status !== "connected" ? t("nodes.remoteDisabledHint") : undefined}>
+            <Button icon={<FundProjectionScreenOutlined />} disabled={node?.relay_status !== "connected"} onClick={() => openRemote("screen")}>
+              {t("desktopView.title")}
             </Button>
           </Tooltip>
           <Tooltip title={node?.relay_status !== "connected" ? t("nodes.remoteDisabledHint") : undefined}>

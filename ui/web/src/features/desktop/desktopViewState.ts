@@ -18,7 +18,7 @@ import type { DesktopVNCSession, DesktopVNCStatus } from "./apiDesktopVNC";
  *     panel must know how to combine "socket died" with "the probe still says ...".
  */
 
-export type DesktopViewPhase = "idle" | "checking" | "connecting" | "live" | "ended" | "failed";
+export type DesktopViewPhase = "idle" | "checking" | "preparing" | "connecting" | "live" | "ended" | "failed";
 
 /**
  * A user-facing outcome. Each kind maps to exactly one message key, so a new kind
@@ -47,28 +47,14 @@ export interface DesktopViewNotice {
   os?: string;
 }
 
-/**
- * screenSharingNotice gates a connect attempt on the node's own probe.
- *
- * `listening === false` blocks: opening a ticket for a port that is closed would burn a
- * session row in the audit trail and answer the user with an unexplained socket death,
- * while the actionable fact ("Screen Sharing is off on that machine") is already known.
- *
- * A false `configured` is deliberately NOT a block: a server using RFB security type
- * "None" (what this project's own fake_rfb does) accepts a viewer with no password at
- * all, so refusing here would break a working setup. It becomes a WARNING, and if the
- * server actually demands credentials the `credentialsrequired` event names it exactly.
- */
+// Check the target's own effective policy before starting a helper or minting
+// a ticket. An older node that lacks this field can still be tried.
 export function screenSharingNotice(status: DesktopVNCStatus): DesktopViewNotice | null {
-  if (status.listening) {
-    return null;
+  if (status.forward_allowed === false) {
+    return { kind: "forward-denied", target: status.target };
   }
-  return { kind: "not-listening", target: status.target, detail: status.hint, os: status.os };
-}
-
-/** True when the panel should surface the node's "no password" state as a warning. */
-export function missesCredential(status: DesktopVNCStatus): boolean {
-  return status.listening && !status.configured;
+  if (status.listening) return null;
+  return { kind: "not-listening", target: status.target, detail: status.setup ? undefined : status.hint, os: status.os };
 }
 
 /**
@@ -103,26 +89,7 @@ export function noticeForProbeError(err: unknown): DesktopViewNotice {
   return { kind: "probe-failed", detail: errorText(err) };
 }
 
-/**
- * noticeForSocketFailure explains a media socket that opened and then failed.
- *
- * The socket itself says nothing useful (a pre-upgrade refusal surfaces as code 1006),
- * so the answer has to be reconstructed. Two inputs, in this order:
- *
- *   - probe says not listening → the server went away; that is the real cause.
- *   - the ticket says the node is on NO hop this instance can dial
- *     (`reachable_through: "none"`) → the view cannot be opened from here at all. That
- *     is a topology fact, not a configuration error, and it is the defect this parameter
- *     fixes: it used to fall through to the allowlist message and send the operator to
- *     edit a correct `control.forward_allow` on a machine that was never involved.
- *   - otherwise → the center could not open a stream to a node it CAN reach, which in
- *     this deployment is the node's `control.forward_allow` default-deny refusal.
- *
- * `session` is optional so a caller that never minted a ticket (the probe itself
- * failed) still gets a notice. Only the EXPLICIT "none" triggers the topology branch:
- * an absent field means an older server that cannot answer the question, and guessing
- * from silence is the same mistake in the other direction.
- */
+// A closed WebSocket alone is not evidence of an allowlist refusal.
 export function noticeForSocketFailure(
   probe: DesktopVNCStatus | null,
   detail?: string,
@@ -134,7 +101,7 @@ export function noticeForSocketFailure(
   if (session?.reachable_through === "none") {
     return { kind: "node-not-local", target: probe?.target, detail };
   }
-  if (probe && probe.listening) {
+  if (probe?.forward_allowed === false) {
     return { kind: "forward-denied", target: probe.target, detail };
   }
   return { kind: "upgrade-failed", detail };

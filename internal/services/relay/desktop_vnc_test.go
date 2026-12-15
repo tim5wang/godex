@@ -570,3 +570,36 @@ func TestDesktopVNCRequiresCredential(t *testing.T) {
 		t.Fatalf("status = %d, want 401", response.StatusCode)
 	}
 }
+
+func TestDesktopVNCStaticScreenStaysConnectedOnPong(t *testing.T) {
+	view, target := net.Pipe()
+	defer target.Close()
+	handler := NewDesktopVNCHandler(nil, nil)
+	handler.IdleTimeout = 500 * time.Millisecond
+	handler.SetLocalNode("screen", func(context.Context, string) (io.ReadWriteCloser, error) {
+		return view, nil
+	})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	ticket := createSession(t, server, "screen")
+	conn, _, err := websocket.DefaultDialer.Dial(desktopVNCURL(server, "screen")+"&session="+ticket.SessionID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// More than one idle interval passes with no RFB messages.
+	for range 4 {
+		time.Sleep(160 * time.Millisecond)
+		if err := conn.WriteControl(websocket.PongMessage, nil, time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = target.SetWriteDeadline(time.Now().Add(time.Second))
+	if _, err := target.Write([]byte("next frame")); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, b, err := conn.ReadMessage(); err != nil || string(b) != "next frame" {
+		t.Fatalf("read after idle: %q, %v", b, err)
+	}
+}

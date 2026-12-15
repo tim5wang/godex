@@ -138,6 +138,8 @@ describe("apiURL: node-scoped paths still proxy", () => {
     // knowable by the node, so this one must keep proxying.
     useNodeContextStore.getState().setNode(REMOTE, "Remote");
     expect(apiURL("/desktop/vnc/status")).toBe(PROXIED("/desktop/vnc/status"));
+    expect(apiURL("/desktop/vnc/start")).toBe(PROXIED("/desktop/vnc/start"));
+    expect(apiURL("/desktop/vnc/credentials")).toBe(PROXIED("/desktop/vnc/credentials"));
   });
 });
 

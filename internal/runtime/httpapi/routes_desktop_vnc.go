@@ -1,10 +1,5 @@
 // godex-feature: desktop-vnc
-// 节点侧远程桌面探测（方案 C）：本机 5900 是否在听 + 口令释放。
-// 入口：GET /desktop/vnc/status、POST /desktop/vnc/credentials（经 /control/nodes/{id}/proxy 到达）
-//
-// 节点侧不做任何 RFB 协议理解，只回答两个问题：
-//  1. 本机 Screen Sharing 的 5900 在不在听？—— 决定 UI 该不该提示去开共享。
-//  2. 口令是什么？—— 只从进程环境读取，不落盘、不写日志。
+// Node-local desktop status, credential release and optional X11 setup.
 package httpapi
 
 import (
@@ -16,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/services/relay"
 )
 
@@ -38,8 +34,6 @@ const (
 
 // desktopVNCStatus is the node's answer about its own RFB server.
 type desktopVNCStatus struct {
-	// NodeID is filled by the center-side caller for display; the node itself
-	// answers about the machine it runs on.
 	Target    string `json:"target"`
 	Listening bool   `json:"listening"`
 	// Configured reports whether a credential is available, never the credential.
@@ -50,19 +44,36 @@ type desktopVNCStatus struct {
 	// OS is this node's own GOOS ("darwin", "linux", "windows"). It is reported so
 	// the panel can pick the matching instruction instead of assuming macOS: the
 	// node is the only party that knows which machine the operator has to walk to.
-	OS string `json:"os,omitempty"`
+	OS             string `json:"os,omitempty"`
+	ForwardAllowed bool   `json:"forward_allowed"`
+	Setup          string `json:"setup,omitempty"`
 }
 
-// registerDesktopVNCRoutes mounts the node-local probe and credential release.
+// registerDesktopVNCRoutes mounts the node-local desktop actions.
 //
-// Both sit behind the SAME gate as the rest of /desktop (centerLocal: the
+// All sit behind the SAME gate as the rest of /desktop (centerLocal: the
 // platform operator or a node acting on its behalf). They are deliberately NOT
 // on the center's public surface: the center reaches them through
 // /control/nodes/{id}/proxy/desktop/vnc/..., which is where NodeAccess applies.
-func registerDesktopVNCRoutes(mux *http.ServeMux, protected func(http.Handler) http.Handler) {
+func registerDesktopVNCRoutes(mux *http.ServeMux, protected func(http.Handler) http.Handler, manager *config.Manager) {
+	allowed := func(target string) bool {
+		return manager != nil && relay.AllowForward(manager.Current().Control.ForwardAllow, target)
+	}
+	mux.Handle("POST "+relay.DesktopVNCStartPath, protected(startDesktopVNC(func() bool {
+		return allowed(relay.DesktopVNCDefaultTarget)
+	})))
 	mux.Handle("GET /desktop/vnc/status", protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		target := desktopVNCTarget(r)
-		writeJSON(w, http.StatusOK, probeDesktopVNC(target))
+		status := probeDesktopVNC(target)
+		status.ForwardAllowed = allowed(status.Target)
+		if !status.Listening && target == relay.DesktopVNCDefaultTarget {
+			status.Setup = desktopSetupMode()
+			if status.Setup != "" {
+				status.Hint = ""
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, status)
 	})))
 	// POST, not GET: a credential release is a state-changing, auditable action,
 	// and a GET would let it be triggered by an <img> tag or cached by a proxy.

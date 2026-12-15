@@ -4,12 +4,13 @@ import { useNodeContextStore } from "../../store/nodeContext";
 /**
  * Client for 方案 C remote-desktop viewing (M1 backend, M2 panel).
  *
- * Three calls, and the split matters:
+ * Probes, setup and credentials run on the target. Tickets stay on the center.
  *
  *   - GET  /desktop/vnc/status       NODE-scoped: "is this machine's Screen Sharing
  *                                    listening?" Reaches the node through
  *                                    /control/nodes/{id}/proxy (apiURL does that), so it
  *                                    always answers about the node the user is looking at.
+ *   - POST /desktop/vnc/start        NODE-scoped: starts temporary X11 sharing.
  *   - POST /desktop/vnc/credentials  NODE-scoped: releases the RFB password the node reads
  *                                    from GODEX_DESKTOP_VNC_PASSWORD. There is no password
  *                                    input in this UI — the secret is the node's, and the
@@ -27,6 +28,8 @@ import { useNodeContextStore } from "../../store/nodeContext";
 export interface DesktopVNCStatus {
   target: string;
   listening: boolean;
+  forward_allowed?: boolean;
+  setup?: "start" | "install";
   /** Whether a password is configured on the node — never the password itself. */
   configured: boolean;
   /** The node's own OS (GOOS: darwin | linux | windows). Absent when unknown, which
@@ -125,4 +128,12 @@ export function desktopVNCWebSocketURL(session: DesktopVNCSession): string {
     `/desktop/vnc?node=${encodeURIComponent(session.node_id)}&session=${encodeURIComponent(session.session_id)}`,
   );
   return `${wsBase}${path}`;
+}
+
+export function startDesktopVNC(token: string | null, install: boolean, signal: AbortSignal) {
+  return request<DesktopVNCCredential>("/desktop/vnc/start", {
+    method: "POST",
+    body: JSON.stringify({ install }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(140_000)]),
+  }, token);
 }

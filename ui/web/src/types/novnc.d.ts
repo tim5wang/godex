@@ -1,5 +1,5 @@
 // @novnc/novnc ships no type declarations (its package.json points straight at
-// core/rfb.js), so the viewer would otherwise be `any` — and the read-only switch
+// core/rfb.js), so the viewer would otherwise be `any` — and the input switch
 // this panel depends on (`viewOnly`) would lose its one compile-time guard.
 declare module "@novnc/novnc" {
   export interface RFBCredentials {
@@ -17,11 +17,6 @@ declare module "@novnc/novnc" {
     repeaterID?: string;
   }
 
-  /**
-   * Subset of the noVNC RFB API this project uses. Deliberately small: a wider
-   * surface (sendKey/sendCtrlAltDel/clipboard) is exactly what a read-only viewer
-   * must NOT call, so those methods are left out on purpose.
-   */
   export default class RFB extends EventTarget {
     constructor(target: HTMLElement, urlOrChannel: string | WebSocket | RTCDataChannel, options?: RFBOptions);
     /** True drops every pointer/keyboard event instead of encoding it. */
@@ -31,6 +26,8 @@ declare module "@novnc/novnc" {
     scaleViewport: boolean;
     clipViewport: boolean;
     resizeSession: boolean;
+    focus(options?: FocusOptions): void;
+    blur(): void;
     disconnect(): void;
   }
 }

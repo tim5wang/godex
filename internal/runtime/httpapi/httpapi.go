@@ -342,7 +342,7 @@ func NewHandlerWithDependencies(deps Dependencies) http.Handler {
 	// server is listening, and the credential release for an already-authorized
 	// viewer. Mounted here rather than at the wiring site because it answers about
 	// THIS machine and must sit behind the same centerLocal gate as /desktop.
-	registerDesktopVNCRoutes(mux, centerLocal)
+	registerDesktopVNCRoutes(mux, centerLocal, manager)
 	registerPreviewRoutes(mux, manager)
 	registerGitRoutes(mux, centerLocal, manager)
 	// Watch surface (wrist remote control). The device registry is created on

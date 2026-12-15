@@ -495,14 +495,15 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
                 {!codex && <div className="chat-v2-topbar-tabs">
                   {DOCK_TABS.map((tab: DockTab) => {
                     const meta = DOCK_TAB_META[tab];
+                    const label = tab === "screen" ? t("desktopView.label") : meta.label;
                     const active = tab === v2ActiveDockTab && !v2RightCollapsed;
                     return (
-                      <Tooltip key={tab} title={meta.label}>
+                      <Tooltip key={tab} title={label}>
                         <Button
                           type="text"
                           size="small"
                           icon={meta.icon}
-                          aria-label={meta.label}
+                          aria-label={label}
                           className={`chat-v2-topbar-tab${active ? " chat-v2-topbar-tab-active" : ""}`}
                           onClick={() => v2SetActiveDockTab(tab)}
                         />

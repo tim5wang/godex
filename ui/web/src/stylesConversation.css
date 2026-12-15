@@ -447,6 +447,42 @@
   color: var(--godex-accent, #0f766e);
 }
 
+/* The center column can be much narrower than the viewport when the
+   right dock is open. Keep the last tab and the collapse button clickable. */
+@media (min-width: 901px) {
+  .chat-v2-topbar {
+    container: chat-topbar / inline-size;
+    flex-wrap: wrap;
+    height: auto;
+    flex-shrink: 0;
+    padding-block: 4px;
+  }
+
+  .chat-v2-topbar-session,
+  .chat-v2-topbar-actions {
+    max-width: 100%;
+  }
+
+  .chat-v2-topbar-actions > .ant-space-item:not(:has(.chat-v2-topbar-tabs)) {
+    flex-shrink: 0;
+  }
+
+  @container chat-topbar (max-width: 440px) {
+    .chat-v2-topbar-actions {
+      width: 100%;
+      justify-content: flex-end;
+    }
+
+    .chat-v2-topbar-remote-label {
+      display: none;
+    }
+
+    .chat-v2-topbar-tabs {
+      flex-wrap: wrap;
+    }
+  }
+}
+
 /* Collapsed left rail icon strip */
 .chat-v2-rail-collapsed {
   display: flex;

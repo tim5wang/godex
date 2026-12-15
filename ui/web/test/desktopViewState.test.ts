@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { APIError } from "../src/lib/apiClient";
 import {
-  missesCredential,
   noticeForProbeError,
   noticeForRFBEvent,
   noticeForSessionError,
@@ -50,22 +49,18 @@ describe("screenSharingNotice", () => {
   });
 });
 
-describe("missesCredential", () => {
-  it("warns only when the server listens but the node has no password", () => {
-    expect(missesCredential(STATUS_LISTENING)).toBe(false);
-    expect(missesCredential({ target: "127.0.0.1:5900", listening: true, configured: false })).toBe(true);
+describe("desktop connection preflight", () => {
+  it("blocks a denied target before starting a helper or requesting a ticket", () => {
+    expect(screenSharingNotice({ ...STATUS_OFF, forward_allowed: false })?.kind).toBe("forward-denied");
+    expect(screenSharingNotice({ ...STATUS_LISTENING, forward_allowed: false })?.kind).toBe("forward-denied");
   });
 
-  it("does not warn when the server is not listening (that is the reported problem)", () => {
-    // Warning "no password" on top of "nothing is listening" would bury the real cause.
-    expect(missesCredential(STATUS_OFF)).toBe(false);
+  it("supports unauthenticated RFB and older nodes without policy status", () => {
+    expect(screenSharingNotice({ ...STATUS_LISTENING, configured: false })).toBeNull();
   });
 
-  it("does NOT block the attempt: an RFB server with security type None accepts us", () => {
-    // Regression guard. This project's own fake_rfb uses security type None, and so do
-    // some real VNC setups. Treating "no password configured" as fatal would refuse a
-    // connection that works.
-    expect(screenSharingNotice({ target: "127.0.0.1:5900", listening: true, configured: false })).toBeNull();
+  it("offers X11 setup without a contradictory manual installation hint", () => {
+    expect(screenSharingNotice({ ...STATUS_OFF, setup: "install" })?.detail).toBeUndefined();
   });
 });
 
@@ -107,11 +102,8 @@ describe("noticeForSocketFailure", () => {
     expect(notice.kind).toBe("not-listening");
   });
 
-  it("names the allowlist when the server still listens but no stream could be opened", () => {
-    // The overwhelmingly common real cause in this deployment: the node dials only
-    // tailnet addresses present in control.forward_allow (default deny), so the center's
-    // stream is refused before any RFB byte moves.
-    const notice = noticeForSocketFailure(STATUS_LISTENING, "close 1006");
+  it("names the allowlist only when the target confirms a refusal", () => {
+    const notice = noticeForSocketFailure({ ...STATUS_LISTENING, forward_allowed: false }, "close 1006");
     expect(notice.kind).toBe("forward-denied");
     expect(notice.target).toBe("127.0.0.1:5900");
   });
@@ -125,21 +117,12 @@ describe("noticeForSocketFailure", () => {
     expect(notice.kind).not.toBe("forward-denied");
   });
 
-  it("keeps the old wording when the server never answered the question", () => {
-    // An ABSENT field means an older instance (version skew), not "no hop". Treating
-    // silence as a topology claim would be the original bug with the sign flipped.
-    const notice = noticeForSocketFailure(STATUS_LISTENING, "close 1006", { reachable_through: undefined });
-    expect(notice.kind).toBe("forward-denied");
-    const noSession = noticeForSocketFailure(STATUS_LISTENING, "close 1006");
-    expect(noSession.kind).toBe("forward-denied");
-  });
-
-  it("keeps the allowlist wording when the ticket names a hop that exists", () => {
-    // "center" means a dial was attempted and refused, which IS the allowlist case; the
-    // new branch must not swallow it.
-    for (const hop of ["center", "hub", "local"] as const) {
-      const notice = noticeForSocketFailure(STATUS_LISTENING, "close 1006", { reachable_through: hop });
-      expect(notice.kind).toBe("forward-denied");
+  it("does not guess that a failed connection was denied", () => {
+    for (const hop of ["center", "hub", "local", undefined] as const) {
+      for (const forward_allowed of [true, undefined]) {
+        const notice = noticeForSocketFailure({ ...STATUS_LISTENING, forward_allowed }, "close 1006", { reachable_through: hop });
+        expect(notice.kind).toBe("upgrade-failed");
+      }
     }
   });
 
@@ -174,7 +157,7 @@ describe("noticeForRFBEvent", () => {
   });
 });
 
-describe("read-only contract in the source", () => {
+describe("viewer defaults and module boundaries", () => {
   // The runtime switch is `viewOnly` in noVNC, but its guarantee lives in a library the
   // next version could change. These read the panel source because the property under
   // test is "how is the viewer constructed", which the type system does not model.
@@ -189,7 +172,7 @@ describe("read-only contract in the source", () => {
     expect(panel).toMatch(/rfb\.viewOnly\s*=\s*true/);
   });
 
-  it("never calls an input-sending noVNC method", () => {
+  it("lets noVNC handle native input without synthesizing events or syncing the clipboard", () => {
     for (const method of ["sendKey", "sendCtrlAltDel", "sendCredentials", "clipboardPasteFrom"]) {
       expect(panel).not.toContain(method);
     }

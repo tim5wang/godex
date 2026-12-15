@@ -34,6 +34,7 @@ func (a *Agent) ApplyTemplate(t templates.AgentTemplate) {
 	a.templateBasePrompt = strings.TrimSpace(t.BasePrompt)
 	a.templateProfile = strings.ToLower(strings.TrimSpace(t.Profile))
 	a.templateTrimHeavy = t.TrimHeavySections
+	a.templateFreeHand = t.ID == templates.BuiltinFreeHand && t.Source == templates.SourceBuiltin
 	a.templateSkills = append([]string(nil), t.Skills...)
 	a.templateMemoryMode = memoryMode
 	a.templateEngine = a.resolveTemplateEngine(t.Engine)
@@ -46,6 +47,7 @@ func (a *Agent) ApplyTemplate(t templates.AgentTemplate) {
 		a.applyScopedMemory()
 	}
 
+	a.syncWorkingContext(a.toolHandler)
 	plan := activation.Resolve(t, a.toolHandler.Catalog())
 	if plan.Mode == activation.RegistrationDefaults {
 		a.toolHandler.ResetActiveToolsToDefaults()
@@ -127,6 +129,13 @@ func (a *Agent) TemplateID() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.templateID
+}
+
+// A pre-existing user template with the same ID keeps its original behavior.
+func (a *Agent) freeHandEnabled() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.templateFreeHand
 }
 
 // TemplateSkills returns the template's preset skills; the backend loads

@@ -2,10 +2,33 @@
   color: var(--godex-text);
 }
 
-/* Compact tool call row: single line, link-like, expands in place. */
+/* Compact tool call row: a quiet one-line step, not a card.
+ *
+ * The old row led with a monospace tool identifier and a coloured status tag,
+ * which made every call shout from the transcript. A call is context, not
+ * content: it gets a small hollow dot on a thin thread (the shape of a step in a
+ * sequence, which is what a tool call is), a muted verb, and the SUBJECT in the
+ * text colour. The subject is what tells one call from the next — `grep` alone
+ * says nothing, `grep · TODO in internal/tools` says everything.
+ *
+ * Size is deliberately under the message text: the transcript is prose you read
+ * and tool calls are the machinery it ran on. */
 .tool-call-row {
+  position: relative;
   min-width: 0;
   border-radius: 6px;
+}
+
+/* The thread runs between consecutive steps, from one dot toward the next, and
+ * never through a dot: a running call pulses and would show it. */
+.tool-call-row + .tool-call-row::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: -6px;
+  width: 1px;
+  height: 12px;
+  background: var(--godex-border);
 }
 
 .tool-call-row-header {
@@ -13,21 +36,21 @@
   width: 100%;
   min-width: 0;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  padding: 3px 6px;
-  margin-left: -6px;
+  padding: 2px 6px 2px 0;
   cursor: pointer;
   font: inherit;
+  font-size: 0.78rem;
   color: inherit;
   text-align: left;
-  line-height: 1.6;
+  line-height: 1.5;
 }
 
 .tool-call-row-header:hover {
-  background: color-mix(in oklab, var(--godex-accent) 8%, transparent);
+  background: color-mix(in oklab, var(--godex-accent) 7%, transparent);
 }
 
 .tool-call-row-header:focus-visible {
@@ -35,9 +58,12 @@
   outline-offset: 1px;
 }
 
+/* A hollow dot, filled only while the call is running or has failed: the default
+ * finished state stays quiet so a long successful run reads as one calm column. */
 .tool-call-row-status {
   flex: 0 0 auto;
-  font-size: 13px;
+  font-size: 9px;
+  color: color-mix(in oklab, var(--godex-muted) 62%, transparent);
 }
 
 .tool-call-row-status-running {
@@ -45,52 +71,73 @@
 }
 
 .tool-call-row-status-finished {
-  color: #16a34a;
+  color: color-mix(in oklab, var(--godex-muted) 55%, transparent);
 }
 
 .tool-call-row-status-failed {
-  color: #dc2626;
+  color: var(--godex-error);
 }
 
-.tool-call-row-name {
+/* The verb: set back, so the eye lands on the subject instead. */
+.tool-call-row-verb {
   flex: 0 0 auto;
-  max-width: 200px;
+  max-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.86rem;
-  font-weight: 600;
-  color: var(--godex-accent);
+  color: var(--godex-muted);
+  font-size: 0.76rem;
+  font-weight: 500;
 }
 
-.tool-call-row-summary {
+/* The subject: the content of the row. Monospace only where it is a path or a
+ * command, which is what the caller tells us by passing the mono flag. */
+.tool-call-row-subject {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--godex-text);
+  font-size: 0.79rem;
+  font-weight: 400;
+  letter-spacing: -0.003em;
+}
+
+.tool-call-row-subject[data-mono="true"] {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.76rem;
+}
+
+/* A countable result, at the trailing edge: a size, not a summary. */
+.tool-call-row-outcome {
+  flex: 0 0 auto;
   color: var(--godex-muted);
-  font-size: 0.84rem;
+  font-size: 0.71rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0.85;
 }
 
 .tool-call-row-chevron {
   flex: 0 0 auto;
-  color: var(--godex-muted);
-  font-size: 11px;
+  color: color-mix(in oklab, var(--godex-muted) 70%, transparent);
+  font-size: 9px;
 }
 
 .tool-call-row-duration {
   flex: 0 0 auto;
   color: var(--godex-muted);
-  font-size: 0.78rem;
+  font-size: 0.71rem;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  opacity: 0.85;
 }
 
 .tool-call-row-duration-stuck {
-  color: #b45309;
+  color: var(--godex-warning);
   font-weight: 600;
+  opacity: 1;
 }
 
 .tool-call-row-details {
@@ -144,8 +191,15 @@
     opacity: 0.68;
   }
 
-  .tool-call-row-name {
-    max-width: 130px;
+  .tool-call-row-subject {
+    /* On a narrow screen the verb and the subject compete for one line; the
+     * subject is the identifying half, so it keeps the flex weight while the verb
+     * may ellipsis first. */
+    max-width: none;
+  }
+
+  .tool-call-row-verb {
+    max-width: 30%;
   }
 }
 

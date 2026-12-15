@@ -47,10 +47,15 @@ type BuildContextResult struct {
 }
 
 func (a *Agent) buildContext(ctx context.Context) (*BuildContextResult, error) {
-	history, version := a.messageState()
-	history = dedupeRepeatedLargeToolResultSummaries(history)
+	raw, version := a.messageState()
+	// FreeHand edits affect the request budget, never the compaction transcript.
+	freeHand := a.freeHandEnabled()
+	history := dedupeRepeatedLargeToolResultSummaries(a.workingHistory(ctx, raw))
+	if !freeHand {
+		raw = history
+	}
 	query := protocol.LatestPersistentUserText(history)
-	if !a.toolHandler.RestrictsToTaskCapabilities(ctx) {
+	if !freeHand && !a.toolHandler.RestrictsToTaskCapabilities(ctx) {
 		a.activateImplicitBundlesForQuery(query)
 	}
 	agentProfile := agentProfileFromContext(ctx)
@@ -105,7 +110,7 @@ func (a *Agent) buildContext(ctx context.Context) (*BuildContextResult, error) {
 	triggerTokens := a.compactionTriggerTokens()
 	toolSchemas := a.toolSchemasForContext(ctx, agentProfile)
 	preliminary := estimateContextBudget(system, history, memoryMessages, promptStateMessages, runtimeMessages, memoryIndexTokens, toolSchemas, triggerTokens)
-	compactedHistory, compacted, compactionDiag, err := a.maybeAutoCompact(ctx, history, version, system, quasiStableMessages, preliminary)
+	compactedHistory, compacted, compactionDiag, err := a.maybeAutoCompact(ctx, raw, version, system, quasiStableMessages, preliminary)
 	if err != nil {
 		return nil, err
 	}
@@ -116,10 +121,16 @@ func (a *Agent) buildContext(ctx context.Context) (*BuildContextResult, error) {
 	if compacted {
 		a.repoMapInvalidate()
 	}
+	changed := compacted || !sameMessageSliceBacking(compactedHistory, raw)
+	if !changed {
+		compactedHistory = history
+	} else if freeHand {
+		compactedHistory = dedupeRepeatedLargeToolResultSummaries(a.workingHistory(ctx, compactedHistory))
+	}
 	combined := append(protocol.CloneMessages(quasiStableMessages), protocol.CloneMessages(compactedHistory)...)
 	postCompactEstimate := preliminary
 	estimate := preliminary
-	if compacted || !sameMessageSliceBacking(compactedHistory, history) {
+	if changed {
 		postCompactEstimate = estimateContextBudget(system, compactedHistory, memoryMessages, promptStateMessages, runtimeMessages, memoryIndexTokens, toolSchemas, triggerTokens)
 		estimate = postCompactEstimate
 	}
@@ -418,6 +429,13 @@ func (a *Agent) buildSystemPrompt() string {
 }
 
 func (a *Agent) buildRuntimeSystemPrompt(agentProfile ...string) (string, error) {
+	if a.freeHandEnabled() {
+		instructions, err := a.buildInstructionPrompt()
+		if err != nil {
+			return "", err
+		}
+		return strings.Join(filterNonEmpty(a.buildSystemPrompt(), a.templateBasePromptSection(), instructions), "\n\n"), nil
+	}
 	profile := config.AgentProfileGeneral
 	if len(agentProfile) > 0 {
 		profile = config.NormalizeAgentProfile(agentProfile[0])

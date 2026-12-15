@@ -38,6 +38,7 @@ import { type TimelineFilterState, defaultTimelineFilters, appendTimelineEvent, 
 import { compactWorkspaceName, noteContextMetadata, NoteContextBanner } from "./panels/NoteContextBanner";
 import { InspectorTabs } from "./panels/InspectorTabs";
 import { SideQuestionButton } from "./panels/SideQuestionButton";
+import { ChatTimelineRail } from "./panels/ChatTimelineRail";
 import { ApprovalBanner } from "./panels/ApprovalPanels";
 import { ContextStatusInline } from "./panels/ContextPanels";
 import { SubagentReviewPanel } from "./panels/TurnSubagentPanels";
@@ -537,6 +538,7 @@ export function ChatPageView({ controller }: { controller: ChatPageController })
             ) : (
               <div className="chat-v2-center-body">
                 <div className="chat-feed-v2-scrollport">
+                  <ChatTimelineRail scrollerRef={scrollerRef} />
                   <div className="chat-feed chat-feed-v2-scroll" ref={scrollerRef} onScroll={handleChatFeedScroll} style={{ minHeight: 0 }}>
                     <div className="chat-feed-inner chat-feed-v2-inner">
                       {canLoadEarlierHistory || isLoadingEarlierHistory ? (

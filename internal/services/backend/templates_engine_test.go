@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/contracts/protocol"
+	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/core/templates"
 	"github.com/tim5wang/godex/internal/domain/message"
 	"github.com/tim5wang/godex/internal/services/commands"
@@ -162,4 +162,46 @@ func containsStr(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestFreeHandWebSessionAndSwitchBack(t *testing.T) {
+	cfg := newTestConfig(t)
+	reply := protocol.Response{Content: []protocol.Block{protocol.TextBlock("ok")}}
+	// Each submission can also trigger an asynchronous, tool-free title request.
+	caller := &stubCaller{responses: []protocol.Response{reply, reply, reply, reply}}
+	service := newTestService(cfg, caller)
+	opened, err := service.OpenSession(t.Context(), SessionLocator{
+		Channel: "web", Key: "freehand-test",
+		Metadata: map[string]string{"template": "freehand"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	submit := func() protocol.Request {
+		t.Helper()
+		envelope := message.NewTextEnvelope(message.SourceWeb, opened.SessionID, cfg.LeadName, "排查当前版本输入问题", time.Now())
+		if _, err := service.Submit(t.Context(), opened.SessionID, envelope); err != nil {
+			t.Fatal(err)
+		}
+		caller.mu.Lock()
+		defer caller.mu.Unlock()
+		for i := len(caller.requests) - 1; i >= 0; i-- {
+			if len(caller.requests[i].Tools) != 0 {
+				return caller.requests[i]
+			}
+		}
+		t.Fatal("no agent request")
+		return protocol.Request{}
+	}
+	req := submit()
+	if len(req.Tools) != 5 || !strings.Contains(req.RuntimeTail, "[run] round 1") {
+		t.Fatalf("unexpected FreeHand tools=%d tail=%q", len(req.Tools), req.RuntimeTail)
+	}
+	if _, err := service.ExecuteCommand(t.Context(), opened.SessionID, commands.Command{Name: "agent", Args: []string{"default"}}); err != nil {
+		t.Fatal(err)
+	}
+	req = submit()
+	if len(req.Tools) <= 5 || strings.Contains(req.RuntimeTail, "[run]") {
+		t.Fatalf("unexpected default tools=%d tail=%q", len(req.Tools), req.RuntimeTail)
+	}
 }

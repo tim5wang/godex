@@ -127,6 +127,7 @@ type Agent struct {
 	templateBasePrompt string
 	templateProfile    string
 	templateTrimHeavy  bool
+	templateFreeHand   bool
 	templateSkills     []string
 	templateMemoryMode string
 	// templateEngine is the template-pinned run kernel (harness id, see

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -59,6 +60,15 @@ func dynamicToolCatalog(catalog ToolCatalog) ToolCatalog {
 			bundles = append(bundles, bundle)
 		}
 	}
+	// AlwaysActive is a registration default. Exact templates can exclude
+	// these tools, so only advertise those actually active in this session.
+	pinned := make([]string, 0, len(catalog.AlwaysActiveTools))
+	for _, name := range catalog.AlwaysActiveTools {
+		if slices.Contains(catalog.ActiveTools, name) {
+			pinned = append(pinned, name)
+		}
+	}
+	catalog.AlwaysActiveTools = pinned
 	catalog.ActiveBundles = activeBundles
 	catalog.Bundles = bundles
 	return catalog

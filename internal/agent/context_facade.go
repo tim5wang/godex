@@ -40,7 +40,7 @@ func (a *Agent) InspectContextDetails(ctx context.Context, sessionID string) (Co
 		return ContextInspectionDetails{}, err
 	}
 	history, _ := a.messageState()
-	history = dedupeRepeatedLargeToolResultSummaries(history)
+	history = dedupeRepeatedLargeToolResultSummaries(a.workingHistory(ctx, history))
 	plan := memoryRecallPlan(history)
 	recallQuery := plan.Query
 	memoryMessages, memoryLayers, err := a.collectMemoryMessagesReadOnly(history)

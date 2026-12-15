@@ -690,7 +690,7 @@ type RunOptions struct {
 	DrainInjections    func(context.Context, int) (conversation.InjectionDrain, error)
 	OnInjectionDrained func(conversation.InjectionDrain)
 	// MaxSilentToolRounds overrides the default evidence-checkpoint budget
-	// (12 tool rounds without assistant text). Negative disables the budget.
+	// (12 silent rounds, disabled for unrestricted FreeHand). Negative disables the budget.
 	MaxSilentToolRounds int
 	// Harness selects a non-default engine for this turn (roadmap 6.4). When
 	// empty or "godex", the default engine loop runs as before. A different
@@ -957,8 +957,13 @@ func (a *Agent) RunWithOptions(ctx context.Context, opts RunOptions) error {
 	}
 
 	maxTurns := a.maxTurns()
+	var meter *freeHandMeter
+	if a.freeHandEnabled() && !a.toolHandler.RestrictsToTaskCapabilities(ctx) {
+		meter = &freeHandMeter{started: time.Now()}
+		ctx = tools.WithToolOutputReader(ctx, a.readFreeHandOutput)
+	}
 	deliveryBudget := opts.MaxSilentToolRounds
-	if deliveryBudget == 0 {
+	if deliveryBudget == 0 && meter == nil {
 		deliveryBudget = 12
 	}
 	a.mu.Lock()
@@ -1028,6 +1033,9 @@ func (a *Agent) RunWithOptions(ctx context.Context, opts RunOptions) error {
 			}
 			req := conversation.NewRequestFromAPIMessages(a.cfg.Model, a.cfg.MaxTokens, a.cfg.ReasoningEffort, build.System, apiMessages, build.ToolSchemas)
 			req.RuntimeTail = build.RuntimeTail
+			if meter != nil {
+				req.RuntimeTail += "\n" + meter.status(build.TokenEstimate, compactionContextWindowTokensFromConfig(a.cfg))
+			}
 			req.ContextSources = build.ContextSources
 			if strings.TrimSpace(opts.SessionID) != "" {
 				req.PromptCacheKey = clampCacheKey(opts.SessionID)
@@ -1101,6 +1109,9 @@ func (a *Agent) RunWithOptions(ctx context.Context, opts RunOptions) error {
 		},
 		MaxContextOverflowRecoveries: 1,
 		OnModelRequest: func(req protocol.Request, resp *protocol.Response, startedAt, firstTokenAt, completedAt time.Time) {
+			if meter != nil {
+				meter.record(resp)
+			}
 			payload := events.ModelRequestPayload{
 				Model:        req.Model,
 				StartedAt:    startedAt,

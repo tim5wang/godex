@@ -29,6 +29,7 @@ import { useI18n } from "../i18n";
 import { createPreviewImageResolver } from "../lib/previewUrl";
 import { writeClipboardText } from "../lib/clipboard";
 import { formatDurationMs, shortTurnId } from "../lib/timelineUtils";
+import { toolIntent, toolOutcomeNote, isTechnicalSubject } from "./toolIntent";
 import { splitTurnSegments } from "../store/chatFeedUtils";
 import type { FeedItem, FeedSegment } from "../lib/types";
 
@@ -680,6 +681,16 @@ export const ToolCallRow = memo(
   function ToolCallRow({ item, onToggle }: { item: FeedItem; onToggle: () => void }) {
     const open = Boolean(item.expanded);
     const hasDetails = Boolean(item.input || item.output || item.error);
+    // What the call was FOR. The backend sends name + input only; the purpose is a
+    // presentation question, so it is derived here (see toolIntent.ts) rather than
+    // asked of the runtime. When the input carries nothing addressable the row
+    // falls back to the plain tool name instead of guessing.
+    const intent = toolIntent(item.title, item.input);
+    // Paths, globs and shell commands are read character by character (a slash or a
+    // flag matters), so they get the monospace face. Prose subjects — a delegated
+    // task, a search query — read better in the text face.
+    const subjectIsMono = intent.subject !== "" && isTechnicalSubject(item.title);
+    const outcome = toolOutcomeNote(item.input, item.output, item.error);
     const duration = item.status === "running" && item.startedAt ? (
       <RunningToolElapsed startedAt={item.startedAt} />
     ) : item.durationMs ? (
@@ -689,8 +700,15 @@ export const ToolCallRow = memo(
       <div className={`tool-call-row${open ? " tool-call-row-open" : ""}`} data-status={item.status || "finished"}>
         <button aria-expanded={open} className="tool-call-row-header" onClick={hasDetails ? onToggle : undefined} type="button">
           <ToolStatusIcon status={item.status} />
-          <span className="tool-call-row-name">{item.title}</span>
-          {item.summary ? <span className="tool-call-row-summary">{item.summary}</span> : null}
+          {intent.verb ? <span className="tool-call-row-verb">{intent.verb}</span> : null}
+          {intent.subject ? (
+            <span className="tool-call-row-subject" data-mono={subjectIsMono ? "true" : undefined} title={intent.subject}>
+              {intent.subject}
+            </span>
+          ) : intent.verb ? null : (
+            <span className="tool-call-row-subject" title={item.title}>{item.title}</span>
+          )}
+          {outcome ? <span className="tool-call-row-outcome">{outcome}</span> : null}
           {duration}
           {hasDetails ? <span className="tool-call-row-chevron">{open ? <DownOutlined /> : <RightOutlined />}</span> : null}
         </button>

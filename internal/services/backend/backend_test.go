@@ -708,6 +708,11 @@ func TestPostRuntimeReplyWithArtifactPathsPersistsFileAttachments(t *testing.T) 
 }
 
 func TestSnapshotIncludesPendingPermissionsAndApprovalClearsThem(t *testing.T) {
+	t.Run("default", func(t *testing.T) { checkShellApproval(t, nil) })
+	t.Run("freehand", func(t *testing.T) { checkShellApproval(t, map[string]string{"template": "freehand"}) })
+}
+
+func checkShellApproval(t *testing.T, metadata map[string]string) {
 	cfg := newTestConfig(t)
 	caller := &stubCaller{responses: []protocol.Response{
 		{Content: []protocol.Block{protocol.ToolUseBlock("tool-1", "bash", map[string]interface{}{"command": "command -v sh"})}},
@@ -716,7 +721,8 @@ func TestSnapshotIncludesPendingPermissionsAndApprovalClearsThem(t *testing.T) {
 	}}
 	service := newTestService(cfg, caller)
 
-	opened, err := service.OpenSession(context.Background(), SessionLocator{Channel: "web", Key: "permissions"})
+	locator := SessionLocator{Channel: "web", Key: "permissions", Metadata: metadata}
+	opened, err := service.OpenSession(context.Background(), locator)
 	if err != nil {
 		t.Fatalf("open session: %v", err)
 	}
@@ -775,9 +781,13 @@ func TestSnapshotIncludesPendingPermissionsAndApprovalClearsThem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("security audit: %v", err)
 	}
+	// Bash narrows a requested session grant to the approved command pattern.
+	if resolution.Scope != tools.PermissionGrantPattern {
+		t.Fatalf("expected a pattern-scoped shell grant, got %q", resolution.Scope)
+	}
 	foundApprovalAudit := false
 	for _, event := range audit {
-		if event.Action == "approve_permission" && event.Metadata["request_id"] == resolution.RequestID && event.Metadata["scope"] == string(tools.PermissionGrantSession) {
+		if event.Action == "approve_permission" && event.Metadata["request_id"] == resolution.RequestID && event.Metadata["scope"] == string(resolution.Scope) {
 			foundApprovalAudit = true
 			break
 		}
@@ -792,7 +802,7 @@ func TestSnapshotIncludesPendingPermissionsAndApprovalClearsThem(t *testing.T) {
 	restored := newTestService(cfg, &stubCaller{responses: []protocol.Response{
 		{Content: []protocol.Block{protocol.ToolUseBlock("tool-1", "bash", map[string]interface{}{"command": "command -v sh"})}},
 	}})
-	reopened, err := restored.OpenSession(context.Background(), SessionLocator{Channel: "web", Key: "permissions"})
+	reopened, err := restored.OpenSession(context.Background(), locator)
 	if err != nil {
 		t.Fatalf("reopen session: %v", err)
 	}

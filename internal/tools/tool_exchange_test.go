@@ -431,3 +431,27 @@ func containsAll(haystack string, needles []string) bool {
 	}
 	return true
 }
+
+func TestToolExchangeReportsOnlyPinnedToolsEnabledByTemplate(t *testing.T) {
+	h := NewToolHandler()
+	h.RegisterWithMeta(fakeTool("compress"), ToolMeta{AlwaysActive: true})
+	h.RegisterWithMeta(fakeTool("tool_exchange"), ToolMeta{AlwaysActive: true})
+	h.RegisterWithMeta(fakeTool("bash"), ToolMeta{Bundle: "core_code"})
+	h.SetActiveToolsExact("bash", "tool_exchange")
+	result, err := NewToolExchangeTool(h).Execute(t.Context(), map[string]any{"query": "context"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Always []string `json:"always_active_tools"`
+	}
+	if err := json.Unmarshal([]byte(result), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Always) != 1 || got.Always[0] != "tool_exchange" {
+		t.Fatalf("claimed unavailable tools were active: %v", got.Always)
+	}
+	if len(h.Catalog().AlwaysActiveTools) != 2 {
+		t.Fatal("registration catalog changed")
+	}
+}

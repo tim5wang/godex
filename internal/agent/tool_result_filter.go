@@ -28,13 +28,11 @@ func (a *Agent) filterModelToolResult(ctx context.Context, tool conversation.Exe
 	// mode records the verdict for audit without gating the pipeline; the
 	// screener degrades to auto when disabled or unavailable.
 	a.screenToolResult(ctx, tool)
-	// rtk-style token-saving compression runs first: it may shrink a large
-	// result below the artifact threshold entirely, or at least reduce the
-	// preview payload. It never grows the output (fail-safe) and only
-	// applies above the minimum size threshold.
-	if compressed := modelcontext.CompressToolOutput(tool.Name, commandFromToolInput(tool.Input), tool.Output); compressed != tool.Output {
-		tool.Output = compressed
+	compressed := modelcontext.CompressToolOutput(tool.Name, commandFromToolInput(tool.Input), tool.Output)
+	if (compressed != tool.Output || modelcontext.TooLargeForModel(compressed)) && a.freeHandEnabled() && !a.toolHandler.RestrictsToTaskCapabilities(ctx) {
+		return a.retainFreeHandOutput(ctx, tool, compressed)
 	}
+	tool.Output = compressed
 	if !modelcontext.TooLargeForModel(tool.Output) {
 		return tool
 	}

@@ -85,23 +85,23 @@ func (a *Agent) buildDynamicSystemPrompt(agentProfile string) (string, error) {
 func (a *Agent) buildDynamicRuntimePromptSections(agentProfile string, session ...automation.SessionContext) ([]runtimePromptSection, error) {
 	profile := a.effectiveTemplateProfile(agentProfile)
 	sections := make([]runtimePromptSection, 0, 5)
-
-	// Minimal mode (roadmap new-chat mode): omit the heavyweight background
-	// sections (skill catalog, active skills) so the prompt stays
-	// small and focused on file/shell work. Environment and tool availability
-	// are always kept because tools must know where they run.
-	if !a.promptTrimHeavySections() {
-		if profile != config.AgentProfileCoding {
-			skillCatalogPrompt, err := a.buildSkillCatalogPrompt()
-			if err != nil {
-				return nil, err
-			}
-			sections = appendRuntimePromptSection(sections, "skill_catalog", protocol.KindBackground, skillCatalogPrompt)
+	freeHand, trim := a.freeHandEnabled(), a.promptTrimHeavySections()
+	if !trim && profile != config.AgentProfileCoding {
+		skillCatalogPrompt, err := a.buildSkillCatalogPrompt()
+		if err != nil {
+			return nil, err
 		}
+		sections = appendRuntimePromptSection(sections, "skill_catalog", protocol.KindBackground, skillCatalogPrompt)
+	}
+	// FreeHand keeps loaded instructions and host boundaries. The request's
+	// schemas already describe the tools, including newly enabled bundles.
+	if !trim || freeHand {
 		sections = appendRuntimePromptSection(sections, "active_skills", protocol.KindBackground, buildActiveSkillsPrompt(a.activeSkillStates()))
 	}
 	sections = appendRuntimePromptSection(sections, "environment", protocol.KindBackground, buildEnvironmentPrompt(a.environmentPromptInput(session...)))
-	sections = appendRuntimePromptSection(sections, "tool_availability", protocol.KindBackground, buildToolAvailabilityPromptForProfile(a.toolHandler.Catalog(), profile))
+	if !freeHand {
+		sections = appendRuntimePromptSection(sections, "tool_availability", protocol.KindBackground, buildToolAvailabilityPromptForProfile(a.toolHandler.Catalog(), profile))
+	}
 	// P4 prompt/context contributor: append sections contributed by active
 	// plugins (e.g. WASM plugins via pluginrt Manager.PromptSections). The
 	// default host contributes nothing; wiring sets the provider.

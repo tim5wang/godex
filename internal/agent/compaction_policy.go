@@ -555,7 +555,7 @@ func (a *Agent) maybeStartBackgroundCompaction(ctx context.Context) {
 		for _, msg := range memoryLayerMessages(memory.ContextLayers{Identity: memoryLayers.Identity, Core: memoryLayers.Core}) {
 			memoryIndexTokens += compress.CountTokens(protocol.MessageText(msg))
 		}
-		estimate := estimateContextBudget(system, history, memoryMessages, promptStateMessages, runtimeMessages, memoryIndexTokens, a.toolHandler.ActiveSchemas(), a.compactionTriggerTokens())
+		estimate := estimateContextBudget(system, a.workingHistory(ctx, history), memoryMessages, promptStateMessages, runtimeMessages, memoryIndexTokens, a.toolHandler.ActiveSchemas(), a.compactionTriggerTokens())
 		if !a.backgroundCompactionPressure(estimate) {
 			return
 		}

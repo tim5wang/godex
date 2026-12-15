@@ -74,6 +74,7 @@ func NormalizeMemoryMode(s string) string {
 const (
 	BuiltinDefault          = "default"
 	BuiltinMinimal          = "minimal"
+	BuiltinFreeHand         = "freehand"
 	BuiltinGeneralAssistant = "general-assistant"
 	BuiltinCoder            = "coder"
 	BuiltinResearcher       = "researcher"

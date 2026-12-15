@@ -209,6 +209,7 @@ func (a *Agent) RegisterTools() {
 }
 
 func (a *Agent) registerToolsWith(handler *tools.ToolHandler) {
+	a.syncWorkingContext(handler)
 	binding := a.SandboxBinding()
 	workspaceDir := binding.WorkspaceDir
 	tempDir := binding.TempDir

@@ -1088,6 +1088,20 @@ godex import claude --source ~/.claude --package claude-user
 - `type: stdio`：进程外 MCP server（JSON-RPC 2.0 over stdio），**任何语言实现都成为 GoDex 插件**——通过 `list_mcp_tools` / `call_mcp_tool` 调用工具、`list_mcp_prompts` / `get_mcp_prompt` 渲染 prompt；此外每个 stdio server 的工具会按 server 动态注册为一等工具（命名 `<server>__<tool>`，owner `mcp:<server>`，可独立卸载）。这是不引入 wazero 的「运行时拓展」桥接路径（进程外插件，与进程内 WASM 内核正交）。调用受会话 context 取消约束（取消会通过协议传给 server）。
 - `type: streamable-http`：远端 MCP server。传输与协议由官方 `modelcontextprotocol/go-sdk` 实现：连接时协商双方最高协议版本（2026-07-28 → 2024-11-05，`server/discover` 失败回退旧版 `initialize`）；服务端返回 `Mcp-Session-Id` 时自动在后续请求回传，不返回则按无 session 服务；`tools/list` 等列表自动翻页；网络错误按 SDK 的 `MaxRetries` 重试。`session_required` 现已是兼容保留字段，不再影响行为。
 
+## FreeHand 实验模板
+
+在 Web 新建对话时选择 **FreeHand**，或在已有会话中输入 `/agent freehand`。输入 `/agent default` 可恢复默认模板。切换模板会保留对话历史，比较首轮开销时请新建会话。
+
+FreeHand 初始开放 `bash`、`read_file`、`write_file`、`edit_file` 和 `tool_exchange`。模型可以按需启用工具包，“当前版本”等词不会自动启用联网工具。模板保留项目指令、已加载的技能、沙箱和审批策略，关闭长期记忆的自动召回和候选采集。自动压缩和循环保护仍然生效。
+
+每次模型请求的末尾会显示本次运行的轮次、估算上下文占用、窗口大小和已用时间。服务商返回用量时，后续请求还会显示累计输入、缓存读取和输出 token。缓存读取已计入输入。切换到下一次用户请求时重新计数。
+
+工具输出需要压缩或截断时，模型会收到预览和当前会话专用的 `tool-output://` 引用。模型可将引用传给 `read_file`，用 `offset` 和 `limit` 读取指定行。超长单行可按返回的续读提示继续读取。每条结果最多保存 8 MiB，远程执行器已经丢弃的内容无法恢复。原文可能包含敏感信息，保存在状态目录的 `.tool-results` 下，随会话删除或由现有的产物清理机制回收。保存失败时，能放入请求的原文会直接返回，超限结果仅返回带说明的预览。
+
+需要整理历史时，模型可通过 `tool_exchange(enable_bundles=["context"])` 加载 `working_context`。用 `inspect` 分页查看可整理的只读结果，再用 `drop` 省略、`replace` 写入标明来源的模型摘要，或用 `restore` 恢复。每批最多 20 个 ID，每次摘要仅针对一条，最多 1,024 字节。操作只改变后续模型请求里的内容，保留原始会话和工具调用配对。用户指令、审批、Shell、写入、任务回执和失败结果不能这样隐藏。已经移出当前历史的结果需要通过压缩存档或仍有效的输出引用查找。
+
+普通 FreeHand 会话不再因连续 12 轮工具调用而要求汇报，或在第 24 轮停用工具。显式轮次预算、受限任务策略、最大轮次、重复循环保护和上下文溢出恢复仍然生效。整理历史本身也会消耗请求，短任务通常无需主动整理。参见[分组评测和复跑方法](../examples/evals/README_freehand.md)。
+
 ## Slash Commands
 
 以下命令既可以在本地 `command` 模式使用，也会通过 Web / IM channel 复用同一套后端执行。

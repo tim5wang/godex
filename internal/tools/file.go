@@ -18,6 +18,18 @@ type readFileArgs struct {
 	IncludeLineNumbers *bool  `json:"include_line_numbers,omitempty"`
 }
 
+// ToolOutputPrefix addresses a retained result, never an arbitrary host path.
+const ToolOutputPrefix = "tool-output://"
+
+type outputReaderKey struct{}
+type outputReader func(context.Context, tooling.ReadFileLinesOptions) (string, error)
+
+// WithToolOutputReader keeps reads inside the registered read_file tool, after
+// its normal validation, activation, and permission checks.
+func WithToolOutputReader(ctx context.Context, read func(context.Context, tooling.ReadFileLinesOptions) (string, error)) context.Context {
+	return context.WithValue(ctx, outputReaderKey{}, outputReader(read))
+}
+
 func (a readFileArgs) effectiveOffset() int {
 	if a.Offset > 0 {
 		return a.Offset
@@ -66,7 +78,6 @@ func NewReadFileTool(workspace string) Tool {
 // given executor. The executor's FS (local or remote) is used for all file I/O.
 func NewReadFileToolWithExecutor(executor *tooling.WorkspaceExecutor) Tool {
 	return NewTypedTool(SpecFromDefinition(tooling.ReadFileDefinition(), map[string]string{}), func(ctx context.Context, args readFileArgs) (ToolResult, error) {
-		_ = ctx
 		if strings.TrimSpace(args.Path) == "" {
 			return ToolResult{}, fmt.Errorf("missing path argument")
 		}
@@ -76,12 +87,17 @@ func NewReadFileToolWithExecutor(executor *tooling.WorkspaceExecutor) Tool {
 			showNumbers = *args.IncludeLineNumbers
 		}
 
-		result, err := executor.ReadFileLines(tooling.ReadFileLinesOptions{
+		opts := tooling.ReadFileLinesOptions{
 			Path:               args.Path,
 			Offset:             args.effectiveOffset(),
 			Limit:              args.effectiveLimit(),
 			IncludeLineNumbers: showNumbers,
-		})
+		}
+		if read, _ := ctx.Value(outputReaderKey{}).(outputReader); read != nil && strings.HasPrefix(args.Path, ToolOutputPrefix) {
+			text, err := read(ctx, opts)
+			return ToolResult{Text: text}, err
+		}
+		result, err := executor.ReadFileLines(opts)
 		if err != nil {
 			return ToolResult{}, err
 		}

@@ -1,7 +1,43 @@
 import { describe, expect, it } from "vitest";
-import { toolIntent, toolOutcomeNote, toolSubject, toolVerb } from "./toolIntent";
+import { isTechnicalSubject, modelDescription, toolIntent, toolOutcomeNote, toolSubject, toolVerb } from "./toolIntent";
+
+describe("modelDescription", () => {
+  it("reads the line the model wrote about its own call", () => {
+    expect(modelDescription({ description: "Find TODOs in the internal packages" })).toBe(
+      "Find TODOs in the internal packages",
+    );
+  });
+
+  it("is empty when no description was sent", () => {
+    expect(modelDescription({ command: "ls" })).toBe("");
+    expect(modelDescription(undefined)).toBe("");
+    expect(modelDescription({ description: "   " })).toBe("");
+  });
+});
 
 describe("toolSubject", () => {
+  it("prefers the model's description over any heuristic, whatever the tool", () => {
+    // The regression this guards: a log of eleven `cd <workspace> && ...` commands
+    // all rendered the same identical prefix, so the rows looked as if they had no
+    // subject at all. The description is what tells them apart.
+    expect(
+      toolSubject("bash", { command: "cd /w && echo === internal ===", description: "Survey the internal packages" }),
+    ).toBe("Survey the internal packages");
+    expect(toolSubject("read_file", { path: "a.go", description: "Inspect the agent loop" })).toBe(
+      "Inspect the agent loop",
+    );
+  });
+
+  it("drops a leading `cd <workspace> && `, which is identical on every call", () => {
+    expect(toolSubject("bash", { command: "cd /Users/x/godex && pwd" })).toBe("pwd");
+    expect(toolSubject("bash", { command: "cd '/a b/c' && ls -la" })).toBe("ls -la");
+    expect(toolSubject("bash", { command: "cd /tmp; ls" })).toBe("ls");
+  });
+
+  it("keeps a command that is only a cd, rather than returning nothing", () => {
+    expect(toolSubject("bash", { command: "cd /tmp" })).toBe("cd /tmp");
+  });
+
   it("uses the command for a shell call — it is what identifies the call", () => {
     expect(toolSubject("bash", { command: "go test ./internal/tools" })).toBe("go test ./internal/tools");
   });
@@ -54,6 +90,12 @@ describe("toolIntent", () => {
     expect(toolIntent("read_file", { path: "a.go" })).toEqual({ verb: "Read", subject: "a.go", label: "Read a.go" });
   });
 
+  it("leads with the model's description when there is one", () => {
+    expect(toolIntent("bash", { command: "cd /w && ls", description: "Survey the repo layout" }).label).toBe(
+      "Ran Survey the repo layout",
+    );
+  });
+
   it("still says what it did when the subject is missing", () => {
     expect(toolIntent("read_file", {}).label).toBe("Read");
   });
@@ -64,6 +106,24 @@ describe("toolIntent", () => {
 
   it("shows the subject alone for an unknown tool that still names a target", () => {
     expect(toolIntent("mystery", { path: "x.log" }).label).toBe("x.log");
+  });
+});
+
+describe("isTechnicalSubject", () => {
+  it("sets paths and commands in monospace", () => {
+    expect(isTechnicalSubject("read_file")).toBe(true);
+    expect(isTechnicalSubject("bash")).toBe(true);
+  });
+
+  it("does not set a model-written sentence in monospace", () => {
+    // A description is prose; monospace would present a sentence as if it were a
+    // path, which is the look the log was already suffering from.
+    expect(isTechnicalSubject("bash", { description: "Survey the repo layout" })).toBe(false);
+    expect(isTechnicalSubject("read_file", { path: "a.go" })).toBe(true);
+  });
+
+  it("leaves an unknown tool in the text face", () => {
+    expect(isTechnicalSubject("mystery")).toBe(false);
   });
 });
 

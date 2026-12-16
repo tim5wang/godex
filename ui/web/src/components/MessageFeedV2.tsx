@@ -689,7 +689,7 @@ export const ToolCallRow = memo(
     // Paths, globs and shell commands are read character by character (a slash or a
     // flag matters), so they get the monospace face. Prose subjects — a delegated
     // task, a search query — read better in the text face.
-    const subjectIsMono = intent.subject !== "" && isTechnicalSubject(item.title);
+    const subjectIsMono = intent.subject !== "" && isTechnicalSubject(item.title, item.input);
     const outcome = toolOutcomeNote(item.input, item.output, item.error);
     const duration = item.status === "running" && item.startedAt ? (
       <RunningToolElapsed startedAt={item.startedAt} />

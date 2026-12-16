@@ -1,21 +1,24 @@
 /**
- * What a tool call was FOR, in one short phrase, derived from the tool name and
- * its input.
+ * What a tool call was FOR, in one short phrase, for the chat log.
  *
- * The backend's tool_call payload carries `name` and `input` but no purpose
- * field, and it should not: the purpose is a presentation question, and the same
- * call means different things to a reader than to the runtime. What the log was
- * missing was never more data, it was the subject of the sentence — "grep" alone
- * says nothing, "grep · TODO in internal/tools" says everything.
+ * Two sources, in strict priority order:
+ *
+ *  1. The model's own `description` argument. This is the best source and the
+ *     reason the bash schema asks for one: a program can see that a command
+ *     exists, but only the model knows what it was trying to find out. "Find
+ *     TODOs in the internal packages" is a sentence a reader understands; the
+ *     `cd ... && grep ...` it actually ran is not.
+ *  2. A subject derived from the tool name and its input, for every call whose
+ *     tool does not ask for a description (or which predates one).
  *
  * Two rules keep this honest:
  *
- *  1. Never invent. A tool whose input carries nothing addressable returns an
- *     empty intent, and the row then shows its plain name rather than a
- *     confident-sounding guess.
- *  2. Prefer the subject over the verb. A reader scanning a log already knows
- *     what `bash` is; which command it ran, or which file it touched, is the
- *     part that identifies this call among a hundred others.
+ *  - Never invent. A tool whose input carries nothing addressable returns an
+ *    empty intent, and the row then shows its plain name rather than a
+ *    confident-sounding guess.
+ *  - Prefer the subject over the verb. A reader scanning a log already knows
+ *    what `bash` is; what the call was about is the part that identifies it
+ *    among a hundred others.
  */
 
 type Input = Record<string, unknown> | undefined;
@@ -40,13 +43,37 @@ function first(input: Input, keys: string[]): string | undefined {
 }
 
 /**
- * A command collapsed to one readable line. Multi-line commands (heredocs,
- * `&&` chains) are cut at the first line break: the log row is one line, and the
- * full command stays available by expanding the row.
+ * A command collapsed to one readable line.
+ *
+ * Two normalisations, both about removing what the reader already knows:
+ *
+ *  - A leading `cd <workspace> && ` is dropped. The workspace is shown elsewhere
+ *    and is the same for every call in the session, so keeping it spent the whole
+ *    width of the row on identical text — which is exactly how a log of eleven
+ *    distinct commands came out looking like eleven identical ones.
+ *  - Multi-line commands (heredocs, `&&` chains) are cut at the first line break:
+ *    the row is one line, and the full command is one click away.
  */
 function oneLine(command: string, limit = 96): string {
-  const flat = command.split("\n")[0].replace(/\s+/g, " ").trim();
-  return flat.length > limit ? `${flat.slice(0, limit - 1).trimEnd()}…` : flat;
+  const flattened = command.split("\n")[0].replace(/\s+/g, " ").trim();
+  const withoutCd = flattened.replace(/^cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*/, "").trim();
+  const text = withoutCd || flattened;
+  return text.length > limit ? `${text.slice(0, limit - 1).trimEnd()}…` : text;
+}
+
+/**
+ * The line the model wrote about its own call.
+ *
+ * This is the highest-quality subject available and the reason the bash schema
+ * asks for a `description`: a program can see that a command exists, but only the
+ * model knows what it was trying to find out. "Find TODOs in the internal
+ * packages" is a sentence a reader understands; the `cd ... && grep ...` it ran
+ * is not.
+ *
+ * Any tool may carry one; tools that do not are unaffected.
+ */
+export function modelDescription(input: Input): string {
+  return first(input, ["description", "purpose", "intent"]) ?? "";
 }
 
 /**
@@ -55,6 +82,12 @@ function oneLine(command: string, limit = 96): string {
  */
 export function toolSubject(name: string, input: Input): string {
   const tool = (name || "").toLowerCase();
+
+  // A description beats every heuristic below, whatever the tool.
+  const described = modelDescription(input);
+  if (described) {
+    return described;
+  }
 
   // Shell: the command itself is the subject.
   if (tool === "bash" || tool === "shell" || tool === "sh") {
@@ -139,7 +172,12 @@ const TECHNICAL_SUBJECT_TOOLS = new Set([
 ]);
 
 /** Should this tool's subject be set in the monospace face? */
-export function isTechnicalSubject(name: string): boolean {
+export function isTechnicalSubject(name: string, input?: Input): boolean {
+  // A model-written description is prose whatever the tool: setting it in
+  // monospace would present a sentence as if it were a path.
+  if (input && modelDescription(input)) {
+    return false;
+  }
   return TECHNICAL_SUBJECT_TOOLS.has((name || "").toLowerCase());
 }
 
@@ -216,7 +254,10 @@ export interface ToolIntent {
  */
 export function toolIntent(name: string, input: Input): ToolIntent {
   const verb = toolVerb(name);
-  const subject = toolSubject(name, input);
+  // The model's own line beats anything derived here: it is the only source that
+  // knows why the call was made, and it is already written for a human.
+  const described = modelDescription(input);
+  const subject = described || toolSubject(name, input);
   if (!verb && !subject) {
     return { verb: "", subject: "", label: name || "" };
   }

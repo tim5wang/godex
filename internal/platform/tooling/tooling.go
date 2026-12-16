@@ -80,13 +80,14 @@ type ReadFileLinesOptions struct {
 
 // ReadFileLinesResult contains the read output and metadata.
 type ReadFileLinesResult struct {
-	Content    string
-	Path       string
-	TotalLines int
-	Truncated  bool
-	StartLine  int
-	EndLine    int
-	NextOffset int
+	Content      string
+	Path         string
+	TotalLines   int
+	Truncated    bool
+	StartLine    int
+	EndLine      int
+	NextOffset   int
+	FinalNewline string // LF, CRLF, or none. Empty when this page does not reach EOF.
 	// Image detection fields.
 	IsImage  bool   // true when file is a recognized image format
 	MimeType string // e.g. "image/png" when IsImage is true
@@ -170,6 +171,16 @@ func isStaticPNG(data []byte) bool {
 
 const maxImageReadBytes = 5 * 1024 * 1024 // 5MB cap for inline image reading
 
+func fileLines(content string) []string {
+	// A terminator belongs to the preceding line. Keep real blank lines
+	// but never invent a numbered line for the empty suffix after the last LF.
+	lines := strings.Split(content, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
 // ReadFileLines reads a text file with line-numbered output and smart defaults.
 func (e *WorkspaceExecutor) ReadFileLines(opts ReadFileLinesOptions) (ReadFileLinesResult, error) {
 	path := strings.TrimSpace(opts.Path)
@@ -251,7 +262,8 @@ func (e *WorkspaceExecutor) ReadFileLines(opts ReadFileLinesOptions) (ReadFileLi
 	if err != nil {
 		return ReadFileLinesResult{}, err
 	}
-	if len(data) > readFileDefaultMaxBytes {
+	byteCapped := len(data) > readFileDefaultMaxBytes
+	if byteCapped {
 		data = data[:readFileDefaultMaxBytes]
 	}
 
@@ -259,7 +271,7 @@ func (e *WorkspaceExecutor) ReadFileLines(opts ReadFileLinesOptions) (ReadFileLi
 	// Strip base64 images from markdown to reduce output size.
 	content = base64ImagePattern.ReplaceAllString(content, "![$1](data:image/png;base64,...[stripped])")
 
-	lines := strings.Split(content, "\n")
+	lines := fileLines(content)
 	totalLines := len(lines)
 
 	// Clamp offset.
@@ -268,6 +280,7 @@ func (e *WorkspaceExecutor) ReadFileLines(opts ReadFileLinesOptions) (ReadFileLi
 			Content:    "",
 			Path:       filepath.ToSlash(path),
 			TotalLines: totalLines,
+			Truncated:  byteCapped,
 		}, nil
 	}
 
@@ -286,11 +299,12 @@ func (e *WorkspaceExecutor) ReadFileLines(opts ReadFileLinesOptions) (ReadFileLi
 		}
 	}
 
-	endIdx := startIdx + limit
-	if endIdx > totalLines {
-		endIdx = totalLines
-	}
+	endIdx := startIdx + min(limit, totalLines-startIdx)
 	truncated := endIdx < totalLines
+	ending := ""
+	if !truncated && !byteCapped {
+		ending = finalNewline(content)
+	}
 
 	// Format output.
 	var out strings.Builder
@@ -301,7 +315,7 @@ func (e *WorkspaceExecutor) ReadFileLines(opts ReadFileLinesOptions) (ReadFileLi
 	} else {
 		for i := startIdx; i < endIdx; i++ {
 			out.WriteString(lines[i])
-			if i < endIdx-1 {
+			if i < endIdx-1 || (i == totalLines-1 && strings.HasSuffix(content, "\n")) {
 				out.WriteByte('\n')
 			}
 		}
@@ -314,16 +328,19 @@ func (e *WorkspaceExecutor) ReadFileLines(opts ReadFileLinesOptions) (ReadFileLi
 	nextOffset := 0
 	if truncated {
 		nextOffset = endIdx + 1
+	} else if byteCapped {
+		output += fmt.Sprintf("\n... (truncated at %d bytes, file continues)", readFileDefaultMaxBytes)
 	}
 
 	return ReadFileLinesResult{
-		Content:    output,
-		Path:       filepath.ToSlash(path),
-		TotalLines: totalLines,
-		Truncated:  truncated,
-		StartLine:  startIdx + 1,
-		EndLine:    endIdx,
-		NextOffset: nextOffset,
+		Content:      output,
+		Path:         filepath.ToSlash(path),
+		TotalLines:   totalLines,
+		Truncated:    truncated || byteCapped,
+		FinalNewline: ending,
+		StartLine:    startIdx + 1,
+		EndLine:      endIdx,
+		NextOffset:   nextOffset,
 	}, nil
 }
 
@@ -817,6 +834,17 @@ func (e *WorkspaceExecutor) WriteFile(path, content string) (string, error) {
 	return "OK", nil
 }
 
+func finalNewline(text string) string {
+	switch {
+	case strings.HasSuffix(text, "\r\n"):
+		return "CRLF"
+	case strings.HasSuffix(text, "\n"):
+		return "LF"
+	default:
+		return "none"
+	}
+}
+
 func (e *WorkspaceExecutor) EditFile(path, oldText, newText string) (string, error) {
 	root := e.getFS()
 	if root == nil {
@@ -848,7 +876,20 @@ func (e *WorkspaceExecutor) EditFile(path, oldText, newText string) (string, err
 	if err := root.WriteFile(path, []byte(newContent), 0644); err != nil {
 		return "", err
 	}
+	// For a line-changing edit, confirm the rendered ending without an
+	// extra read or exposing file contents in the tool receipt.
+	if strings.Contains(oldText, "\n") || strings.Contains(newText, "\n") {
+		return "OK. Applied one exact replacement, preserving all other bytes. Result " + editSummary(newContent), nil
+	}
 	return "OK", nil
+}
+
+func editSummary(content string) string {
+	lines := strings.Count(content, "\n")
+	if content != "" && !strings.HasSuffix(content, "\n") {
+		lines++
+	}
+	return fmt.Sprintf("(%d lines, %d bytes, final newline: %s)", lines, len(content), finalNewline(content))
 }
 
 type editRange struct {
@@ -951,7 +992,7 @@ func (e *WorkspaceExecutor) EditFileMulti(path string, edits []FileEdit) (string
 	if err := root.WriteFile(path, []byte(newContent), 0644); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Applied %d edit(s) to %s", len(edits), path), nil
+	return fmt.Sprintf("Applied %d edit(s) to %s %s. Each match was unique. All other bytes preserved.", len(edits), path, editSummary(newContent)), nil
 }
 
 // EditFilesMulti applies edits across MULTIPLE files in one call. Every file
@@ -965,26 +1006,31 @@ func (e *WorkspaceExecutor) EditFilesMulti(batches []FileEditBatch) (string, err
 	if len(batches) > maxFilesPerBatch {
 		return "", fmt.Errorf("too many files (%d); maximum is %d per call", len(batches), maxFilesPerBatch)
 	}
+	root := e.getFS()
+	if root == nil {
+		return "", fmt.Errorf("workspace fs unavailable")
+	}
 	seen := make(map[string]bool, len(batches))
 	for i, batch := range batches {
 		if strings.TrimSpace(batch.Path) == "" {
 			return "", fmt.Errorf("files[%d]: path must not be empty", i)
 		}
-		if seen[batch.Path] {
+		// Distinct spellings such as "a" and "./a" must not render two
+		// replacements from the same original and overwrite the first.
+		key, err := root.Abs(batch.Path)
+		if err != nil {
+			return "", fmt.Errorf("files[%d] (%s): %w", i, batch.Path, err)
+		}
+		if seen[key] {
 			return "", fmt.Errorf("files[%d]: duplicate path %q; merge its edits into a single files[] entry", i, batch.Path)
 		}
-		seen[batch.Path] = true
+		seen[key] = true
 		if len(batch.Edits) == 0 {
 			return "", fmt.Errorf("files[%d] (%s): edits must not be empty", i, batch.Path)
 		}
 		if len(batch.Edits) > maxEditsPerFile {
 			return "", fmt.Errorf("files[%d] (%s): too many edits (%d); maximum is %d per file", i, batch.Path, len(batch.Edits), maxEditsPerFile)
 		}
-	}
-
-	root := e.getFS()
-	if root == nil {
-		return "", fmt.Errorf("workspace fs unavailable")
 	}
 
 	// Phase 1: read + validate + render all files. Nothing is written here.
@@ -1012,13 +1058,16 @@ func (e *WorkspaceExecutor) EditFilesMulti(batches []FileEditBatch) (string, err
 		totalEdits += len(batch.Edits)
 	}
 
-	// Phase 2: write all files.
-	for _, f := range rendered {
+	// Report completed writes in request order. On an I/O error, a retry
+	// must not assume the earlier files still contain the original text.
+	var written strings.Builder
+	for i, f := range rendered {
 		if err := root.WriteFile(f.path, []byte(f.newContent), 0644); err != nil {
-			return "", fmt.Errorf("writing %s: %w", f.path, err)
+			return "", fmt.Errorf("writing %s: %w. Completed %d of %d files before failure%s", f.path, err, i, len(rendered), written.String())
 		}
+		fmt.Fprintf(&written, "\n%q: %d edit(s) %s", f.path, len(batches[i].Edits), editSummary(f.newContent))
 	}
-	return fmt.Sprintf("Applied %d edit(s) across %d file(s)", totalEdits, len(rendered)), nil
+	return fmt.Sprintf("Applied %d edit(s) across %d file(s). Each match was unique. All other bytes preserved.%s", totalEdits, len(rendered), written.String()), nil
 }
 
 func rangesOverlap(a, b editRange) bool {
@@ -1026,7 +1075,7 @@ func rangesOverlap(a, b editRange) bool {
 }
 
 func buildEditNotFoundError(oldText, content string) error {
-	lines := strings.Split(content, "\n")
+	lines := fileLines(content)
 	// Multi-line old_text: locate the file position where the longest line-wise
 	// prefix of old_text matches exactly, then report the FIRST diverging line
 	// with expected vs actual content. This is far more actionable than the
@@ -1047,10 +1096,10 @@ func buildEditNotFoundError(oldText, content string) error {
 		if bestMatched > 0 && bestStart >= 0 {
 			mismatchLine := bestStart + bestMatched + 1 // 1-based file line
 			expected := oldLines[bestMatched]
-			actual := ""
-			if bestStart+bestMatched < len(lines) {
-				actual = lines[bestStart+bestMatched]
+			if bestStart+bestMatched >= len(lines) {
+				return fmt.Errorf("old_text not found in file: match starting at line %d runs past EOF (final newline: %s). Remove the extra suffix from old_text. No changes made.", bestStart+1, finalNewline(content))
 			}
+			actual := lines[bestStart+bestMatched]
 			return fmt.Errorf("old_text not found in file\n\nClosest match starts at line %d (%d of %d lines matched).\nfirst mismatch at line %d:\n  expected: %q\n  actual:   %q\n\n- Re-read the region around line %d (read_file offset=%d) and copy old_text verbatim", bestStart+1, bestMatched, len(oldLines), mismatchLine, expected, actual, mismatchLine, mismatchLine)
 		}
 	}

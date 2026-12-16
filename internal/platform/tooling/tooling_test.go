@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/tim5wang/godex/internal/platform/workspacefs"
 )
 
 func TestSplitCommandLineSupportsQuotesAndEscapes(t *testing.T) {
@@ -593,6 +595,9 @@ func TestEditFilesMultiAppliesAcrossFiles(t *testing.T) {
 	if !strings.Contains(out, "2 file(s)") || !strings.Contains(out, "2 edit(s)") {
 		t.Fatalf("unexpected output: %q", out)
 	}
+	if !strings.Contains(out, `"a.txt": 1 edit(s) (2 lines, 17 bytes, final newline: LF)`) || !strings.Contains(out, `"b.txt": 1 edit(s) (2 lines, 16 bytes, final newline: LF)`) || strings.Contains(out, "shared") {
+		t.Fatalf("incomplete or leaky batch receipt: %q", out)
+	}
 	if got := readWorkspaceFile(t, workspace, "a.txt"); got != "alpha=100\nshared\n" {
 		t.Fatalf("a.txt = %q", got)
 	}
@@ -640,6 +645,40 @@ func TestEditFilesMultiRejectsDuplicatePaths(t *testing.T) {
 	}
 }
 
+type failingBatchWriter struct{ workspacefs.FS }
+
+func (w failingBatchWriter) WriteFile(path string, data []byte, mode os.FileMode) error {
+	if path == "b.txt" {
+		return os.ErrPermission
+	}
+	return w.FS.WriteFile(path, data, mode)
+}
+
+func TestEditFilesMultiAliasesAndPartialWrite(t *testing.T) {
+	root := t.TempDir()
+	for _, file := range []string{"a.txt", "b.txt", "c.txt"} {
+		writeWorkspaceFile(t, root, file, "one two")
+	}
+	executor := NewWorkspaceExecutor(root)
+	batches := []FileEditBatch{
+		{Path: "a.txt", Edits: []FileEdit{{OldText: "one", NewText: "first"}}},
+		{Path: "./a.txt", Edits: []FileEdit{{OldText: "two", NewText: "second"}}},
+		{Path: "c.txt", Edits: []FileEdit{{OldText: "two", NewText: "third"}}},
+	}
+	if _, err := executor.EditFilesMulti(batches); err == nil || !strings.Contains(err.Error(), "duplicate") || readWorkspaceFile(t, root, "a.txt") != "one two" {
+		t.Fatalf("alias validation failed: %v", err)
+	}
+	batches[1].Path = "b.txt"
+	executor.SetFS(failingBatchWriter{executor.getFS()})
+	_, err := executor.EditFilesMulti(batches)
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "Completed 1 of 3") || !strings.Contains(err.Error(), "a.txt") || !strings.Contains(err.Error(), "b.txt") {
+		t.Fatalf("missing partial completion: %v", err)
+	}
+	if readWorkspaceFile(t, root, "a.txt") != "first two" || readWorkspaceFile(t, root, "b.txt") != "one two" || readWorkspaceFile(t, root, "c.txt") != "one two" {
+		t.Fatal("wrong partial write")
+	}
+}
+
 func TestEditFilesMultiRejectsEmptyAndOversize(t *testing.T) {
 	workspace := t.TempDir()
 	writeWorkspaceFile(t, workspace, "a.txt", "alpha=1\n")
@@ -684,5 +723,64 @@ func TestRunCommandContextKillsProcessTreeOnCancel(t *testing.T) {
 	}
 	if elapsed > 10*time.Second {
 		t.Fatalf("expected prompt return after cancellation, took %v", elapsed)
+	}
+}
+
+func TestReadFileLinesExactEndings(t *testing.T) {
+	root := t.TempDir()
+	exec := NewWorkspaceExecutor(root)
+	for _, tc := range []struct {
+		raw, ending string
+		count       int
+	}{
+		{"", "", 0}, {"one", "none", 1}, {"one\n", "LF", 1}, {"\n", "LF", 1},
+		{"one\n\n", "LF", 2}, {"one\r\ntwo\r\n", "CRLF", 2}, {"one\n二", "none", 2},
+	} {
+		writeWorkspaceFile(t, root, "sample.txt", tc.raw)
+		for _, numbered := range []bool{false, true} {
+			got, err := exec.ReadFileLines(ReadFileLinesOptions{Path: "sample.txt", IncludeLineNumbers: numbered})
+			if err != nil || got.TotalLines != tc.count || got.EndLine != tc.count || got.Truncated || got.FinalNewline != tc.ending {
+				t.Fatalf("%q: %+v %v", tc.raw, got, err)
+			}
+			if numbered && strings.Count(got.Content, "\n") != tc.count || !numbered && got.Content != tc.raw {
+				t.Fatalf("changed %q to %q", tc.raw, got.Content)
+			}
+		}
+	}
+	writeWorkspaceFile(t, root, "sample.txt", "first\nsecond\n")
+	for _, tc := range []struct {
+		offset, limit, next int
+		ending              string
+	}{{1, 1, 2, ""}, {2, 1, 0, "LF"}, {3, 1, 0, ""}, {2, int(^uint(0) >> 1), 0, "LF"}} {
+		got, err := exec.ReadFileLines(ReadFileLinesOptions{Path: "sample.txt", Offset: tc.offset, Limit: tc.limit})
+		if err != nil || got.NextOffset != tc.next || got.FinalNewline != tc.ending || got.Truncated != (tc.next > 0) {
+			t.Fatalf("page %+v: %+v %v", tc, got, err)
+		}
+	}
+	writeWorkspaceFile(t, root, "sample.txt", strings.Repeat("x", readFileDefaultMaxBytes-1)+"\nmore")
+	got, err := exec.ReadFileLines(ReadFileLinesOptions{Path: "sample.txt"})
+	if err != nil || !got.Truncated || got.FinalNewline != "" || got.NextOffset != 0 || !strings.Contains(got.Content, "file continues") {
+		t.Fatalf("misleading byte limit, err=%v", err)
+	}
+}
+
+func TestEditFileEOFDiagnostics(t *testing.T) {
+	root := t.TempDir()
+	exec := NewWorkspaceExecutor(root)
+	for _, eol := range []string{"\n", "\r\n"} {
+		path := "flags.txt"
+		writeWorkspaceFile(t, root, path, "a"+eol+"b"+eol)
+		output, err := exec.EditFile(path, "b", "b"+eol+"c")
+		if err != nil || !strings.Contains(output, "3 lines") || !strings.Contains(output, "final newline: "+finalNewline(eol)) {
+			t.Fatalf("%q %v", output, err)
+		}
+		_, err = exec.EditFile(path, "b"+eol+"c"+eol+eol, "changed")
+		if err == nil || !strings.Contains(err.Error(), "past EOF") || strings.Contains(err.Error(), "offset=") {
+			t.Fatalf("wrong EOF diagnosis %v", err)
+		}
+		data, err := os.ReadFile(filepath.Join(root, path))
+		if err != nil || string(data) != "a"+eol+"b"+eol+"c"+eol {
+			t.Fatalf("unexpected edit %q %v", data, err)
+		}
 	}
 }

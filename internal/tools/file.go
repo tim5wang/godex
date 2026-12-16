@@ -122,13 +122,14 @@ func NewReadFileToolWithExecutor(executor *tooling.WorkspaceExecutor) Tool {
 		return ToolResult{
 			Text: readFileText(result),
 			Structured: map[string]interface{}{
-				"type":        "text",
-				"path":        result.Path,
-				"total_lines": result.TotalLines,
-				"truncated":   result.Truncated,
-				"start_line":  result.StartLine,
-				"end_line":    result.EndLine,
-				"next_offset": result.NextOffset,
+				"type":          "text",
+				"path":          result.Path,
+				"total_lines":   result.TotalLines,
+				"truncated":     result.Truncated,
+				"start_line":    result.StartLine,
+				"end_line":      result.EndLine,
+				"next_offset":   result.NextOffset,
+				"final_newline": result.FinalNewline,
 			},
 		}, nil
 	})
@@ -142,11 +143,21 @@ func NewReadFileToolWithExecutor(executor *tooling.WorkspaceExecutor) Tool {
 // cannot tell which is which — which is exactly the case that happens when
 // independent reads are issued together in one round.
 func readFileText(result tooling.ReadFileLinesResult) string {
-	if result.TotalLines > 0 {
-		return fmt.Sprintf("%s (lines %d-%d of %d):\n%s",
-			result.Path, result.StartLine, result.EndLine, result.TotalLines, result.Content)
+	if result.StartLine == 0 {
+		if result.Truncated {
+			return fmt.Sprintf("%s: beyond the readable byte limit", result.Path)
+		}
+		if result.TotalLines == 0 {
+			return result.Path + ": [empty file]"
+		}
+		return fmt.Sprintf("%s: past EOF (%d lines)", result.Path, result.TotalLines)
 	}
-	return fmt.Sprintf("%s:\n%s", result.Path, result.Content)
+	ending := ""
+	if result.FinalNewline != "" {
+		ending = " [final newline: " + result.FinalNewline + "]"
+	}
+	return fmt.Sprintf("%s (lines %d-%d of %d):%s\n%s",
+		result.Path, result.StartLine, result.EndLine, result.TotalLines, ending, result.Content)
 }
 
 // NewWriteFileTool creates a new write file tool.

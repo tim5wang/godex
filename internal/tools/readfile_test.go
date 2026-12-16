@@ -325,3 +325,27 @@ func TestReadFileBase64Stripping(t *testing.T) {
 		t.Fatalf("expected alt text preserved, got: %s", result.Content)
 	}
 }
+
+func TestReadFileShowsOnlyRealLinesAndFinalNewline(t *testing.T) {
+	root := t.TempDir()
+	read := NewReadFileTool(root)
+	for _, tc := range []struct {
+		raw    string
+		offset int
+		want   string
+	}{
+		{"x\ny\n", 1, "flags.txt (lines 1-2 of 2): [final newline: LF]\n     1\tx\n     2\ty\n"},
+		{"x\ny\n", 3, "flags.txt: past EOF (2 lines)"},
+		{"x\ny\n\n", 3, "flags.txt (lines 3-3 of 3): [final newline: LF]\n     3\t\n"},
+		{"x", 1, "flags.txt (lines 1-1 of 1): [final newline: none]\n     1\tx\n"},
+		{"", 1, "flags.txt: [empty file]"},
+	} {
+		if err := os.WriteFile(filepath.Join(root, "flags.txt"), []byte(tc.raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := read.Execute(t.Context(), map[string]any{"path": "flags.txt", "offset": tc.offset})
+		if err != nil || got != tc.want {
+			t.Fatalf("%q: %q %v", tc.raw, got, err)
+		}
+	}
+}

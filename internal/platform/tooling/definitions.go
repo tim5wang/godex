@@ -40,6 +40,22 @@ func BashDefinition() Definition {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
+				// The chat log shows this line in place of the raw command, so it has to
+				// be written for a human. A command is often unreadable as a label:
+				// `cd /very/long/workspace && echo "=== internal ==="` says nothing about
+				// what was learned, and a log of ten such steps reads as ten identical
+				// rows. Kept optional rather than required: a hard schema requirement
+				// turns a forgotten field into a failed tool call that the model must
+				// retry, and the frontend already falls back to the command itself.
+				"description": map[string]interface{}{
+					"type": "string",
+					"description": "Always include: one short line, in the user's language, saying what this command does or finds out — " +
+						"active voice, no internal reasoning. Do not echo the command text, its flags or its paths: the reader " +
+						"often sees this line without seeing the command. Simple commands need about 5–10 words: " +
+						"`ls` → \"List files in the current directory\"; `git status` → \"Show working tree status\". " +
+						"For pipes, chained steps or obscure flags, say what the whole thing accomplishes: " +
+						"`cd repo && grep -rn TODO internal` → \"Find TODOs in the internal packages\".",
+				},
 				"command": map[string]string{"type": "string"},
 				"timeout_seconds": map[string]string{
 					"type":        "integer",

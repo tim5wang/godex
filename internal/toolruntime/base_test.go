@@ -3,10 +3,12 @@ package toolruntime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/tim5wang/godex/internal/contracts/protocol"
 	"github.com/tim5wang/godex/internal/domain/automation"
 	"github.com/tim5wang/godex/internal/platform/stringutil"
 )
@@ -259,5 +261,45 @@ func TestRemoveStringDoesNotMutateInputSlice(t *testing.T) {
 	expected := []string{"core", "team"}
 	if !reflect.DeepEqual(filtered, expected) {
 		t.Fatalf("expected filtered slice %v, got %v", expected, filtered)
+	}
+}
+
+func TestActiveSchemasDuringBundleChanges(t *testing.T) {
+	h := NewToolHandler()
+	h.RegisterWithMeta(fakeTool{name: "always"}, ToolMeta{AlwaysActive: true})
+	h.RegisterWithMeta(fakeTool{name: "optional"}, ToolMeta{Bundle: "extra"})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			h.ActivateBundles("extra")
+			h.DeactivateBundles("extra")
+		}
+	}()
+	for range 100 {
+		for _, schemas := range [][]protocol.ToolSchema{h.ActiveSchemas(), h.ActiveSchemas("absent", "optional", "always", "always")} {
+			if len(schemas) < 1 || len(schemas) > 2 || schemas[0].Name != "always" || (len(schemas) == 2 && schemas[1].Name != "optional") {
+				t.Fatalf("unexpected schemas %v", schemas)
+			}
+		}
+		if len(h.Schemas()) != 2 || len(h.Schemas("always", "always", "absent")) != 1 {
+			t.Fatal("registration list changed")
+		}
+	}
+	<-done
+}
+
+func BenchmarkActiveSchemasFiveOf200(b *testing.B) {
+	h := NewToolHandler()
+	for i := range 200 {
+		h.RegisterWithMeta(fakeTool{name: fmt.Sprintf("tool%03d", i)}, ToolMeta{Bundle: "optional"})
+	}
+	h.SetActiveToolsExact("tool001", "tool007", "tool035", "tool042", "tool180")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if len(h.ActiveSchemas()) != 5 {
+			b.Fatal("wrong active tool count")
+		}
 	}
 }

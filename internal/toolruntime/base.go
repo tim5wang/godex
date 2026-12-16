@@ -393,6 +393,10 @@ func (h *ToolHandler) Get(name string) Tool {
 func (h *ToolHandler) List() []string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	return h.allNamesLocked()
+}
+
+func (h *ToolHandler) allNamesLocked() []string {
 	names := make([]string, 0, len(h.tools))
 	for name := range h.tools {
 		names = append(names, name)
@@ -532,14 +536,23 @@ func (h *ToolHandler) TaskCapabilitySchemas(ctx context.Context) []protocol.Tool
 func (h *ToolHandler) Schemas(names ...string) []protocol.ToolSchema {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.schemasFromNames(h.selectedNames(names...))
+	return h.schemasFromNames(h.selectedNamesLocked(names...))
 }
 
 // ActiveSchemas returns active tool schemas, optionally filtered by name.
 func (h *ToolHandler) ActiveSchemas(names ...string) []protocol.ToolSchema {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.schemasFromNames(h.activeNames(names...))
+	// The common path need only sort active names. Do not acquire nested
+	// read locks while an activation or registry replacement may be waiting.
+	if len(names) == 0 {
+		return h.schemasFromNames(h.activeNamesLocked())
+	}
+	selected := h.selectedNamesLocked(names...)
+	return h.schemasFromNames(slices.DeleteFunc(selected, func(name string) bool {
+		_, active := h.activeTools[name]
+		return !active
+	}))
 }
 
 // IsActive reports whether a tool is currently active.
@@ -982,36 +995,18 @@ func (h *ToolHandler) BundleForTool(name string) string {
 	return h.meta[name].Bundle
 }
 
-func (h *ToolHandler) selectedNames(names ...string) []string {
-	selected := make([]string, 0)
+func (h *ToolHandler) selectedNamesLocked(names ...string) []string {
 	if len(names) == 0 {
-		selected = h.List()
-	} else {
-		seen := make(map[string]struct{}, len(names))
-		for _, name := range names {
-			if _, ok := seen[name]; ok {
-				continue
-			}
-			if h.Get(name) == nil {
-				continue
-			}
-			seen[name] = struct{}{}
+		return h.allNamesLocked()
+	}
+	selected := make([]string, 0, len(names))
+	for _, name := range names {
+		if h.tools[name] != nil {
 			selected = append(selected, name)
 		}
-		sort.Strings(selected)
 	}
-	return selected
-}
-
-func (h *ToolHandler) activeNames(names ...string) []string {
-	selected := h.selectedNames(names...)
-	active := make([]string, 0, len(selected))
-	for _, name := range selected {
-		if h.IsActive(name) {
-			active = append(active, name)
-		}
-	}
-	return active
+	sort.Strings(selected)
+	return slices.Compact(selected)
 }
 
 func (h *ToolHandler) activeNamesLocked() []string {

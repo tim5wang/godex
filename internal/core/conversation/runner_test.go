@@ -1135,3 +1135,42 @@ func TestExecuteToolUsesKeepsOutputWhenToolReturnsError(t *testing.T) {
 		t.Fatalf("expected failed tool_result to persist is_error, got %+v", msg.Content[0])
 	}
 }
+
+func TestRunnerStopsBeforeCanceledRequests(t *testing.T) {
+	for _, when := range []string{"before-build", "during-build"} {
+		t.Run(when, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if when == "before-build" {
+				cancel()
+			}
+			built := false
+			caller := &fakeCaller{responses: []protocol.Response{{Content: []protocol.Block{protocol.TextBlock("unexpected")}}}}
+			result, err := Runner{
+				Caller: caller,
+				BuildRequest: func(context.Context) (protocol.Request, error) {
+					built = true
+					cancel()
+					return protocol.Request{}, nil
+				},
+				ExecuteTool: func(context.Context, string, map[string]any) (ToolExecutionResult, error) {
+					t.Fatal("unexpected tool")
+					return ToolExecutionResult{}, nil
+				},
+			}.Run(ctx)
+			if !errors.Is(err, context.Canceled) || result == nil || !result.Stopped || result.Metrics.ModelCalls != 0 || caller.calls != 0 || built != (when == "during-build") {
+				t.Fatalf("built=%t calls=%d result=%+v err=%v", built, caller.calls, result, err)
+			}
+		})
+	}
+}
+
+func TestEditMismatchIsNotAnUnavailableTool(t *testing.T) {
+	msg, _, err := ExecuteToolUses(t.Context(), []protocol.Block{protocol.ToolUseBlock("edit", "edit_file", nil)},
+		func(context.Context, string, map[string]any) (ToolExecutionResult, error) {
+			return ToolExecutionResult{}, errors.New("edits[0]: old_text not found in file: match runs past EOF")
+		}, nil, nil)
+	if err != nil || len(msg.Content) != 1 || !msg.Content[0].IsError || !strings.Contains(msg.Content[0].Content, `"code":"edit_mismatch"`) || !strings.Contains(msg.Content[0].Content, "final newline") {
+		t.Fatalf("unexpected failure: %+v %v", msg, err)
+	}
+}

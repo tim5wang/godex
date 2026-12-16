@@ -142,10 +142,21 @@ func applyDeliveryBudget(req protocol.Request, silentRounds, budget int) protoco
 	return req
 }
 
+func (r Runner) markInterrupted(result *Result, iteration int, model string, err error) {
+	result.Stopped = true
+	result.RecoveryHint = diagnosticRecoveryHint(iteration, nil)
+	r.emitPhase(PhaseEvent{Phase: PhaseInterrupted, Iteration: iteration, Model: model, Message: err.Error(), RecoveryHint: result.RecoveryHint})
+}
+
 func (r Runner) callModelForTurn(ctx context.Context, req protocol.Request, iteration int, options runnerOptions, state *runnerState) (*protocol.Response, bool, protocol.Request, error) {
 	result := state.result
 	overflowRecoveries := 0
 	for attempt := 0; ; attempt++ {
+		// Building or recovering a request can outlive the user's turn.
+		if err := ctx.Err(); err != nil {
+			r.markInterrupted(result, iteration, req.Model, err)
+			return nil, false, req, err
+		}
 		started := time.Now()
 		resp, streamed, firstTextAt, callErr := r.callModel(ctx, req)
 		result.Metrics.ModelCalls++
@@ -159,9 +170,7 @@ func (r Runner) callModelForTurn(ctx context.Context, req protocol.Request, iter
 		}
 		result.Metrics.ModelErrors++
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(callErr, context.Canceled) {
-			result.Stopped = true
-			result.RecoveryHint = diagnosticRecoveryHint(iteration, nil)
-			r.emitPhase(PhaseEvent{Phase: PhaseInterrupted, Iteration: iteration, Model: req.Model, Message: callErr.Error(), RecoveryHint: result.RecoveryHint})
+			r.markInterrupted(result, iteration, req.Model, callErr)
 			return nil, false, req, callErr
 		}
 		if r.OnContextOverflow != nil && r.IsContextOverflow != nil && overflowRecoveries < options.maxContextOverflowRecoveries && r.IsContextOverflow(callErr) {

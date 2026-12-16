@@ -289,6 +289,10 @@ func (r Runner) Run(ctx context.Context) (*Result, error) {
 	guard := options.newLoopGuard()
 	for turn := 0; turn < options.maxTurns; turn++ {
 		iteration := turn + 1
+		if err := ctx.Err(); err != nil {
+			r.markInterrupted(state.result, iteration, "", err)
+			return state.result, err
+		}
 		state.result.Turns = iteration
 
 		req, err := r.buildTurnRequest(ctx, iteration, state.reasoningMaxTokens)
@@ -967,7 +971,7 @@ func toolStuckWarningAfter(timeout time.Duration) time.Duration {
 func formatToolFailureOutput(name string, err error, execution ToolExecutionResult) string {
 	code := strings.TrimSpace(execution.Code)
 	if code == "" {
-		code = classifyToolErrorCode(err)
+		code = classifyToolErrorCode(name, err)
 	}
 	hint := strings.TrimSpace(execution.RecoveryHint)
 	if hint == "" {
@@ -1007,7 +1011,7 @@ func formatToolFailureOutput(name string, err error, execution ToolExecutionResu
 	return string(data)
 }
 
-func classifyToolErrorCode(err error) string {
+func classifyToolErrorCode(name string, err error) string {
 	if err == nil {
 		return ""
 	}
@@ -1016,6 +1020,8 @@ func classifyToolErrorCode(err error) string {
 	}
 	text := strings.ToLower(strings.TrimSpace(err.Error()))
 	switch {
+	case name == "edit_file" && strings.Contains(text, "old_text not found in file"):
+		return "edit_mismatch"
 	case strings.Contains(text, "timed out") || strings.Contains(text, "deadline exceeded"):
 		return "tool_timeout"
 	case strings.Contains(text, "permission"):
@@ -1029,6 +1035,9 @@ func classifyToolErrorCode(err error) string {
 
 func recoveryHintForToolFailure(name, code string) string {
 	tool := strings.ToLower(strings.TrimSpace(name))
+	if code == "edit_mismatch" {
+		return "Match the current file exactly, without displayed line numbers. A final newline is not an extra blank line."
+	}
 	if code == "tool_timeout" {
 		switch tool {
 		case "browser":

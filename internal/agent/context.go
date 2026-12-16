@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -224,7 +225,25 @@ func agentProfileFromContext(ctx context.Context) string {
 }
 
 func (a *Agent) activeToolSchemas(agentProfile string) []protocol.ToolSchema {
-	return a.toolHandler.ActiveSchemas()
+	schemas := a.toolHandler.ActiveSchemas()
+	// Keep the initial schemas byte-stable at the front when a bundle adds
+	// tools that alphabetically precede them. Never reactivate a disabled tool.
+	a.mu.Lock()
+	baseline, freeHand := a.templateToolBaseline, a.templateFreeHand
+	a.mu.Unlock()
+	if freeHand && len(baseline) > 0 {
+		slices.SortStableFunc(schemas, func(x, y protocol.ToolSchema) int {
+			xBase, yBase := slices.Contains(baseline, x.Name), slices.Contains(baseline, y.Name)
+			if xBase == yBase {
+				return 0
+			}
+			if xBase {
+				return -1
+			}
+			return 1
+		})
+	}
+	return schemas
 }
 
 func (a *Agent) toolSchemasForContext(ctx context.Context, agentProfile string) []protocol.ToolSchema {
@@ -600,7 +619,14 @@ func (a *Agent) buildVolatileTailMessages(ctx context.Context, memoryMessages, r
 		}
 	}
 	volatile = append(volatile, protocol.CloneMessages(runtimeMessages)...)
-	volatile = append(volatile, protocol.NewEphemeralTextMessage(protocol.KindBackground, buildEnvironmentDatePrompt(a.now())))
+	now := a.now()
+	var clock string
+	if a.freeHandEnabled() && !a.toolHandler.RestrictsToTaskCapabilities(ctx) {
+		clock = "Local time: " + now.Format(time.RFC3339+" Monday")
+	} else {
+		clock = buildEnvironmentDatePrompt(now)
+	}
+	volatile = append(volatile, protocol.NewEphemeralTextMessage(protocol.KindBackground, clock))
 	return volatile
 }
 

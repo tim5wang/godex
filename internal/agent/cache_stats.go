@@ -34,7 +34,7 @@ type sessionUsage struct {
 
 // record folds one provider usage event into the session running total.
 func (s *sessionUsage) record(event conversation.UsageEvent) {
-	if event.Response == nil || event.Response.Usage == nil {
+	if event.Response == nil || event.Response.Usage == nil || event.Response.Usage.Estimated {
 		return
 	}
 	usage := event.Response.Usage
@@ -54,7 +54,7 @@ func (s sessionUsage) snapshot() (input, output int64) {
 // aggregation. Events without usage data or without a real input are ignored
 // so failed/estimated calls don't distort the hit rate.
 func (s *sessionCacheStats) recordUsage(event conversation.UsageEvent) {
-	if event.Response == nil || event.Response.Usage == nil {
+	if event.Response == nil || event.Response.Usage == nil || event.Response.Usage.Estimated {
 		return
 	}
 	usage := event.Response.Usage

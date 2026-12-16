@@ -152,6 +152,14 @@ func (a *Agent) editWorkingContext(ctx context.Context, edit contextEdit) (tools
 	var out strings.Builder
 	fmt.Fprintf(&out, "%d eligible results (newest first), offset %d", len(v.ids), edit.Offset)
 	end := len(v.ids) - edit.Offset
+	if end <= 0 {
+		return tools.ToolResult{Text: out.String()}, nil
+	}
+	// Results are in transcript order. Walk the projected messages once,
+	// including sibling blocks in the same message for a conservative estimate.
+	visible := v.project(history)
+	suffix, next := 0, len(visible)
+	out.WriteString("\nEstimated tokens: original / visible / history from this message. Editing earlier results can invalidate that cache suffix. Prefer large, recent results when space is tight.")
 	for i := end - 1; i >= max(0, end-20); i-- {
 		id := v.ids[i]
 		r := v.results[id]
@@ -163,7 +171,11 @@ func (a *Agent) editWorkingContext(ctx context.Context, edit contextEdit) (tools
 				state = "summarized"
 			}
 		}
-		fmt.Fprintf(&out, "\n%q %s ~%d original tokens %s", id, r.name, compress.CountTokens(content), state)
+		for next > r.message {
+			next--
+			suffix += estimateMessage(visible[next])
+		}
+		fmt.Fprintf(&out, "\n%q %s %d/%d/%d %s", id, r.name, compress.CountTokens(content), compress.CountTokens(visible[r.message].Content[r.block].Content), suffix, state)
 	}
 	return tools.ToolResult{Text: out.String()}, nil
 }
@@ -178,7 +190,10 @@ func (a *Agent) workingHistory(ctx context.Context, history []protocol.Message) 
 	if usage.JobID != "" || !hasWorkingEdits(history) {
 		return history
 	}
-	v := indexWorkingView(history)
+	return indexWorkingView(history).project(history)
+}
+
+func (v workingView) project(history []protocol.Message) []protocol.Message {
 	var out []protocol.Message
 	for _, r := range v.results {
 		if r.replacement == "" {

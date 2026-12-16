@@ -67,3 +67,51 @@ func TestRuntimeTimezoneResolvesLocalWithoutGuessingFromOffset(t *testing.T) {
 		t.Fatalf("macOS zone path: %q", got)
 	}
 }
+
+func TestFreeHandEnvironmentKeepsBoundariesAndStablePrefix(t *testing.T) {
+	a := newTestAgent(t, 100000)
+	useFreeHand(t, a)
+	session := automation.SessionContext{Source: "web", ApprovalMode: "ask", SecurityProfile: "strict",
+		DefaultDelivery: automation.DeliveryTarget{Kind: "session", SessionID: "private-target-id"}}
+	ctx := tools.WithSessionContext(t.Context(), session)
+	in := a.environmentPromptInput(session)
+	short := buildFreeHandEnvironment(in)
+	if strings.Count(short, in.WorkspaceDir) != 1 || len(short) >= len(buildEnvironmentPrompt(in)) {
+		t.Fatalf("expected one root and shorter environment: %s", short)
+	}
+	for _, want := range []string{"Approval mode: ask", "Security profile: strict", "Interactive UI cards supported: true",
+		"omit delivery_target to inherit", tooling.AgentScratchDir, "not a write root", filepath.Join(".godex", "skills")} {
+		if !strings.Contains(short, want) {
+			t.Fatal("missing", want)
+		}
+	}
+	first, err := a.buildContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := a.now()
+	a.now = func() time.Time { return now.Add(24 * time.Hour) }
+	second, err := a.buildContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := func(build *BuildContextResult) string {
+		text := build.System
+		for _, msg := range build.Messages {
+			text += protocol.MessageText(msg)
+		}
+		return text
+	}
+	if prefix(first) != prefix(second) || !strings.Contains(prefix(first), short) || strings.Contains(prefix(first), "private-target-id") ||
+		!strings.Contains(first.RuntimeTail, now.Format(time.RFC3339)+" Friday") || !strings.Contains(second.RuntimeTail, "Saturday") {
+		t.Fatal("environment, privacy or clock boundary changed")
+	}
+	in.StateDir = filepath.Join(t.TempDir(), "external")
+	if !strings.Contains(buildFreeHandEnvironment(in), in.StateDir) {
+		t.Fatal("external path became relative")
+	}
+	in.ExecutionMode = tooling.ExecutionModeSSH
+	if !strings.Contains(buildFreeHandEnvironment(in), in.SkillsDir) {
+		t.Fatal("remote host path became relative")
+	}
+}

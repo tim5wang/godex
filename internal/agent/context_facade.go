@@ -63,7 +63,7 @@ func (a *Agent) InspectContextDetails(ctx context.Context, sessionID string) (Co
 	runtimeMessages, _ := a.collectRuntimeMessages(false)
 	volatileMessages := append(protocol.CloneMessages(memoryMessages), protocol.CloneMessages(runtimeMessages)...)
 
-	toolSchemas := a.toolHandler.ActiveSchemas()
+	toolSchemas := a.toolSchemasForContext(ctx, agentProfile)
 	triggerTokens := a.compactionTriggerTokens()
 	estimate := estimateContextBudget(system, history, memoryMessages, promptStateMessages, runtimeMessages, memoryIndexTokens, toolSchemas, triggerTokens)
 	pendingCount := 0

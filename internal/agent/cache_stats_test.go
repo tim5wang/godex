@@ -11,6 +11,14 @@ import (
 func TestSessionCacheStatsRecordUsage(t *testing.T) {
 	var stats sessionCacheStats
 
+	// Estimates are not provider usage.
+	estimated := conversation.UsageEvent{Response: &protocol.Response{Usage: &protocol.Usage{Estimated: true, InputTokens: 12, CacheReadTokens: 5, OutputTokens: 3}}}
+	stats.recordUsage(estimated)
+	var totals sessionUsage
+	totals.record(estimated)
+	if totals.InputTokens != 0 || totals.OutputTokens != 0 {
+		t.Fatal("estimate counted as reported usage")
+	}
 	// No usage data → ignored.
 	stats.recordUsage(conversation.UsageEvent{})
 	stats.recordUsage(conversation.UsageEvent{Response: &protocol.Response{}})

@@ -98,7 +98,11 @@ func (a *Agent) buildDynamicRuntimePromptSections(agentProfile string, session .
 	if !trim || freeHand {
 		sections = appendRuntimePromptSection(sections, "active_skills", protocol.KindBackground, buildActiveSkillsPrompt(a.activeSkillStates()))
 	}
-	sections = appendRuntimePromptSection(sections, "environment", protocol.KindBackground, buildEnvironmentPrompt(a.environmentPromptInput(session...)))
+	environment := buildEnvironmentPrompt
+	if freeHand {
+		environment = buildFreeHandEnvironment
+	}
+	sections = appendRuntimePromptSection(sections, "environment", protocol.KindBackground, environment(a.environmentPromptInput(session...)))
 	if !freeHand {
 		sections = appendRuntimePromptSection(sections, "tool_availability", protocol.KindBackground, buildToolAvailabilityPromptForProfile(a.toolHandler.Catalog(), profile))
 	}
@@ -263,6 +267,36 @@ func buildEnvironmentPrompt(input EnvironmentPromptInput) string {
 		"- Inbox and background updates are ephemeral runtime context and are not persisted automatically.",
 		"- Conversation history may be compacted automatically when it grows large.",
 	}
+	return strings.Join(appendEnvironmentPolicy(lines, input), "\n")
+}
+
+// Keep repeated workspace paths out of the shared prefix. Host directories
+// may be unrelated to a remote workspace, so only shorten local descendants.
+func buildFreeHandEnvironment(input EnvironmentPromptInput) string {
+	display := func(path string) string {
+		if input.ExecutionMode == tooling.ExecutionModeLocal && filepath.IsAbs(input.WorkspaceDir) {
+			if rel, err := filepath.Rel(input.WorkspaceDir, path); err == nil && filepath.IsLocal(rel) {
+				return rel
+			}
+		}
+		return path
+	}
+	lines := []string{
+		"# Environment",
+		fmt.Sprintf("GoDex %s | %s | %s | %s", input.Version.Version, input.Platform, input.Shell, input.Timezone),
+		"File paths are workspace-relative. Scratch: " + tooling.AgentScratchDir + " (permissions apply).",
+		"Inbox/background updates are ephemeral. History may be compacted.",
+	}
+	lines = appendEnvironmentPolicy(lines, input)
+	return strings.Join(append(lines,
+		"Workspace root: "+input.WorkspaceDir,
+		"Skills: "+display(input.SkillsDir),
+		"State: "+display(input.StateDir),
+		"Host output (not a write root): "+display(input.TempDir),
+	), "\n")
+}
+
+func appendEnvironmentPolicy(lines []string, input EnvironmentPromptInput) []string {
 	if input.ExecutionMode != "" {
 		lines = append(lines, "- Execution backend: "+input.ExecutionMode)
 	}
@@ -281,7 +315,7 @@ func buildEnvironmentPrompt(input EnvironmentPromptInput) string {
 	if input.HasDefaultDelivery {
 		lines = append(lines, "- Scheduled delivery: current session/channel supplied by the host; omit delivery_target to inherit it.")
 	}
-	return strings.Join(lines, "\n")
+	return lines
 }
 
 // buildEnvironmentDatePrompt renders the volatile clock/date/weekday. It is kept

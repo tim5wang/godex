@@ -47,7 +47,7 @@ func (a *Agent) ApplyTemplate(t templates.AgentTemplate) {
 		a.applyScopedMemory()
 	}
 
-	a.syncWorkingContext(a.toolHandler)
+	a.syncFreeHandTools(a.toolHandler)
 	plan := activation.Resolve(t, a.toolHandler.Catalog())
 	if plan.Mode == activation.RegistrationDefaults {
 		a.toolHandler.ResetActiveToolsToDefaults()

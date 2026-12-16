@@ -958,8 +958,11 @@ func (a *Agent) RunWithOptions(ctx context.Context, opts RunOptions) error {
 
 	maxTurns := a.maxTurns()
 	var meter *freeHandMeter
+	var info freeHandRuntimeInfo
 	if a.freeHandEnabled() && !a.toolHandler.RestrictsToTaskCapabilities(ctx) {
 		meter = &freeHandMeter{started: time.Now()}
+		info.session = opts.SessionID
+		ctx = context.WithValue(ctx, runtimeInfoKey{}, &info)
 		ctx = tools.WithToolOutputReader(ctx, a.readFreeHandOutput)
 	}
 	deliveryBudget := opts.MaxSilentToolRounds
@@ -1034,6 +1037,7 @@ func (a *Agent) RunWithOptions(ctx context.Context, opts RunOptions) error {
 			req := conversation.NewRequestFromAPIMessages(a.cfg.Model, a.cfg.MaxTokens, a.cfg.ReasoningEffort, build.System, apiMessages, build.ToolSchemas)
 			req.RuntimeTail = build.RuntimeTail
 			if meter != nil {
+				info.capture(req, build.TokenBreakdown)
 				req.RuntimeTail += "\n" + meter.status(build.TokenEstimate, compactionContextWindowTokensFromConfig(a.cfg))
 			}
 			req.ContextSources = build.ContextSources
@@ -1149,6 +1153,9 @@ func (a *Agent) RunWithOptions(ctx context.Context, opts RunOptions) error {
 			})
 		},
 		OnToolFinished: func(tool conversation.ExecutedTool) {
+			if meter != nil {
+				meter.recordTool(tool)
+			}
 			emit(events.EventToolCallFinished, events.ToolCallPayload{
 				ID:            tool.ID,
 				Name:          tool.Name,

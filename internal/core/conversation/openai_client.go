@@ -29,6 +29,8 @@ type OpenAIClient struct {
 	// maxCompletionTokens is learned from providers that explicitly reject
 	// max_tokens and require max_completion_tokens instead.
 	maxCompletionTokens atomic.Bool
+	// Learned per client only after an explicit unsupported-field error.
+	cacheFieldsUnsupported atomic.Bool
 }
 
 // NewOpenAIClient creates an OpenAI-compatible conversation client.
@@ -127,41 +129,35 @@ func (c *OpenAIClient) buildRequest(req protocol.Request, stream bool) ([]byte, 
 	return c.buildRequestBody(req, stream, true)
 }
 
-// doOpenAIRequest sends a request and learns the alternate token-limit field
-// only when the provider explicitly rejects max_tokens in favor of
-// max_completion_tokens. The learned choice is scoped to this client/profile.
+// Learn each compatibility switch at most once per request. A provider
+// may reject both max_tokens and cache routing fields in separate responses.
 func (c *OpenAIClient) doOpenAIRequest(ctx context.Context, req protocol.Request, stream, includeUsage bool) (*http.Response, []byte, []byte, error) {
-	body, err := c.buildRequestBody(req, stream, includeUsage)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	httpResp, err := c.do(ctx, body, stream)
-	if err != nil {
-		return nil, body, nil, err
-	}
-	if httpResp.StatusCode == http.StatusOK {
-		return httpResp, body, nil, nil
-	}
-
-	errorBody, _ := io.ReadAll(httpResp.Body)
-	if shouldUseMaxCompletionTokens(httpResp.StatusCode, body, errorBody) {
-		httpResp.Body.Close()
-		c.maxCompletionTokens.Store(true)
-		retryBody, buildErr := c.buildRequestBody(req, stream, includeUsage)
-		if buildErr != nil {
-			return nil, nil, nil, buildErr
+	var retriedTokens, retriedCache bool
+	for {
+		body, err := c.buildRequestBody(req, stream, includeUsage)
+		if err != nil {
+			return nil, nil, nil, err
 		}
-		retried, doErr := c.do(ctx, retryBody, stream)
-		if doErr != nil {
-			return nil, retryBody, nil, doErr
+		resp, err := c.do(ctx, body, stream)
+		if err != nil {
+			return nil, body, nil, err
 		}
-		if retried.StatusCode == http.StatusOK {
-			return retried, retryBody, nil, nil
+		if resp.StatusCode == http.StatusOK {
+			return resp, body, nil, nil
 		}
-		retryErrorBody, _ := io.ReadAll(retried.Body)
-		return retried, retryBody, retryErrorBody, nil
+		errorBody, _ := io.ReadAll(resp.Body)
+		switch {
+		case !retriedTokens && shouldUseMaxCompletionTokens(resp.StatusCode, body, errorBody):
+			retriedTokens = true
+			c.maxCompletionTokens.Store(true)
+		case !retriedCache && shouldDropPromptCacheFields(resp.StatusCode, body, errorBody):
+			retriedCache = true
+			c.cacheFieldsUnsupported.Store(true)
+		default:
+			return resp, body, errorBody, nil
+		}
+		resp.Body.Close()
 	}
-	return httpResp, body, errorBody, nil
 }
 
 // buildRequestBody builds the wire payload. includeUsage controls whether a
@@ -206,14 +202,16 @@ func (c *OpenAIClient) buildRequestBody(req protocol.Request, stream, includeUsa
 	}
 
 	wire := openAIRequest{
-		Model:                req.Model,
-		Stream:               stream,
-		Messages:             msgs,
-		Tools:                tools,
-		StreamOptions:        streamOptionsFor(stream, includeUsage),
-		ReasoningEffort:      normalizeOpenAIReasoningEffort(req.ReasoningEffort),
-		PromptCacheKey:       req.PromptCacheKey,
-		PromptCacheRetention: req.PromptCacheRetention,
+		Model:           req.Model,
+		Stream:          stream,
+		Messages:        msgs,
+		Tools:           tools,
+		StreamOptions:   streamOptionsFor(stream, includeUsage),
+		ReasoningEffort: normalizeOpenAIReasoningEffort(req.ReasoningEffort),
+	}
+	if !c.cacheFieldsUnsupported.Load() {
+		wire.PromptCacheKey = req.PromptCacheKey
+		wire.PromptCacheRetention = req.PromptCacheRetention
 	}
 	if c.maxCompletionTokens.Load() {
 		wire.MaxCompletionTokens = req.MaxTokens
@@ -435,6 +433,34 @@ type openAIResponse struct {
 	Error   *streamWireError `json:"error,omitempty"`
 	Choices []openAIChoice   `json:"choices"`
 	Usage   openAIUsage      `json:"usage,omitempty"`
+}
+
+func shouldDropPromptCacheFields(statusCode int, requestBody, errorBody []byte) bool {
+	if statusCode != http.StatusBadRequest {
+		return false
+	}
+	var failure struct {
+		Error struct {
+			Code    string
+			Param   string
+			Message string
+		}
+	}
+	if json.Unmarshal(errorBody, &failure) != nil {
+		return false
+	}
+	e := failure.Error
+	if e.Param != "prompt_cache_key" && e.Param != "prompt_cache_retention" {
+		return false
+	}
+	// Check the top-level request so matching text in a message or a tool
+	// schema cannot trigger a second retry after the fields have been removed.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(requestBody, &fields) != nil || fields[e.Param] == nil {
+		return false
+	}
+	msg := strings.ToLower(e.Message)
+	return e.Code == "unknown_parameter" || e.Code == "unsupported_parameter" || strings.Contains(msg, "unknown parameter") || strings.Contains(msg, "unsupported parameter")
 }
 
 type openAIUsage struct {

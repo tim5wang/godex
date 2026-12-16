@@ -397,6 +397,58 @@ func TestOpenAIClientStreamIncludesUsage(t *testing.T) {
 	}
 }
 
+func TestCacheFallbackRequiresUnsupportedTopLevelField(t *testing.T) {
+	bad := []byte(`{"error":{"param":"prompt_cache_key","code":"unknown_parameter"}}`)
+	if shouldDropPromptCacheFields(400, []byte(`{"tools":[{"prompt_cache_key":true}]}`), bad) ||
+		shouldDropPromptCacheFields(400, []byte(`{"prompt_cache_key":"k"}`), []byte(`{"error":{"param":"prompt_cache_key","code":"invalid_value"}}`)) {
+		t.Fatal("unexpected cache fallback")
+	}
+}
+
+// TestOpenAIClientFallsBackWithoutPromptCacheFields covers openai_compatible
+// providers that reject the OpenAI cache routing fields. The client retries
+// without both fields and remembers the provider constraint for later calls.
+func TestOpenAIClientFallsBackWithoutPromptCacheFields(t *testing.T) {
+	var attempts []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf := new(bytes.Buffer)
+		_, _ = buf.ReadFrom(r.Body)
+		body := buf.String()
+		attempts = append(attempts, body)
+		if strings.Contains(body, `"prompt_cache_key"`) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Unknown parameter: prompt_cache_key","type":"invalid_request_error","param":"prompt_cache_key","code":"unknown_parameter"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer server.Close()
+
+	client := NewOpenAIClient(server.URL, "test-key", 5*time.Second)
+	req := protocol.Request{
+		Model:                "compatible-model",
+		PromptCacheKey:       "session-abc",
+		PromptCacheRetention: protocol.CacheRetentionLong,
+	}
+	if _, err := client.Call(context.Background(), req); err != nil {
+		t.Fatalf("openai-compatible call with cache-field fallback: %v", err)
+	}
+	if len(attempts) != 2 {
+		t.Fatalf("expected 2 attempts (with + without cache fields), got %d", len(attempts))
+	}
+	if !strings.Contains(attempts[0], `"prompt_cache_key"`) {
+		t.Fatalf("first attempt should include prompt_cache_key, got: %s", attempts[0])
+	}
+	if strings.Contains(attempts[1], `"prompt_cache_key"`) || strings.Contains(attempts[1], `"prompt_cache_retention"`) {
+		t.Fatalf("retry should omit both cache fields, got: %s", attempts[1])
+	}
+	if _, err := client.Call(t.Context(), req); err != nil || len(attempts) != 3 || strings.Contains(attempts[2], "prompt_cache_key") {
+		t.Fatal("expected client to remember unsupported cache fields")
+	}
+}
+
 // TestOpenAIClientStreamFallbackWithoutStreamOptions covers providers that
 // reject stream_options with HTTP 400: the client must retry once without it
 // so requests keep working (only usage observability is lost).

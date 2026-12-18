@@ -1,4 +1,4 @@
-import { AutoComplete, Avatar, Badge, Button, Empty, Input, Popconfirm, Popover, Select, Skeleton, Space, Tooltip, Typography } from "antd";
+import { AutoComplete, Avatar, Badge, Button, Drawer, Empty, Input, Popconfirm, Popover, Select, Skeleton, Space, Tooltip, Typography } from "antd";
 import {
   ApiOutlined,
   ClockCircleOutlined,
@@ -16,11 +16,12 @@ import {
   SwapOutlined,
   VerticalRightOutlined,
 } from "@ant-design/icons";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ControlNode, ListedSession, SkillCatalogEntry } from "../../../lib/types";
 import type { AgentTemplate } from "../../../lib/api";
 import { useI18n } from "../../../i18n";
 import { filterSessions, groupSessionsByWorkspace, isTempDir } from "./sessionGroups";
+import { isNarrowViewport } from "./layoutStore";
 import type { WorkspaceGroup, WorkspaceGroupType } from "./sessionGroups";
 import {
   INITIAL_COLLAPSE_STATE,
@@ -315,19 +316,32 @@ function NewChatWorkspacePopover(props: {
     setExecMode("");
     setOpen(false);
   };
-  return (
-    <Popover
-      open={open}
-      onOpenChange={setOpen}
-      trigger="click"
-      placement="bottomLeft"
-      content={
-        <div style={{ display: "flex", flexDirection: "column", gap: 8, width: 320 }}>
+  // The panel was a fixed 320px popover anchored to the rail's 48px icon strip,
+  // so on a phone it hung off the right edge of the screen with its labels cut
+  // away. Narrow viewports get a bottom sheet instead: it is anchored to the
+  // screen rather than to the icon, spans the full width, and drops the panel's
+  // 12px type and small controls in favour of tap-sized ones.
+  const [isPhone, setIsPhone] = useState(() => isNarrowViewport());
+  useEffect(() => {
+    const onResize = () => setIsPhone(isNarrowViewport());
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+    };
+  }, []);
+  const formBody = (
+    <div
+      className="chat-v2-new-chat-form"
+      data-phone={isPhone ? "true" : "false"}
+      style={{ display: "flex", flexDirection: "column", gap: isPhone ? 12 : 8, width: isPhone ? "100%" : 320 }}
+    >
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {t("chat.chatV2Rail.workspaceDirHint")}
           </Typography.Text>
           <AutoComplete
-            autoFocus
+            autoFocus={!isPhone}
             allowClear
             options={historyDirs.map((dir) => ({
               value: dir,
@@ -347,7 +361,7 @@ function NewChatWorkspacePopover(props: {
               {t("chat.chatV2Rail.templateLabel")}
             </Typography.Text>
             <Select
-              size="small"
+              size={isPhone ? "middle" : "small"}
               style={{ flex: 1 }}
               value={template}
               onChange={(value) => {
@@ -382,7 +396,7 @@ function NewChatWorkspacePopover(props: {
             </Typography.Text>
             <Select
               mode="multiple"
-              size="small"
+              size={isPhone ? "middle" : "small"}
               allowClear
               loading={props.skillsLoading}
               placeholder={t("chat.chatV2Rail.skillsPlaceholder")}
@@ -407,7 +421,7 @@ function NewChatWorkspacePopover(props: {
               {t("chat.chatV2Rail.execModeLabel")}
             </Typography.Text>
             <Select
-              size="small"
+              size={isPhone ? "middle" : "small"}
               allowClear
               disabled={isACPTemplate}
               style={{ flex: 1 }}
@@ -435,12 +449,32 @@ function NewChatWorkspacePopover(props: {
           <Typography.Text type="secondary" style={{ fontSize: 11 }}>
             {isACPTemplate ? t("chat.chatV2Rail.execModeHintACP") : t("chat.chatV2Rail.execModeHint")}
           </Typography.Text>
-          <Button type="primary" size="small" onClick={submit}>
+          <Button type="primary" size={isPhone ? "middle" : "small"} block={isPhone} onClick={submit}>
             {t("chat.chatV2Rail.newChat")}
           </Button>
-        </div>
-      }
-    >
+    </div>
+  );
+  if (isPhone) {
+    return (
+      <>
+        <span className="chat-v2-new-chat-trigger" style={{ display: "inline-flex" }} onClick={() => setOpen(true)}>
+          {props.children}
+        </span>
+        <Drawer
+          open={open}
+          onClose={() => setOpen(false)}
+          placement="bottom"
+          height="auto"
+          title={t("chat.chatV2Rail.newChat")}
+          styles={{ body: { paddingBottom: "max(16px, env(safe-area-inset-bottom))" } }}
+        >
+          {formBody}
+        </Drawer>
+      </>
+    );
+  }
+  return (
+    <Popover open={open} onOpenChange={setOpen} trigger="click" placement="bottomLeft" content={formBody}>
       {props.children}
     </Popover>
   );

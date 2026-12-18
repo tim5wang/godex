@@ -226,17 +226,34 @@ const WatchScopesHeader = "X-Godex-Watch-Scopes"
 // target node beyond these fields. RelayTrustHeader is deliberately absent: the
 // target's own relay agent generates it, and honouring a forwarded copy would
 // let any caller claim relay trust.
+//
+// Range / If-Range are here for large-file downloads. They can only select a byte
+// window of a response the caller was already entitled to read, so forwarding them
+// grants no new reach — while WITHOUT them a node's 206/Content-Range support is
+// unreachable through the relay and every remote download must restart at byte 0.
+// The response side needs no companion entry: the proxy already copies every
+// response header from the node (see serveAuthorized), so Content-Range and
+// Accept-Ranges come back on their own.
 var relayForwardedHeaders = []string{
 	"Content-Type",
 	"Authorization",
 	"Accept",
 	"Last-Event-ID",
+	"Range",
+	"If-Range",
 	WatchScopesHeader,
 }
 
 var providerForwardedHeaders = []string{
 	"Content-Type", "Content-Encoding", "Accept", "X-Api-Key", protocol.ProviderCallIDHeader,
 }
+
+// FileDownloadPath is the node-side workspace file-download route.
+//
+// Exported and shared because the timeout exemption below is keyed on it: if the
+// route were renamed in httpapi while the exemption kept the old string, large
+// downloads would silently go back to being cut at the 60 s forward timeout.
+const FileDownloadPath = "/files/download"
 
 // defaultForwardTimeout bounds non-streaming forwarded requests when the
 // handler has no explicit Timeout. Without it a node that silently stops
@@ -249,6 +266,43 @@ const defaultForwardTimeout = 60 * time.Second
 // event stream, which must never be cut by the default forward timeout.
 func isSSEStream(r *http.Request) bool {
 	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream")
+}
+
+// isSlowByteStream reports whether the request moves a file body whose duration
+// is a function of the file size, not of a handler bug.
+//
+// A workspace download is the case this exists for: a multi-GB file over a slow
+// link legitimately takes longer than defaultForwardTimeout, and the old
+// behaviour (cut at 60 s) handed the browser a truncated file that looked like a
+// complete one. Exempting it is honest — the connection still ends when the
+// client goes away (the forward follows the client context) or when the relay
+// link fails — instead of pretending the transfer fits a fixed request budget.
+//
+// Deliberately NOT done by faking an SSE Accept header from the client: that
+// would make the exemption invisible to whoever next reads this file.
+func isSlowByteStream(r *http.Request, path string) bool {
+	return r.Method == http.MethodGet && path == FileDownloadPath
+}
+
+// forwardTimeout decides the budget for one forwarded request: zero means "follow
+// the client context", i.e. no proxy-imposed deadline.
+//
+// Extracted so the exemption rules are testable as DATA rather than only by
+// waiting out a 60 s default.
+func (p *ProxyHandler) forwardTimeout(r *http.Request, path string) time.Duration {
+	if p.Timeout > 0 {
+		return p.Timeout
+	}
+	if isSSEStream(r) || isSlowByteStream(r, path) {
+		return 0
+	}
+	timeout := defaultForwardTimeout
+	// Allow for desktop authorization and a package download (up to
+	// two minutes) before the helper reports its listening port.
+	if r.Method == http.MethodPost && path == DesktopVNCStartPath {
+		timeout = 135 * time.Second
+	}
+	return timeout
 }
 
 // isMutatingMethod reports whether an HTTP method changes server state.
@@ -458,15 +512,7 @@ func (p *ProxyHandler) serveAuthorized(w http.ResponseWriter, r *http.Request, n
 		req.Headers[VouchIdentityHeader] = vouch
 	}
 
-	timeout := p.Timeout
-	if timeout <= 0 && !isSSEStream(r) {
-		timeout = defaultForwardTimeout
-		// Allow for desktop authorization and a package download (up to
-		// two minutes) before the helper reports its listening port.
-		if r.Method == http.MethodPost && path == DesktopVNCStartPath {
-			timeout = 135 * time.Second
-		}
-	}
+	timeout := p.forwardTimeout(r, path)
 	ctx := r.Context()
 	var cancel context.CancelFunc
 	if timeout > 0 {

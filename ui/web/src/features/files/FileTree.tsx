@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Tree, Spin, Tooltip, message, Menu } from "antd";
 import type { MenuProps } from "antd";
-import { FolderOutlined, FolderOpenOutlined, FileOutlined, CopyOutlined, EditOutlined, DeleteOutlined, UploadOutlined } from "@ant-design/icons";
+import { FolderOutlined, FolderOpenOutlined, FileOutlined, CopyOutlined, EditOutlined, DeleteOutlined, UploadOutlined, DownloadOutlined } from "@ant-design/icons";
 import type { DataNode } from "antd/es/tree";
 import { useSettingsStore } from "../../store/settings";
 import { listFiles, statFile, type FileEntry, type FileSearchResult, type FileStat } from "../../lib/api";
@@ -9,6 +9,8 @@ import { writeClipboardText } from "../../lib/clipboard";
 import { useI18n } from "../../i18n";
 import type { Locale } from "../../store/locale";
 import { fileIcon } from "./fileIcon";
+import { DownloadError, downloadFailureMessageKey, downloadLeafName, downloadWorkspaceFile } from "./fileDownload";
+import { formatBytes } from "../../lib/byteSize";
 import {
   FileTooltipBody,
   fileStatCacheFor,
@@ -302,6 +304,31 @@ export default function FileTree({
 
   const targetDir = contextMenu.isLeaf ? (contextMenu.path.substring(0, contextMenu.path.lastIndexOf("/") || 0) || ".") : contextMenu.path;
 
+  // Download runs for the entry the menu was opened on. The result is reported for the
+  // path captured HERE, not for whatever is selected by the time the transfer ends.
+  const handleDownload = async (path: string) => {
+    closeContextMenu();
+    const hide = message.loading(t("files.downloading", { name: downloadLeafName(path) }), 0);
+    try {
+      const result = await downloadWorkspaceFile({ token, path, root: workspaceRoot, relayNode });
+      hide();
+      // streamed=false means the browser lacked the File System Access API and the file
+      // was handed to the browser's own download flow instead of a save dialog.
+      message.success(
+        t("files.downloaded", { name: result.fileName, size: formatBytes(result.bytes) }),
+      );
+    } catch (err) {
+      hide();
+      if (err instanceof DownloadError) {
+        // Cancellation is the user's own choice: say nothing rather than an error toast.
+        if (err.kind === "cancelled") return;
+        message.error(t(downloadFailureMessageKey(err.kind), undefined, err.message));
+        return;
+      }
+      message.error(t("files.downloadFailed_failed", undefined, err instanceof Error ? err.message : String(err)));
+    }
+  };
+
   const contextMenuItems: MenuProps["items"] = [
     {
       key: "new-file",
@@ -321,6 +348,16 @@ export default function FileTree({
       icon: <UploadOutlined />,
       onClick: () => { closeContextMenu(); onUploadTo(targetDir); },
     }] : []),
+    // A folder cannot be downloaded: the label says so and the item is disabled, which is
+    // clearer than hiding it (a missing entry looks like a missing feature) or letting the
+    // request fail after the click.
+    {
+      key: "download",
+      label: contextMenu.isLeaf ? t("files.download") : t("files.downloadFolderUnavailable"),
+      icon: <DownloadOutlined />,
+      disabled: !contextMenu.isLeaf,
+      onClick: () => { void handleDownload(contextMenu.path); },
+    },
     { type: "divider" },
     {
       key: "copy-relative",

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/tim5wang/godex/internal/core/config"
 	"github.com/tim5wang/godex/internal/platform/workspacefs"
+	"github.com/tim5wang/godex/internal/services/relay"
 )
 
 // Upload bounds. workspacefs.FS has no streaming write API (WriteFile takes a
@@ -87,6 +89,69 @@ func registerFileRoutes(mux *http.ServeMux, protected func(http.Handler) http.Ha
 			"content": string(data),
 			"size":    len(data),
 		})
+	})))
+
+	// GET /files/download?path=<rel>&root=<workspace>
+	//
+	// The streaming counterpart to /files/read: /files/read buffers the WHOLE file
+	// into memory and returns it as JSON, which is why it cannot serve a large
+	// file. This route never holds more than downloadChunkBytes at once, so a
+	// multi-GB workspace file transfers with a flat heap.
+	//
+	// Reached from the Web UI in BOTH modes through the same URL shape: locally it
+	// is this handler, and in relay mode the center forwards
+	// /control/nodes/{id}/proxy/files/download here (relay.FileDownloadPath is the
+	// shared constant the proxy's timeout exemption is keyed on).
+	mux.Handle("GET "+relay.FileDownloadPath, protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fsys, err := resolveFileRoot(r, manager)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		defer fsys.Close()
+		path := r.URL.Query().Get("path")
+		if path == "" {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("path is required"))
+			return
+		}
+		// Stat BEFORE opening so the three failure classes stay distinguishable:
+		// a directory, a missing file and a permission denial are different
+		// problems with different fixes, and the Web UI branches on the status.
+		info, err := fsys.Stat(path)
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
+		if info.IsDir() {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("%s is a directory; only files can be downloaded", path))
+			return
+		}
+		file, err := fsys.Open(path)
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
+		defer file.Close()
+
+		name := downloadFileName(path)
+		// mime.FormatMediaType emits RFC 5987 `filename*=utf-8''...` when the name
+		// has non-ASCII bytes, so a Chinese filename survives instead of being
+		// mangled or dropped by the browser.
+		if disposition := mime.FormatMediaType("attachment", map[string]string{"filename": name}); disposition != "" {
+			w.Header().Set("Content-Disposition", disposition)
+		}
+		if contentType := mime.TypeByExtension(filepath.Ext(name)); contentType != "" {
+			w.Header().Set("Content-Type", contentType)
+		} // else ServeContent sniffs the first 512 bytes; an empty type is not a guess.
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+
+		// ServeContent is what makes Range / If-Range / HEAD / Content-Range work,
+		// so resume is a property of this handler rather than a second code path.
+		// Everything else here exists to feed it a writer that releases each chunk
+		// instead of accumulating the file.
+		stream := &chunkFlushWriter{ResponseWriter: w, buf: make([]byte, 0, downloadChunkBytes)}
+		defer func() { _ = stream.Flush() }()
+		http.ServeContent(stream, r, name, info.ModTime(), file)
 	})))
 
 	mux.Handle("GET /files/stat", protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -485,6 +550,74 @@ func resolveFileRootFromParam(r *http.Request, manager *config.Manager, root str
 	return workspacefs.New(root)
 }
 
+// downloadChunkBytes is how much of a file is buffered before one flush turns it
+// into a stream chunk.
+//
+// It is the whole point of this route on the relay path: streamWriter.Write only
+// fills a buffer, and only Flush() converts that buffer into a FrameStream. A
+// handler that never flushes therefore ships the entire file inside ONE frame at
+// Close() — which is what made a large download exhaust the node's heap.
+//
+// 256 KiB, not larger: each chunk becomes ONE relay frame (base64'd inside JSON)
+// and the hub bounds a frame write with a 5 s deadline (hubConn.write), so an
+// over-sized chunk would time out the link on a slow uplink before it helped.
+// The buffer is allocated once per request and reused, so heap use is one chunk
+// regardless of file size.
+const downloadChunkBytes = 256 << 10
+
+// chunkFlushWriter writes through to the underlying ResponseWriter in bounded
+// pieces, flushing after each one.
+type chunkFlushWriter struct {
+	http.ResponseWriter
+	buf []byte
+}
+
+func (c *chunkFlushWriter) Write(p []byte) (int, error) {
+	c.buf = append(c.buf, p...)
+	if len(c.buf) >= downloadChunkBytes {
+		if err := c.Flush(); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
+}
+
+// Flush releases whatever is buffered and pushes it to the client immediately.
+// Safe to call on an empty buffer and safe to call twice (the deferred flush after
+// ServeContent returns is a no-op when the last chunk was already sent).
+func (c *chunkFlushWriter) Flush() error {
+	if len(c.buf) == 0 {
+		return nil
+	}
+	if _, err := c.ResponseWriter.Write(c.buf); err != nil {
+		return err
+	}
+	c.buf = c.buf[:0]
+	if flusher, ok := c.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	return nil
+}
+
+// downloadFileName is the leaf of a workspace-relative path.
+//
+// Backslashes are treated as separators too: the path may have come from a client
+// that normalized it differently, and a name containing one would otherwise reach
+// Content-Disposition intact.
+func downloadFileName(path string) string {
+	trimmed := strings.TrimRight(path, "/\\")
+	leaf := trimmed
+	if idx := strings.LastIndexAny(trimmed, "/\\"); idx >= 0 {
+		leaf = trimmed[idx+1:]
+	}
+	if leaf == "" || leaf == "." {
+		// Non-empty on purpose: an empty filename makes FormatMediaType return ""
+		// and the browser then falls back to the URL's own last segment.
+		return "download"
+	}
+	return leaf
+}
+
 func writeFileError(w http.ResponseWriter, err error) {
 	if os.IsNotExist(err) || errors.Is(err, fs.ErrNotExist) {
 		writeError(w, http.StatusNotFound, err)
@@ -511,9 +644,9 @@ func writeFileError(w http.ResponseWriter, err error) {
 }
 
 type fileSearchResult struct {
-	Path   string `json:"path"`
-	IsDir  bool   `json:"isDir"`
-	Size   int64  `json:"size"`
+	Path  string `json:"path"`
+	IsDir bool   `json:"isDir"`
+	Size  int64  `json:"size"`
 }
 
 var skipDirs = map[string]bool{

@@ -460,9 +460,16 @@ func (g *gzipResponseWriter) Unwrap() http.ResponseWriter { return g.ResponseWri
 // advertise Accept-Encoding: gzip.
 // WebSocket Upgrade 请求必须原样透传：gzipResponseWriter 不支持 http.Hijacker，
 // 包装后 gorilla/websocket 升级必然失败（浏览器握手带 Accept-Encoding: gzip → 500）。
+//
+// File downloads are exempt for a different reason: gzipResponseWriter DELETES
+// Content-Length, so a transfer that dies mid-file would arrive as a short body with
+// no declared size — indistinguishable from a complete one, and Content-Range (when
+// the client resumes) would not match the bytes on the wire. Leaving the file body
+// uncompressed keeps ServeContent's length/range contract intact.
 func withGzip(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isWebSocketUpgrade(r) ||
+			r.URL.Path == relay.FileDownloadPath ||
 			r.Header.Get("Range") != "" ||
 			!strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
 			next.ServeHTTP(w, r)
